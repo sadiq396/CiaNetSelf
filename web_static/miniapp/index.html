@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-theme="glass">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CiaNet Self — مینی‌اپ</title>
+<script>/* ظاهر و زبان ذخیره‌شده قبل از اولین نقاشی (بدون فلش) */
+try{var _l=localStorage.getItem('cianet_lang')==='en'?'en':'fa';
+var _t=localStorage.getItem('cianet_theme')==='light'?'light':'glass';
+window.__ciaLang=_l;window.__ciaTheme=_t;
+document.documentElement.lang=_l;
+document.documentElement.dir=_l==='en'?'ltr':'rtl';
+document.documentElement.setAttribute('data-theme',_t);
+document.documentElement.style.background=_t==='light'?'#eef0f4':'#000000';}catch(e){}</script>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+*{box-sizing:border-box}html,body{margin:0;padding:0;max-width:100%;overflow-x:hidden}
+body{font-family:system-ui,Tahoma,sans-serif;background:#000000;color:#ffffff}
+img{max-width:100%;height:auto}svg{max-width:100%}
+#hdr{display:flex;align-items:center;gap:10px;padding:10px 14px}
+#hdr .logo{width:42px;height:42px;border-radius:13px;object-fit:cover;flex:none}
+#hdr .who{flex:1;min-width:0}
+#bell{width:42px;height:42px;border-radius:50%;flex:none;position:relative}
+#bell svg{width:21px;height:21px}
+#view{max-width:640px;margin:0 auto;padding:6px 14px 110px}
+#nav{position:fixed;bottom:0;right:0;left:0;display:flex;z-index:50;padding:8px 6px calc(8px + env(safe-area-inset-bottom))}
+#nav button{flex:1;background:none;border:none;color:inherit;font:inherit;font-size:11.5px}
+#nav svg{width:23px;height:23px;display:block;margin:0 auto 2px}
+.panel-card{position:relative;width:min(100%,520px);aspect-ratio:16/9;margin:0 auto;overflow:hidden;border-radius:18px}
+.hidden{display:none!important}
+#ctlWrap{max-width:640px;margin:2px auto 4px;padding:0 14px}
+#appearBtn{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:8px 14px;border-radius:16px;font:inherit;font-weight:800;cursor:pointer}
+#appearBtn .ctl-label{flex:1;text-align:start;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#appearState{flex:none;padding:3px 10px;border-radius:99px;font-size:11.5px;font-weight:800}
+#appearBar{display:flex;gap:7px;margin-top:7px;padding:7px;border-radius:18px}
+#appearBar .appear-seg{flex:1;display:flex;min-width:0}
+#appearBar .appear-seg button{flex:1;min-height:44px;font:inherit;font-weight:800;cursor:pointer}
+</style>
+<link rel="stylesheet" href="/miniapp/styles.css?v=56">
+</head>
+<body>
+<header id="hdr">
+  <!-- پروفایل واقعی اول هدر: در RTL بالا-راست (عکس کوچک + نام) -->
+  <div id="hdrAvatar" aria-hidden="true">؟</div>
+  <div class="who"><b id="hdrName">CiaNet Self</b><small id="hdrSub">مینی‌اپ سلف • 𝒗₁.₁</small></div>
+  <button id="bell" type="button" aria-label="اعلان‌ها و کدهای هدیه">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
+    <span id="bellBadge" class="hidden">۰</span>
+  </button>
+  <img class="logo" src="/miniapp/assets/cianet-logo.png" alt="CiaNet Self" width="42" height="42">
+</header>
+<div id="ctlWrap" data-no-i18n>
+  <button id="appearBtn" type="button" aria-label="روشن / تاریک · فارسی / English" aria-expanded="false" aria-controls="appearBar">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>
+    <span class="ctl-label" id="appearLabel">روشن / تاریک · فارسی / English</span>
+    <span id="appearState">تاریک · فارسی</span>
+    <svg class="ctl-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+  </button>
+  <div id="appearBar" class="hidden" role="group" aria-label="روشن / تاریک · فارسی / English">
+    <div class="seg appear-seg" id="modeSeg">
+      <button type="button" data-mode="light">روشن</button>
+      <button type="button" data-mode="glass">تاریک</button>
+    </div>
+    <div class="seg appear-seg" id="appearLangSeg">
+      <button type="button" data-lang="fa">فارسی</button>
+      <button type="button" data-lang="en">English</button>
+    </div>
+  </div>
+</div>
+<script>/* دکمه روشن/تاریک و فارسی/English از همان لحظه اول کار می‌کند،
+   قبل از لود اسکریپت بزرگ مینی‌اپ؛ انتخاب در localStorage و
+   CloudStorage تلگرام ذخیره و رنگ دور مینی‌اپ هم هماهنگ می‌شود. */
+(function(){'use strict';
+var btn=document.getElementById('appearBtn'),bar=document.getElementById('appearBar');
+if(!btn||!bar)return;
+var COLORS={glass:'#000000',light:'#eef0f4'};
+function tg(){try{return window.Telegram&&window.Telegram.WebApp;}catch(e){return null;}}
+function get(k){try{return localStorage.getItem(k);}catch(e){return null;}}
+function persist(k,v){try{localStorage.setItem(k,v);}catch(e){}
+  try{var t=tg();if(t&&t.CloudStorage&&t.CloudStorage.setItem)t.CloudStorage.setItem(k,v,function(){});}catch(e){}}
+function theme(){return document.documentElement.getAttribute('data-theme')==='light'?'light':'glass';}
+function lang(){return document.documentElement.lang==='en'?'en':'fa';}
+function chrome(){try{var t=tg(),c=COLORS[theme()];if(!t)return;
+  if(t.setHeaderColor)t.setHeaderColor(c);
+  if(t.setBackgroundColor)t.setBackgroundColor(c);
+  if(t.setBottomBarColor)t.setBottomBarColor(c);}catch(e){}}
+function sync(){var th=theme(),lg=lang(),en=lg==='en';
+  var label=document.getElementById('appearLabel');
+  if(label)label.textContent=en?'Light / Dark · Persian / English':'روشن / تاریک · فارسی / English';
+  var pill=document.getElementById('appearState');
+  if(pill)pill.textContent=en?((th==='light'?'Light':'Dark')+' · English')
+                              :((th==='light'?'روشن':'تاریک')+' · فارسی');
+  btn.setAttribute('aria-label',en?'Light / Dark · Persian / English':'روشن / تاریک · فارسی / English');
+  Array.prototype.forEach.call(bar.querySelectorAll('[data-mode]'),function(b){
+    b.classList.toggle('active',b.dataset.mode===th);
+    b.textContent=en?(b.dataset.mode==='light'?'Light':'Dark')
+                    :(b.dataset.mode==='light'?'روشن':'تاریک');});
+  Array.prototype.forEach.call(bar.querySelectorAll('[data-lang]'),function(b){
+    b.classList.toggle('active',b.dataset.lang===lg);
+    b.textContent=b.dataset.lang==='en'?'English':(en?'Persian':'فارسی');});
+  chrome();}
+function applyTheme(v){v=v==='light'?'light':'glass';
+  document.documentElement.setAttribute('data-theme',v);
+  document.documentElement.style.background=COLORS[v];
+  window.__ciaTheme=v;persist('cianet_theme',v);sync();}
+function applyLang(v){v=v==='en'?'en':'fa';
+  document.documentElement.lang=v;
+  document.documentElement.dir=v==='en'?'ltr':'rtl';
+  window.__ciaLang=v;persist('cianet_lang',v);sync();}
+window.__ciaSyncCtl=sync;
+btn.dataset.wired='1';
+btn.addEventListener('click',function(e){e.stopPropagation();
+  var open=bar.classList.toggle('hidden')===false;
+  btn.setAttribute('aria-expanded',open?'true':'false');
+  btn.classList.toggle('open',open);sync();});
+bar.addEventListener('click',function(e){e.stopPropagation();});
+document.addEventListener('click',function(){
+  if(!bar.classList.contains('hidden')){bar.classList.add('hidden');
+    btn.classList.remove('open');btn.setAttribute('aria-expanded','false');}});
+Array.prototype.forEach.call(bar.querySelectorAll('[data-mode]'),function(b){
+  b.addEventListener('click',function(){
+    if(window.CiaUI&&window.CiaUI.setTheme)window.CiaUI.setTheme(b.dataset.mode);
+    else applyTheme(b.dataset.mode);});});
+Array.prototype.forEach.call(bar.querySelectorAll('[data-lang]'),function(b){
+  b.addEventListener('click',function(){
+    if(window.CiaUI&&window.CiaUI.setLang)window.CiaUI.setLang(b.dataset.lang);
+    else applyLang(b.dataset.lang);});});
+sync();
+/* بازیابی از CloudStorage تلگرام (اگر localStorage خالی/متفاوت بود) */
+try{var t=tg();
+  if(t&&t.CloudStorage&&t.CloudStorage.getItems){
+    t.CloudStorage.getItems(['cianet_theme','cianet_lang'],function(err,vals){
+      if(err||!vals)return;
+      var th=vals.cianet_theme,lg=vals.cianet_lang;
+      if((th==='light'||th==='glass')&&th!==theme()&&!get('cianet_theme')){
+        if(window.CiaUI&&window.CiaUI.setTheme)window.CiaUI.setTheme(th);else applyTheme(th);}
+      if((lg==='en'||lg==='fa')&&lg!==lang()&&!get('cianet_lang')){
+        if(window.CiaUI&&window.CiaUI.setLang)window.CiaUI.setLang(lg);else applyLang(lg);}
+    });}}catch(e){}
+})();</script>
+<main id="view" aria-live="polite"></main>
+<nav id="nav" aria-label="ناوبری اصلی"></nav>
+<div id="toast" class="hidden" role="status"></div>
+<div id="modal" class="hidden" role="dialog" aria-modal="true">
+  <div class="sheet">
+    <h3 id="modalTitle"></h3><p id="modalText"></p>
+    <div class="sheet-btns">
+      <button id="modalNo" type="button" class="btn ghost">انصراف</button>
+      <button id="modalYes" type="button" class="btn primary">تایید</button>
+    </div>
+  </div>
+</div>
+<script src="/miniapp/help_data.js?v=56"></script>
+<script src="/miniapp/countries.js?v=56"></script>
+<script src="/miniapp/i18n.js?v=56"></script>
+<script src="/miniapp/app.js?v=56"></script>
+</body>
+</html>

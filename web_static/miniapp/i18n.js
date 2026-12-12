@@ -1,0 +1,645 @@
+/* CiaNet Self Mini App 𝒗₁.₁ — دکمه تمام‌عرض «روشن / تاریک · فارسی / English»
+   با قرص حالت فعلی؛ با زدن آن نوار باز می‌شود. زبان در دیتابیس مشترک
+   ربات/مینی‌اپ ذخیره می‌شود (تغییر در یکی در دیگری دیده می‌شود) و
+   localStorage فقط کش قبل از اولین نقاشی است. ترجمه روی متن‌های رابط
+   اعمال می‌شود؛ دستورهای نقطه‌دار و متن کاربر دست نمی‌خورند. */
+(function () {
+  'use strict';
+  var LS = { lang: 'cianet_lang', theme: 'cianet_theme' };
+  function store(k, v) {
+    try { if (v == null) return localStorage.getItem(k); localStorage.setItem(k, v); }
+    catch (e) { if (v == null) return null; }
+    try {
+      var tg = window.Telegram && window.Telegram.WebApp;
+      if (tg && tg.CloudStorage && tg.CloudStorage.setItem) tg.CloudStorage.setItem(k, v, function () {});
+    } catch (e) {}
+    return v;
+  }
+  var lang = store(LS.lang) === 'en' ? 'en' : 'fa';
+  var theme = store(LS.theme) === 'light' ? 'light' : 'glass'; /* glass=تاریک شیشه‌ای، light=روشن شیشه‌ای */
+
+  /* ── فرهنگ رابط کاربری: فارسی → English ── */
+  var DICT = {
+    'خانه': 'Home', 'بازار': 'Market', 'ابزارها': 'Tools', 'راهنما': 'Help', 'پروفایل': 'Profile',
+    'مینی‌اپ': 'Mini App', 'مینی‌اپ سلف': 'Self Mini App', 'مینی‌اپ شیشه‌ای': 'Glassy Mini App',
+    'اعلان‌ها و کدهای هدیه': 'Notifications & gift codes', 'اعلان‌ها': 'Notifications', 'اعلان': 'Notification',
+    'انصراف': 'Cancel', 'تایید': 'Confirm', 'تایید کد': 'Confirm code', 'تایید و کپی': 'Confirm & copy',
+    'تایید و فعال‌سازی': 'Confirm & activate', 'تایید شماره': 'Confirm number',
+    '‹ بازگشت': '‹ Back', 'بازگشت': 'Back', 'در حال بارگذاری…': 'Loading…', 'خطا': 'Error',
+    'ارتباط با سرور برقرار نشد': 'Could not reach the server', 'خطای سرور': 'Server error',
+    'کابل': 'Kabul', 'تهران': 'Tehran', '۲۴ ساعته': '24-hour', '۱۲ ساعته': '12-hour',
+    'افغانستان — کابل': 'Afghanistan — Kabul', 'ایران — تهران': 'Iran — Tehran',
+    'وضعیت سلف': 'Self status', 'سلف فعال است': 'Self is active', 'سلف فعال نیست': 'Self is not active',
+    '● سلف فعال است': '● Self active', '● سلف فعال نیست': '● Self inactive',
+    'فعال': 'Active', 'غیرفعال': 'Inactive', 'اشتراک': 'Subscription', 'روز': 'days',
+    'موجودی کیف پول': 'Wallet balance', 'موجودی من': 'My balance',
+    'کیف پول، خرید اشتراک و کد هدیه': 'Wallet, subscription & gift codes',
+    'سلف': 'Self', 'روشن/خاموش، قالب پیام، حضور و ترجمه': 'On/off, message format, presence & translate',
+    'ساعت و ترجمه': 'Clock & translate', 'ساعت کابل/تهران و ترجمه خودکار': 'Kabul/Tehran clock & auto-translate',
+    'همه قابلیت‌ها در یک جا': 'All features in one place',
+    'پشتیبانی و تیکت': 'Support & tickets', 'ارسال تیکت با عکس و پیگیری': 'Send a ticket with photo & track it',
+    'پنل مدیریت / ادمین': 'Admin panel', 'مدیریت کامل کاربران و سیستم': 'Full user & system management',
+    'سلف هنوز فعال نیست': 'Self is not activated yet',
+    'برای کنترل سلف اول شماره را وارد و فعال کن.': 'Enter your number and activate your self first.',
+    'فعال‌سازی سلف': 'Activate self',
+    'کنترل سلف': 'Self control', 'روشن و خاموش کردن سلف': 'Turn your self on or off',
+    'قالب پیام': 'Message format', 'نقل‌قول، بولد و بقیه — در همه چت‌ها': 'Quote, bold & more — in every chat',
+    'حضور آنلاین/آفلاین': 'Online/offline presence', 'همیشه آنلاین، همیشه آفلاین یا عادی': 'Always online, always offline or normal',
+    'ترجمه خودکار': 'Auto-translate', 'انتخاب زبان ارسال و ریپلای': 'Choose send & reply languages',
+    'دوست و دشمن': 'Friends & enemies', 'متن‌های پاسخ قابل ویرایش': 'Editable reply texts',
+    'منشی خودکار': 'Auto secretary', 'متن خوش‌آمد و پاسخ منشی را خودت بنویس': 'Write your own secretary welcome & reply',
+    'متن خوش‌آمد': 'Welcome text', 'متن پاسخ منشی': 'Secretary reply text',
+    'شروع ساعت کاری': 'Work start', 'پایان ساعت کاری': 'Work end',
+    'ذخیره منشی': 'Save secretary', 'حذف متن‌های منشی': 'Delete secretary texts',
+    'منشی ذخیره شد': 'Secretary saved',
+    'خارج از ساعت کاری، اول متن خوش‌آمد و بعد متن پاسخ تو ارسال می‌شود. {name} یعنی نام فرستنده.':
+      'Outside work hours, your welcome text is sent first, then your reply. {name} is the sender name.',
+    'پاسخ به پیام‌ها وقتی در دسترس نیستی': 'Replies to messages while you are unavailable',
+    'ویرایش': 'Edit', 'ذخیره ویرایش': 'Save edit', 'متن ویرایش شد': 'Text edited',
+    'قانون ویرایش شد': 'Rule edited', 'قانون حذف شد': 'Rule deleted',
+    'پاسخ کلمه‌ای': 'Keyword reply', 'کلمه کلیدی و پاسخ خودکار': 'Keyword & auto-reply',
+    'پاسخ خودکار کلمه‌ای': 'Keyword auto-reply',
+    'هر پیام دارای کلمه، همین پاسخ را می‌گیرد': 'Any message with the keyword gets this reply',
+    'هنوز قانونی اضافه نشده.': 'No rule added yet.', 'افزودن قانون': 'Add rule',
+    'کلمه کلیدی': 'Keyword', 'متن پاسخ': 'Reply text', 'قانون اضافه شد': 'Rule added',
+    'کلمه و پاسخ را وارد کن': 'Enter keyword and reply',
+    'پاسخ کلمه‌ای روشن شد': 'Keyword reply on', 'پاسخ کلمه‌ای خاموش شد': 'Keyword reply off',
+    'وضعیت قانون عوض شد': 'Rule status changed', 'خاموش کن': 'Turn off', 'روشن کن': 'Turn on',
+    'حالت غایب (AFK)': 'Away mode (AFK)', 'حالت غایب': 'Away mode',
+    'متن AFK را خودت بنویس و ویرایش کن': 'Write and edit your AFK text',
+    'متن AFK': 'AFK text', 'ذخیره متن AFK': 'Save AFK text', 'متن AFK ذخیره شد': 'AFK text saved',
+    'متن‌های پاسخ وقتی آفلاینی': 'Reply texts while you are offline',
+    'پاسخ آفلاین': 'Offline reply', 'وقتی آفلاینی خودکار جواب بدهد': 'Auto-reply while you are offline',
+    'کپی محتوا': 'Copy content', 'کپی از لینک به پیوی ربات': 'Copy from a link to the bot DM',
+    'حذف پیام‌هام': 'Delete my messages', 'پاکسازی حذف‌شده‌ها': 'Deleted-account cleanup', 'حذف چت‌ها و مخاطب‌های حساب حذف‌شده': 'Delete deleted-account chats and contacts', 'حذف پیام‌های خودت از هر چت': 'Delete your own messages from any chat',
+    'ضدحذف و ضدویرایش': 'Anti-delete & anti-edit', 'نسخه قبلی پیام‌های پیوی': 'Previous version of DM messages',
+    'سلف روشن شد': 'Self turned on', 'سلف خاموش شد': 'Self turned off', 'سلف روشن باشد': 'Self must be on',
+    'سلف هنوز فعال نشده': 'Self is not activated yet', 'سلف فعال شد': 'Self activated',
+    'هر قالبی روشن باشد، پیامت در گروه و کانال و پیوی همان‌طور ارسال می‌شود تا خاموشش کنی.':
+      'Any format you turn on applies to messages you send in groups, channels and DMs until you turn it off.',
+    'نقل‌قول': 'Quote', 'بولد': 'Bold', 'ایتالیک': 'Italic', 'زیرخط': 'Underline',
+    'خط‌خورده': 'Strikethrough', 'اسپویلر': 'Spoiler', 'مونواسپیس': 'Monospace',
+    'قالب روشن شد': 'Format turned on', 'قالب خاموش شد': 'Format turned off',
+    'همیشه آنلاین': 'Always online', 'همیشه آفلاین': 'Always offline', 'عادی': 'Normal',
+    'آفلاین هم باشی آنلاین دیده می‌شوی': 'You appear online even when offline',
+    'آنلاین هم باشی آفلاین دیده می‌شوی': 'You appear offline even when online',
+    'وضعیت واقعی تلگرام': 'Your real Telegram status', 'حالت حضور ذخیره شد': 'Presence saved',
+    'زبان پیام‌های ارسالی': 'Language of sent messages', 'زبان ترجمه ریپلای': 'Reply-translate language',
+    'هرجا پیام بفرستی ترجمه‌شده ارسال می‌شود': 'Messages you send anywhere go out translated',
+    'ذخیره': 'Save', 'ذخیره شد': 'Saved', 'تنظیمات ترجمه ذخیره شد': 'Translate settings saved',
+    'فارسی': 'Persian', 'انگلیسی': 'English',
+    'مبنای ساعت': 'Clock base', 'قالب ساعت': 'Clock format', 'فونت رقم‌های ساعت': 'Clock digit font',
+    'ذخیره ساعت': 'Save clock', 'تنظیمات ساعت ذخیره شد': 'Clock settings saved',
+    'ساعت روی نام': 'Clock in name', 'ساعت روی بیو': 'Clock in bio',
+    'ساعت کنار اسم سلف': 'Clock next to your self name', 'ساعت داخل بیوی سلف': 'Clock inside your self bio',
+    'تاریخ شمسی کنار ساعت بیو': 'Jalali date next to bio clock',
+    'مبدل ارز': 'Currency converter', 'دلار': 'USD', 'افغانی': 'AFN', 'تومان': 'Toman',
+    'قیمت لحظه‌ای ارز دیجیتال': 'Live crypto prices', 'فقط علاقه‌مندی‌ها': 'Favorites only',
+    '★ فقط علاقه‌مندی‌ها': '★ Favorites only', 'علاقه‌مندی': 'Favorite',
+    'بیت‌کوین': 'Bitcoin', 'اتریوم': 'Ethereum', 'تتر': 'Tether', 'تون‌کوین': 'Toncoin',
+    'ترون': 'TRON', 'سولانا': 'Solana', 'بایننس‌کوین': 'BNB', 'دوج‌کوین': 'Dogecoin',
+    'ریپل': 'XRP', 'لایت‌کوین': 'Litecoin', 'نات‌کوین': 'Notcoin', 'طلای دیجیتال': 'Digital gold',
+    'قیمت‌ها فعلا در دسترس نیست.': 'Prices are not available right now.',
+    'تومان •': 'Toman •', 'آب‌وهوا': 'Weather', 'جستجوی شهر و موقعیت من': 'City search & my location',
+    'جستجو': 'Search', 'جستجوی شهر… مثلا هرات': 'Search a city… e.g. Herat', 'موقعیت من': 'My location',
+    'آب‌وهوا در دسترس نیست.': 'Weather is not available.', 'شهر پیدا نشد': 'City not found',
+    'اجازه موقعیت داده نشد': 'Location permission denied',
+    'موقعیت در این دستگاه در دسترس نیست': 'Location is not available on this device',
+    'آفتابی': 'Sunny', 'ابری': 'Cloudy', '• رطوبت': '• Humidity', '• باد': '• Wind', 'کیلومتر': 'km/h',
+    'تست سرعت اینترنت': 'Internet speed test', 'پینگ، دانلود، آپلود و امنیت آی‌پی': 'Ping, download, upload & IP security',
+    'امنیت و اطلاعات آی‌پی': 'IP security & info', 'شروع تست سرعت': 'Start speed test', 'تست دوباره': 'Test again',
+    'پینگ': 'Ping', 'دانلود': 'Download', 'آپلود': 'Upload', 'مگابیت بر ثانیه': 'Mbps',
+    'آی‌پی تو': 'Your IP', 'کشور': 'Country', 'شهر': 'City', 'منطقه': 'Region', 'کد پستی': 'Postal code',
+    'منطقه زمانی': 'Time zone', 'ارائه‌دهنده اینترنت': 'Internet provider',
+    'تمیز': 'Clean', 'مشکوک': 'Suspicious', 'تست دوباره': 'Test again',
+    'فال حافظ': 'Hafez Fal', 'غزل و تعبیر فال': 'Ghazal & interpretation',
+    'نیت کن و فال بگیر': 'Make a wish and take your fal', 'گرفتن فال': 'Take a fal',
+    'فال دیگر': 'Another fal', 'تعبیر فال': 'Interpretation',
+    'ارائه‌دهنده محمدصادق افغان': 'Provided by Mohammad Sadiq Afghan',
+    'ماشین‌حساب': 'Calculator', 'مثل آیفون، با تاریخچه': 'iPhone-style, with history',
+    'تاریخچه': 'History', 'هنوز محاسبه‌ای نیست.': 'No calculations yet.',
+    'لینک پیام': 'Message link', 'لینک را وارد کن': 'Enter the link',
+    'لینک پیام کانال یا چت خصوصی را بگذار؛ کپی آن به پیوی ربات ارسال می‌شود.':
+      'Paste a channel or private-chat message link; a copy is sent to the bot DM.',
+    'این محتوا کپی و به پیوی ربات ارسال شود؟': 'Copy this content to the bot DM?',
+    'درخواست کپی ثبت شد': 'Copy request saved',
+    'آیدی عددی یا @یوزرنیم': 'Numeric ID or @username', 'تعداد': 'Count', 'همه پیام‌هام': 'All my messages',
+    'آیدی عددی یا یوزرنیم گروه/چت خصوصی را بگذار. پیش‌فرض همه پیام‌های خودت حذف می‌شود.':
+      'Enter the numeric ID or username of the group/private chat. By default all your own messages are deleted.',
+    'حذف پیام‌ها': 'Delete messages', 'پیام‌های خودت در این چت حذف شود؟ برگشت ندارد.':
+      'Delete your messages in this chat? This cannot be undone.',
+    'درخواست حذف ثبت شد': 'Delete request saved', 'چت را وارد کن': 'Enter the chat',
+    'هنوز متنی اضافه نشده.': 'No texts added yet.', 'متن تازه': 'New text', 'افزودن متن': 'Add text',
+    'متن اضافه شد': 'Text added', 'متن حذف شد': 'Text deleted', 'متن را وارد کن': 'Enter the text',
+    'متن‌های دشمن': 'Enemy texts', 'متن‌های دوست': 'Friend texts',
+    'افزودن و حذف متن پاسخ دشمن': 'Add & remove enemy reply texts',
+    'افزودن و حذف متن پاسخ دوست': 'Add & remove friend reply texts',
+    'متن‌ها را خودت اضافه و حذف می‌کنی؛ هر پیام یکی از همین‌ها جواب می‌گیرد.':
+      'You add and remove the texts yourself; each message gets one of them as a reply.',
+    'پاسخ خودکار آفلاین': 'Offline auto-reply', 'متن‌های پاسخ وقتی آفلاینی': 'Reply texts while you are offline',
+    'وقتی آفلاینی به پیام پیوی جواب می‌دهد': 'Replies to DMs while you are offline',
+    'پاسخ آفلاین روشن شد': 'Offline reply turned on', 'پاسخ آفلاین خاموش شد': 'Offline reply turned off',
+    'هنوز پیام حذف یا ویرایش‌شده‌ای ثبت نشده.': 'No deleted or edited messages recorded yet.',
+    'نگهبان پیام‌های پیوی': 'DM message guardian',
+    'خرید اشتراک با تتر': 'Buy subscription with USDT', 'خرید': 'Buy',
+    'پلنی برای خرید نیست.': 'No plans available to buy.', 'پلن': 'Plan', 'ماهانه': 'Monthly',
+    'روزه': '-day', 'روز باقی‌مانده': 'days left', 'ندارد': 'None',
+    'کد هدیه / ردیم': 'Gift code / redeem', 'کد هدیه': 'Gift code', 'فعال کن': 'Redeem',
+    'کد فعال شد و اشتراک آمد': 'Code redeemed, subscription active',
+    'تراکنش‌ها': 'Transactions', 'تراکنش': 'Transaction', 'تراکنشی نیست.': 'No transactions.',
+    'مبلغ دقیق': 'Exact amount',
+    'مبلغ دقیق را به این آدرس بفرست؛': 'Send the exact amount to this address;',
+    'بعد از تایید شبکه اشتراک خودکار فعال می‌شود.': 'your subscription activates automatically after network confirmation.',
+    'پرداخت کردم، بررسی کن': 'I paid, check now', 'در حال بررسی پرداخت…': 'Checking payment…',
+    'شبکه': 'Network', 'آدرس دریافت': 'Receive address', 'آدرس کیف پول': 'Wallet address',
+    'موضوع': 'Subject', 'متن پیام': 'Message', 'عکس (اختیاری)': 'Photo (optional)',
+    'ارسال تیکت': 'Send ticket', 'تیکت ارسال شد': 'Ticket sent', 'تیکت‌های من': 'My tickets',
+    'تیکتی نیست.': 'No tickets.', 'تیکت': 'Ticket', 'پاسخ': 'Reply', 'ارسال پاسخ': 'Send reply',
+    'پاسخ ارسال شد': 'Reply sent', 'متن تیکت را وارد کن': 'Enter the ticket message',
+    'پشتیبانی': 'Support',
+    'شماره تلگرامت را وارد کن؛ کد از خود تلگرام می‌آید.': 'Enter your Telegram number; the code comes from Telegram itself.',
+    'مینی‌اپ رمز جداگانه ندارد و کد را به هیچ‌کس نده.': 'The Mini App has no separate password — never share your code.',
+    'جستجوی کشور': 'Search country', 'مثلا افغانستان، آلمان، +49': 'e.g. Afghanistan, Germany, +49',
+    'کد کشور': 'Country code', 'شماره موبایل (بدون کد کشور)': 'Mobile number (without country code)',
+    'ارسال کد': 'Send code', 'اول کشور را از جستجو انتخاب کن': 'Pick a country from search first',
+    '❌ شماره معتبر نیست — فقط رقم وارد کن، بدون حرف.': '❌ Invalid number — digits only, no letters.',
+    '❌ طول شماره برای این کشور درست نیست — شماره اشتباه است. شماره موبایل کامل و درست را وارد کن.': '❌ Wrong number length for this country — enter your full, correct mobile number.',
+    '❌ این شماره واقعی به نظر نمی‌رسد. شماره موبایل واقعی تلگرامت را وارد کن.': '❌ This does not look like a real number. Enter your real Telegram mobile number.',
+    'شماره را کامل وارد کن': 'Enter the full number',
+    'کد ارسال‌شده به': 'Code sent to', 'را با کیپد وارد کن.': '— enter it with the keypad.',
+    'کد تلگرام به': 'Telegram code to', 'کد تلگرام': 'Telegram code',
+    'کد را کامل وارد کن': 'Enter the full code', 'کد را وارد کن': 'Enter the code',
+    'کد ۵ رقمی تلگرام': '5-digit Telegram code',
+    'کد ۵ رقمی تلگرام را وارد کن': 'Enter the 5-digit Telegram code',
+    'کد کامل شد؛ تایید کن': 'Code complete — confirm it',
+    'پاک کردن رقم': 'Delete digit',
+    'رمز دومرحله‌ای': 'Two-step password',
+    'این اکانت رمز دومرحله‌ای دارد؛ رمز را وارد کن تا سلف فعال شود.':
+      'This account has a two-step password; enter it to activate the self.',
+    'رمز دومرحله‌ای را وارد کن': 'Enter the two-step password',
+    'رمز دومرحله‌ای اشتباه است — دوباره بفرست': 'Wrong two-step password — try again',
+    'کد اشتباه است — دوباره بفرست': 'Wrong code — try again',
+    'نمایش یا پنهان کردن رمز': 'Show or hide password',
+    'جستجو در راهنما…': 'Search help…', 'چیزی پیدا نشد.': 'Nothing found.',
+    'همه': 'All', 'قابلیت با دستور و مثال. روی هر دستور بزن تا کپی شود.':
+      'features with commands and examples. Tap a command to copy it.',
+    'دستورها فقط با نقطه کار می‌کنند.': 'Commands work only with a dot prefix.',
+    'کپی شد:': 'Copied:', 'کپی دستور': 'Copy command',
+    'کپی نشد؛ دستور را دستی کپی کن': 'Copy failed; copy the command manually',
+    'اعلان تازه‌ای نیست.': 'No new notifications.',
+    'این بخش فقط برای ادمین است.': 'This section is for the admin only.',
+    'کاربران': 'Users', 'کاربران ثبت‌شده': 'Registered users', 'سلف‌ها': 'Selfbots', 'درآمد': 'Revenue',
+    'مشخصات، بن و اشتراک': 'Details, ban & subscription', 'مسدود': 'Banned', 'نقش': 'Role', 'ادمین': 'Admin',
+    'کاربری نیست.': 'No users.', '• شماره: مخفی': '• Phone: hidden',
+    'پیام همگانی': 'Broadcast', 'ارسال به همه کاربران': 'Send to all users', 'ارسال به همه': 'Send to all',
+    'این پیام برای همه کاربران ارسال شود؟': 'Send this message to all users?',
+    'پیام همگانی در صف ارسال رفت': 'Broadcast queued',
+    'قیمت‌ها و کیف پول تتر': 'Prices & USDT wallet', 'پلن‌ها و آدرس دریافت': 'Plans & receive address',
+    'کیف پول تتر ادمین': 'Admin USDT wallet', 'ذخیره کیف پول': 'Save wallet', 'کیف پول ذخیره شد': 'Wallet saved',
+    'آدرس را وارد کن': 'Enter the address', 'قیمتی ثبت نشده.': 'No prices set.',
+    'کدهای ردیم': 'Redeem codes', 'ساخت و مدیریت کد هدیه': 'Create & manage gift codes',
+    'مدت اشتراک (روز)': 'Subscription length (days)', 'سقف استفاده': 'Usage cap', 'ساخت کد': 'Create code',
+    'کد ساخته شد': 'Code created', 'کدی ساخته نشده.': 'No codes created.',
+    'حذف': 'Delete', 'پاسخ به کاربران': 'Reply to users',
+    'تنظیمات و دکمه‌ها': 'Settings & buttons', 'تم و دکمه‌های شیشه‌ای ربات': 'Theme & glassy bot buttons',
+    'رنگ و متن دکمه‌های شیشه‌ای ربات فقط دست ادمین است و بدون تغییر سورس اعمال می‌شود.':
+      'Bot button colors and texts are admin-only and apply without changing source code.',
+    'دکمه‌ای برای ویرایش نیست.': 'No buttons to edit.',
+    'دکمه‌های شیشه‌ای ربات': 'Glassy bot buttons', 'متن دکمه': 'Button text',
+    'رنگ': 'Color', 'آیکون': 'Icon', 'نمایش دکمه': 'Show button',
+    'ذخیره دکمه‌ها': 'Save buttons', 'تم‌های آماده': 'Ready presets',
+    'شیشه‌ای خنثی': 'Neutral glass', 'آبی شیشه‌ای': 'Glassy blue',
+    'سبز تایید': 'Confirm green', 'قرمز': 'Red', 'ساده': 'Plain', 'آبی': 'Blue',
+    'سبز': 'Green', '↑ بالا': '↑ Up', '↓ پایین': '↓ Down',
+    'ترتیب دکمه‌ها ذخیره شد': 'Button order saved',
+    'بکاپ خودکار دیتابیس': 'Automatic database backup',
+    'ایموجی پرمیوم': 'Premium emoji', 'پیش‌نمایش زنده': 'Live preview',
+    'هشدار قیمت': 'Price alert', 'وقتی قیمت رسید خبرت می‌کنیم': 'We notify you when the price hits',
+    'نماد کوین': 'Coin symbol', 'قیمت هدف (دلار)': 'Target price (USD)', 'ساخت هشدار': 'Create alert',
+    'هشدار قیمت ساخته شد': 'Price alert created', 'نماد و قیمت را وارد کن': 'Enter symbol and price',
+    'علاقه‌مندی‌ها': 'Favorites', 'کوین‌های ستاره‌دار بازار': 'Starred market coins',
+    'کوین ستاره‌داری نیست.': 'No starred coins.',
+    'پاسخ کلمه‌ای': 'Keyword reply', 'کلمه کلیدی و پاسخ خودکار': 'Keyword & auto-reply',
+    'کلمه کلیدی': 'Keyword', 'متن پاسخ': 'Reply text', 'افزودن قانون': 'Add rule',
+    'قانون اضافه شد': 'Rule added', 'کلمه و پاسخ را وارد کن': 'Enter keyword and reply',
+    'متن پاسخ را وارد کن': 'Enter the reply text',
+    'پیام زمان‌بندی': 'Scheduled message', 'ارسال در زمان انتخابی': 'Send at a chosen time',
+    'چت مقصد (آیدی یا یوزرنیم)': 'Target chat (ID or username)', 'زمان ارسال': 'Send time',
+    'زمان‌بندی کن': 'Schedule', 'پیام زمان‌بندی شد': 'Message scheduled',
+    'ذخیره استوری و عکس': 'Save stories & photos', 'استوری و عکس پروفایل': 'Stories & profile photos',
+    'یوزرنیم یا آیدی عددی': 'Username or numeric ID', 'یوزرنیم را وارد کن': 'Enter the username',
+    'نتیجه به پیوی ربات ارسال می‌شود.': 'The result is sent to the bot DM.',
+    'آمار گروه': 'Group stats', 'اعضای فعال و تعداد پیام‌ها': 'Active members & message counts',
+    'آیدی یا یوزرنیم گروه': 'Group ID or username', 'بازه (روز)': 'Range (days)',
+    'گرفتن آمار': 'Get stats', 'درخواست آمار ثبت شد': 'Stats request saved', 'گروه را وارد کن': 'Enter the group',
+    'بکاپ خودکار و بازیابی': 'Auto backup & restore', 'پشتیبان تنظیمات': 'Settings backup',
+    'بکاپ بگیر': 'Back up now', 'بکاپ گرفته شد': 'Backup created', 'بکاپی نیست.': 'No backups.',
+    'بازیابی': 'Restore', 'بازیابی بکاپ': 'Restore backup', 'بازیابی شد': 'Restored',
+    'تنظیمات این بکاپ برگردد؟': 'Restore settings from this backup?',
+    'درخواست ذخیره ثبت شد': 'Save request saved', 'همه فیلدها را پر کن': 'Fill in all fields',
+    'چیزی اینجا نیست.': 'Nothing here.', 'پیامی نیست.': 'No messages.',
+    'ذخیره کن': 'Save', 'نرخ در دسترس نیست': 'Rate unavailable',
+    'دلار، افغانی، تومان و کریپتو': 'USD, AFN, Toman & crypto',
+    'کیف پول و خرید اشتراک': 'Wallet & buy subscription',
+    'تنظیمات ساعت و زبان': 'Clock & language settings',
+    'CiaNet Self 𝒗₁.₁ — مینی‌اپ شیشه‌ای': 'CiaNet Self 𝒗₁.₁ — Glassy Mini App',
+    'زبان': 'Language', 'شیشه‌ای': 'Glass', 'ظاهر': 'Appearance', 'تاریک': 'Dark', 'روشن': 'Light', 'فارسی': 'Persian',
+    'روشن / تاریک · فارسی / English': 'Light / Dark · Persian / English',
+    'تاریک · فارسی': 'Dark · Persian', 'روشن · فارسی': 'Light · Persian',
+    'حذف کانال‌های بی‌فعالیت': 'Inactive-channel cleanup',
+    'حذف گروه‌های بی‌فعالیت': 'Inactive-group cleanup',
+    'خروج از کانال‌هایی که ۲ ماه فعالیت نداشتند': 'Leave channels inactive for 2 months',
+    'خروج از گروه‌هایی که ۲ ماه فعالیت نداشتند': 'Leave groups inactive for 2 months',
+    'آخرین فعالیت': 'Last activity', 'روز بی‌فعالیت': 'days inactive',
+    'تایید و خروج از همه': 'Confirm & leave all', 'اسکن کن': 'Scan',
+    'درخواست‌های اخیر': 'Recent requests', 'اسکن': 'Scan', 'حذف': 'Delete',
+    'در صف': 'Queued', 'در حال انجام': 'Running', 'انجام شد': 'Done', 'ناموفق': 'Failed',
+    'پیدا شد': 'found', 'حذف شد': 'deleted', 'خارج شد': 'left',
+    'بکاپ': 'Backup', 'روز •': 'days •', 'ارسال شود؟': 'Send it?',
+    'پنل مدیریت': 'Admin panel', 'پرداخت تتر': 'USDT payment', 'مدیریت کامل': 'Full management',
+    'بکاپ خودکار تنظیمات': 'Settings auto-backup', 'ترجمه خودکار پیام‌ها': 'Auto-translate messages',
+    'لینک را بده، کپی به پیوی ربات': 'Give a link, copy goes to the bot DM', '۰': '0',
+    'پیام': 'Message', 'تو': 'You', '؟': '?', '٪': '%',
+    "هر قالب سوییچ مستقل خودش را دارد؛ هرکدام روشن باشد، پیامت در گروه و کانال و پیوی همان‌طور ارسال می‌شود تا خاموشش کنی. روشن‌کردن یکی، بقیه را خاموش نمی‌کند.": "Each format has its own independent switch; any format you turn on applies to messages in groups, channels and DMs until you turn it off. Turning one on does not turn the others off.",
+    "چت‌ها و مخاطب‌هایی که حسابشان حذف شده (Deleted Account) پیدا می‌شوند؛ اول اسکن و فهرست را می‌بینی و فقط بعد از تایید تو پاک می‌شوند. حذف برگشت ندارد.": "Chats and contacts whose account is deleted (Deleted Account) are found; you see the scan and list first and they are deleted only after you confirm. Deletion cannot be undone.",
+    "کانال‌هایی که ۲ ماه (۶۰ روز) هیچ فعالیتی نداشتند پیدا می‌شوند؛ اول اسکن و فهرست با آخرین فعالیت را می‌بینی و فقط بعد از تایید تو از آن‌ها خارج می‌شوی. خروج برگشت ندارد.": "Channels with no activity for 2 months (60 days) are found; you see the scan and list with last activity first and leave only after you confirm. Leaving cannot be undone.",
+    "گروه‌هایی که ۲ ماه (۶۰ روز) هیچ فعالیتی نداشتند پیدا می‌شوند؛ اول اسکن و فهرست با آخرین فعالیت را می‌بینی و فقط بعد از تایید تو از آن‌ها خارج می‌شوی. خروج برگشت ندارد.": "Groups with no activity for 2 months (60 days) are found; you see the scan and list with last activity first and leave only after you confirm. Leaving cannot be undone.",
+    "ارسال تکراری کنترل‌شده با فاصله مجاز ۵ تا ۱۴۴۰ دقیقه؛ بدون اسپم انبوه به غریبه‌ها. روی پیام موردنظر ریپلای بزن.": "Controlled repeat sending with an allowed interval of 5 to 1440 minutes; no mass spam to strangers. Reply to the message you want to repeat.",
+    "آیدی عددی را بده؛ شماره فقط وقتی نشان داده می‌شود که خود تلگرام آن را بدهد و شماره مخفی قابل دریافت نیست.": "Enter the numeric ID; a phone number is shown only when Telegram itself provides it, and a hidden number cannot be obtained.",
+    "آیدی عددی گروه را بده و ضداسپم/ضدلینک را روشن یا خاموش کن؛ همین تنظیم با دستور نقطه‌دار هم یکی است.": "Enter the group numeric ID and turn anti-spam/anti-link on or off; this is the same setting as the dot command.",
+    "مینی‌اپ را از دکمه منوی ربات داخل تلگرام باز کن تا اسم و پروفایل واقعی‌ات خوانده شود.": "Open the Mini App from the bot menu button inside Telegram so your real name and profile are read.",
+    "در تلگرام روی عکس ریپلای بزن و یکی از این دستورها را بفرست؛ خروجی در همان چت می‌آید.": "Reply to a photo in Telegram and send one of these commands; the result arrives in the same chat.",
+    "متن، رنگ و نمایش هر دکمه فقط دست ادمین است و بدون تغییر سورس روی ربات اعمال می‌شود.": "Button text, color and visibility are admin-only and apply to the bot without changing source code.",
+    "مینی‌اپ را از داخل ربات تلگرام باز کن تا هویت واقعی‌ات خوانده شود.": "Open the Mini App from inside the Telegram bot so your real identity is read.",
+    "لینک اینستاگرام، یوتیوب یا تیک‌تاک را بگذار؛ در صف دانلود می‌رود.": "Paste an Instagram, YouTube or TikTok link; it goes into the download queue.",
+    "لینک اینستاگرام، یوتیوب یا تیک‌تاک را بگذار؛ ویدیو دانلود و داخل ربات برایت ارسال می‌شود.": "Paste an Instagram, YouTube or TikTok link; the video is downloaded and sent to you inside the bot.",
+    "دانلود شروع شد؛ ویدیو داخل ربات ارسال می‌شود": "Download started; the video will be sent inside the bot",
+    "رسمی می‌ماند. زمان پاک شدن هشدار دست تلگرام است. ادامه می‌دهی؟": "remains official. When the warning clears is up to Telegram. Continue?",
+    "ایموجی پرمیوم دکمه‌ها و پیام‌های ربات؛ فقط ادمین عوضش می‌کند.": "Premium emoji for bot buttons and messages; only the admin can change it.",
+    "همین وضعیت از دکمه‌ی پنل ربات و دستور نقطه‌دار هم عوض می‌شود.": "The same state also changes from the bot panel button and the dot command.",
+    "نسخه قبلی پیام حذف یا ویرایش‌شده اینجا و در پیوی ربات می‌آید": "The previous version of a deleted or edited message arrives here and in the bot DM",
+    "قطع سشن از صفحه «نوع اتصال» با انتخاب API رسمی انجام می‌شود.": "End the session from the Connection type page by choosing the official API.",
+    "تلگرام خودش هشدار کلاینت غیررسمی را به مخاطبین نشان می‌دهد.": "Telegram itself shows the unofficial-client warning to contacts.",
+    "سلف‌بات با Telethon وصل می‌ماند و کنترل کامل سلف فعال است؛": "The selfbot stays connected with Telethon and full self control is active;",
+    "تلگرام است و فوری تضمین نمی‌شود. api_id رسمی جعل نمی‌شود.": "is up to Telegram and instant clearing is not guaranteed. An official api_id is never faked.",
+    "سشن سلف قطع/پایان داده می‌شود و فقط ربات رسمی با Bot API": "The self session is ended and only the official bot with the Bot API",
+    "می‌ماند؛ کنترل سلف خاموش می‌شود. زمان پاک شدن هشدار دست": "remains; self control turns off. When the warning clears is up to",
+    "رنگ دکمه‌ها عوض شد؛ برای انتشار «ذخیره دکمه‌ها» را بزن.": "Button colors changed; tap Save buttons to publish.",
+    "برای ویس به متن، روی ویس در تلگرام ریپلای بزن و بنویس": "For voice-to-text, reply to a voice message in Telegram and write",
+    "؛ متن اینجا هم می‌آید. متن به ویس را همین‌جا بساز.": "; the text also arrives here. Create text-to-voice right here.",
+    "سشن سلف قطع می‌شود و کنترل سلف خاموش می‌شود؛ فقط ربات": "The self session ends and self control turns off; only the bot",
+    "وقتی این کلمه‌ها در گروه‌ها گفته شوند، خبرت می‌کنیم.": "We notify you when these words are said in groups.",
+    "گفتگو/مخاطب حذف‌شده از اکانتت پاک شود؟ برگشت ندارد.": "Delete the deleted-account chats/contacts from your account? This cannot be undone.",
+    "سرعت اینترنت خودت تا سرور CiaNet سنجیده می‌شود.": "Your internet speed to the CiaNet server is measured.",
+    "غیررسمی = هشدار تلگرام؛ رسمی = قطع سشن سلف": "Unofficial = Telegram warning; official = end self session",
+    "تم و دکمه‌های ربات، آزمایشی و عضویت اجباری": "Bot theme & buttons, trial and forced membership",
+    "وقتی کلمه‌ات در گروه گفته شد خبرت می‌کنیم": "We notify you when your word is said in a group",
+    "قیمت پلن‌ها، کیف پول تتر، فاکتور و سفارش": "Plan prices, USDT wallet, invoices & orders",
+    "تم آماده اعمال شد؛ ذخیره کن تا منتشر شود": "Preset applied; save to publish it",
+    "ساخت، فعال/غیرفعال، زنگوله، ارسال و حذف": "Create, enable/disable, bell, send & delete",
+    "انتخاب پیام ریپلای‌شده و فاصله (دقیقه)": "Choose the replied message and interval (minutes)",
+    "آدرس دریافت (فقط آدرس، نه کلید خصوصی)": "Receive address (address only, never a private key)",
+    "این کاربر مسدود و سلف‌هایش متوقف شود؟": "Block this user and stop their selfbots?",
+    "API غیررسمی — سلف با Telethon وصل است": "Unofficial API — self connected with Telethon",
+    "حذف خودکار پیام اسپم و لینک‌های زیاد": "Auto-delete spam and excessive link messages",
+    "پست‌های کانال خودکار خوانده می‌شوند": "Channel posts are read automatically",
+    "پیام‌های پیوی خودکار خوانده می‌شوند": "DM messages are read automatically",
+    "مشخصات، بن/رفع بن، اشتراک و کیف پول": "Details, ban/unban, subscription & wallet",
+    "پیام‌های گروه خودکار خوانده می‌شوند": "Group messages are read automatically",
+    "سشن فعالی ثبت نشده؛ سلف را فعال کن.": "No active session recorded; activate the self.",
+    "ربات‌های اختصاصی": "Dedicated bots",
+    "فهرست، اجرا/توقف، تمدید و لغو ربات‌ها": "List, start/stop, extend & revoke bots",
+    "بکاپ و بازیابی": "Backup & restore",
+    "بکاپ خودکار و بازیابی از فایل بکاپ": "Automatic backup & restore from a backup file",
+    "آپدیت و ورژن": "Update & version",
+    "نسخه نصب‌شده، چک آپدیت و آپدیت خودکار": "Installed version, update check & auto-update",
+    "مجوزهای حساس": "Sensitive permissions",
+    "اعطا و سلب مجوز امنیت اکانت": "Grant & revoke account-security permission",
+    "این بخش فقط برای مالک سیستم (OWNER) است.": "This section is for the system owner (OWNER) only.",
+    "ربات اختصاصی ثبت نشده.": "No dedicated bots registered.",
+    "اجرا / توقف": "Start / stop",
+    "تمدید ۳۰ روز": "Extend 30 days",
+    "بررسی سلامت": "Health check",
+    "لغو دسترسی": "Revoke access",
+    "حذف کامل": "Delete completely",
+    "این ربات اختصاصی لغو یا حذف شود؟ برگشت ندارد.": "Revoke or delete this dedicated bot? This cannot be undone.",
+    "در حال اجرا": "Running",
+    "متوقف": "Stopped",
+    "مالک": "Owner",
+    "نماینده": "Reseller",
+    "انقضا": "Expires",
+    "منبع Git برای به‌روزرسانی تنظیم شده است.": "A Git source is configured for updates.",
+    "منبع Git تنظیم نشده؛ نسخه‌های بعدی با ZIP جدید نصب می‌شوند.": "No Git source is configured; later versions are installed with a new ZIP.",
+    "چک آپدیت": "Check for updates",
+    "آپدیت خودکار: فعال": "Auto-update: on",
+    "آپدیت خودکار: خاموش": "Auto-update: off",
+    "اعمال آپدیت از Git": "Apply update from Git",
+    "نسخه‌های قابل بازگشت": "Rollback versions",
+    "نسخه پشتیبانی موجود نیست.": "No backup version available.",
+    "آپدیت از Git اعمال شود؟ سرویس ممکن است ری‌استارت شود.": "Apply the update from Git? The service may restart.",
+    "تنظیم آپدیت خودکار عوض شد": "Auto-update setting changed",
+    "آپدیت اعمال شد": "Update applied",
+    "مجوز امنیت اکانت فقط توسط مالک سیستم داده و گرفته می‌شود و اثرش فوری است.": "Account-security permission is granted and revoked only by the system owner and takes effect immediately.",
+    "هیچ‌کس مجوز حساس ندارد.": "Nobody has sensitive permission.",
+    "اعطای مجوز": "Grant permission",
+    "دامنه مجوز": "Permission scope",
+    "مشتریانِ خودم": "My customers",
+    "فقط این ربات اختصاصی": "Only this dedicated bot",
+    "فقط این اکانت": "Only this account",
+    "شناسه دامنه": "Scope ID",
+    "اعطای مجوز حساس": "Grant sensitive permission",
+    "سلب مجوز": "Revoke permission",
+    "مجوز قدرتمند امنیت اکانت به این کاربر داده شود؟": "Grant this user the powerful account-security permission?",
+    "مجوز حساس این کاربر سلب شود؟": "Revoke this user’s sensitive permission?",
+    "مجوز اعطا شد": "Permission granted",
+    "مجوز سلب شد": "Permission revoked",
+    "بازیابی از فایل بکاپ": "Restore from backup file",
+    "فایل ZIP یا CNB1 بکاپ را انتخاب کن؛ قبل از بازیابی بکاپ اضطراری ساخته می‌شود و اطلاعات فعلی جایگزین می‌شود.": "Choose a ZIP or CNB1 backup file; an emergency backup is made first and current data is replaced.",
+    "فایل بکاپ": "Backup file",
+    "رمز بکاپ (فقط فایل رمزگذاری‌شده)": "Backup password (encrypted file only)",
+    "بازیابی بکاپ": "Restore backup",
+    "فایل بکاپ را انتخاب کن": "Choose the backup file",
+    "اطلاعات فعلی سیستم با این بکاپ جایگزین شود؟": "Replace current system data with this backup?",
+    "بازیابی انجام شد": "Restore completed"
+  };
+
+  /* ── راهنما به انگلیسی (عنوان + توضیح کوتاه هر قابلیت) ── */
+  var CAT_EN = {
+    'مینی‌اپ': 'Mini App', 'دستورها': 'Commands', 'پروفایل و کارت': 'Profile & card',
+    'قیمت و بازار': 'Prices & market', 'پیام و قالب‌بندی': 'Messages & formatting',
+    'تبدیل عکس و رسانه': 'Photo & media conversion', 'دشمن و ضداسپم': 'Enemy & anti-spam',
+    'ابزارها': 'Tools', 'اشتراک و کیف پول': 'Subscription & wallet',
+    'اتصال و سشن': 'Connection & sessions', 'ظاهر و تم': 'Look & theme',
+    'پشتیبانی و راهنما': 'Support & help'
+  };
+  var HELP_EN = {
+    miniapp: ['Glassy Mini App', 'Premium glassy panel instead of a website panel; entry from the bot menu button with Telegram initData auth.'],
+    miniapp_roles: ['User / admin mode', 'Normal users see only their own self control; the admin also gets the full admin panel.'],
+    miniapp_profile_header: ['Profile header', 'Small profile photo, name and subscription status at the top; tap for the full profile card.'],
+    miniapp_nav: ['Bottom navigation', 'Home, Market, Tools, Help and Profile; the admin panel appears only for the admin.'],
+    miniapp_clock: ['Kabul & Tehran clock', 'Live Afghanistan/Kabul and Iran/Tehran clock with Jalali date; base, 12/24h and digit fonts in settings.'],
+    miniapp_parity: ['Bot = Mini App parity', 'Every bot feature is also in the Mini App; nothing lives in only one place.'],
+    miniapp_login: ['Self login in Mini App', 'If the self is not active, activation comes first: phone, Telegram code, 2FA if set. All countries supported.'],
+    numeric_keypad: ['Glassy numeric keypad', 'Glassy 0-9 keypad for the login code, blue resend and dark cancel buttons.'],
+    miniapp_quote: ['Quote display', 'Bot messages show as a glassy quote with sender name and original text.'],
+    nav_buttons: ['Back / confirm / cancel', 'Only subpages have a glassy back button (main tabs never do); important actions ask for confirmation. Telegram BackButton is wired too.'],
+    dot_commands: ['Dot commands', 'Commands work only with a dot: .پنل works, bare پنل does nothing.'],
+    panel_in_group: ['Panel in groups', 'Type .پنل in a group and the panel is delivered privately, not in the group.'],
+    panel_greeting: ['Personal panel', '.پنل opens directly with your name and numeric ID on top and panel buttons below — no greeting message.'],
+    delete_own: ['Delete my messages', '.حذف پیام هام deletes all your messages in that chat; add a number for the last N. Mini App section too. Irreversible.'],
+    tg_profiles_db: ['Telegram profile database', 'Photo, name, username, numeric ID, bio, phone (only if Telegram provides it), premium and last seen.'],
+    profile_card: ['User info card', 'Glassy card with photo, name, username, ID, bio and phone when Telegram provides it; hidden numbers stay hidden.'],
+    self_profile_page: ['Self profile page', 'Set photo, edit info and settings — three glassy buttons.'],
+    unofficial_warning: ['Unofficial client warning', 'Telegram itself shows this warning to contacts; no warning banner is shown in the Mini App. CiaNet never fakes or removes it.'],
+    welcome_card: ['/start welcome card', 'Blue cyberpunk frame with your circular profile photo, name, username, ID and a Panel button.'],
+    friend_list: ['Friend list', 'Friends list with editable auto-reply texts, rate-limited.'],
+    stats_tag: ['Stats & tag', 'Usage stats and user tagging.'],
+    crypto_chart: ['Crypto prices with chart', 'Photo card: real coin logo, USD/Toman/AFN price, 24h change and 7-day chart. Group price commands reply with the photo too.'],
+    market_tools: ['Price alerts, converter & favorites', 'Full market: coin logos, gold and fiat rates, USD↔AFN↔Toman↔crypto converter, price alerts, favorites, calculator, live-gauge internet speed test (ping/download/upload) and IP security (country, city, ZIP, address, ISP/ASN, security score; .تست سرعت / .آیپی).'],
+    msg_format: ['Message formatting', 'Quote, bold, italic, underline, strikethrough, monospace and spoiler — each with its own toggle, applied globally until turned off.'],
+    convert_circle: ['Photo to circle', 'Reply to a photo: .تبدیل به دایره makes a 3-second round video note.'],
+    convert_sticker: ['Photo to sticker', 'Reply to a photo: .تبدیل به استیکر makes a 512px WEBP sticker.'],
+    convert_gif: ['Photo to GIF', 'Reply to a photo: .تبدیل به گیف makes an animated GIF with slow zoom.'],
+    keyword_alert: ['Keyword alert', 'Register words; get notified when your name or the word is mentioned in groups.'],
+    enemy_manage: ['Enemy management', 'Enemy list with your own editable reply texts, rate-limited (8s, max 20/hour). No built-in swear pack.'],
+    antispam: ['Group anti-spam', 'Auto-delete spam/link messages in groups, warnings and temporary mute.'],
+    tabchi: ['Advanced tabchi', 'Random delays, start/end times, auto-stop and send stats — limited, no mass spam to strangers.'],
+    auto_translate: ['Auto-translate & reply-translate', 'Pick from 59 languages; messages you send anywhere go out translated. Reply-translate has its own language.'],
+    voice_to_text: ['Voice to text & back', 'Convert voice messages to text and text to voice.'],
+    downloader: ['Downloader', 'Download video and photos from Instagram, YouTube and TikTok.'],
+    afk: ['Smart offline mode', 'Tells senders you are unavailable and why.'],
+    auto_reply: ['Simple auto-reply', 'Configurable auto-replies without AI.'],
+    group_manage: ['Group management', 'Lock, mute, warnings and member management tools.'],
+    auto_forward: ['Auto-forward', 'Automatically forward messages between chosen chats.'],
+    reminder: ['Reminder', 'A reminder message arrives at the time you set.'],
+    lottery: ['Giveaway', 'Draw a winner from group members or a list.'],
+    wheel: ['Wheel & daily prize', 'Spin wheel and daily prize in the Mini App.'],
+    discount_code: ['Discount code', 'Discount codes for buying and renewing subscriptions.'],
+    auto_backup: ['Auto backup', 'Automatic backup of database and settings.'],
+    two_fa: ['Two-step verification', '2FA for account security.'],
+    sessions_list: ['Sessions list', 'Active Telegram sessions with the option to terminate each.'],
+    auto_secretary: ['Auto secretary', 'Write, edit and delete your welcome and reply texts (Mini App, panel and .منشی command).'],
+    xp_leaderboard: ['Level, XP & leaderboard', 'XP levels with a daily leaderboard and prizes.'],
+    copy_content: ['Copy content from link', 'Paste a private-channel or timed-media link; a copy is sent to the bot DM. Only content your account can already access.'],
+    anti_delete_edit: ['Anti-delete & anti-edit', 'When the other side deletes or edits a DM, the previous version comes to the Mini App log and bot DM.'],
+    presence_modes: ['Always online / always offline', 'Appear online while offline, or offline while online. Mutually exclusive; normal mode restores real status.'],
+    keyword_reply: ['Keyword auto-reply', 'Keyword → reply rules, rate-limited, never replies to your own messages or commands.'],
+    scheduled_messages: ['Scheduled messages', 'Schedule a message to any chat in Kabul or Tehran time; list and cancel anytime.'],
+    story_profile_saver: ['Story & profile saver', 'Save stories and profile photos your own account can already see, delivered to the bot DM.'],
+    group_stats: ['Group stats & active members', 'Message totals, active members and top-member ranking for a chosen range.'],
+    settings_backup: ['Settings auto-backup', 'Periodic backup of all self settings with restore; sessions, tokens and passwords never included.'],
+    offline_reply: ['Offline auto-reply', 'Your editable texts reply to DMs while you are offline, at most once per few hours per person.'],
+    reseller: ['Multi-level reseller', 'Reseller panel with sales percentage.'],
+    weekly_report: ['Weekly report', 'Weekly usage and sales report for the admin.'],
+    miniapp_charge: ['Buy subscription with USDT', 'Crypto-only payment (TRC20/BEP20/TON); pay the exact invoice amount and the subscription activates automatically.'],
+    crypto_payment: ['Crypto payment & admin pricing', 'Admin sets USDT wallet and all prices from bot and Mini App; payment auto-confirms on-chain. Receive address only — never private keys.'],
+    redeem_codes: ['Redeem codes & bell', 'Admin creates gift codes shown in the Mini App bell and sent via the bot; redeeming extends the subscription.'],
+    connection_mode: ['Connection type', 'Unofficial: Telethon selfbot stays connected. Official: self session ends, only the Bot API remains.'],
+    theme_studio: ['Theme studio', 'Admin-only: change every button color, text, icon, order and visibility without touching source code.'],
+    ready_themes: ['Ready themes & live preview', 'Preset themes with live preview; welcome text, logo and bot name editable here too.'],
+    premium_emoji: ['Premium emoji', 'Animated premium emoji in bot messages, menus and buttons; per-button emoji from the theme studio.'],
+    complete_help: ['Complete help & search', 'Help opens only from the Help button, short and split into sections with back buttons; tap a command to copy it.'],
+    support_button: ['Contact support button', 'In-bot button that opens the owner DM directly.'],
+    tickets: ['Tickets & support', 'Send tickets from the Mini App or bot, with photos; admin replies from the admin panel.'],
+    deleted_cleanup: ['Deleted-account cleanup', 'Finds chats and contacts whose account is deleted: scan and preview first, delete only after you confirm. .حذف حذف‌شده‌ها — irreversible.'],
+    inactive_channels: ['Inactive-channel cleanup', 'Finds channels with no activity for 2 months (60 days): scan, preview with last activity, leave only after you confirm. .حذف کانال‌های بی‌فعالیت — irreversible.'],
+    inactive_groups: ['Inactive-group cleanup', 'Finds groups with no activity for 2 months (60 days): scan, preview with last activity, leave only after you confirm. .حذف گروه‌های بی‌فعالیت — irreversible.'],
+    hafez_fal: ['Hafez Fal', 'Hafez fortune as a readable text message with ghazal and interpretation: Mini App (Tools), bot panel button and .فال حافظ in any chat. Fetched from several free APIs with fallback, plus local verses if all are down.'],
+    ticket_photos: ['Ticket photos', 'Attach photos to tickets from Mini App and bot; admin can reply with a photo. Visible only to owner and admin.']
+  };
+
+  /* ── موتور ترجمه ── */
+  function norm(s) { return String(s).replace(/‌/g, '').replace(/\s+/g, ' ').trim(); }
+  var MAP = {}, PHRASES = [];
+  Object.keys(DICT).forEach(function (k) { MAP[norm(k)] = DICT[k]; PHRASES.push([norm(k), DICT[k]]); });
+  PHRASES.sort(function (a, b) { return b[0].length - a[0].length; });
+  var FA_DIGITS = { '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4', '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9' };
+  function translate(s) {
+    if (!/[؀-ۿ]/.test(s)) return s;
+    var n = norm(s);
+    if (MAP[n]) return s.replace(/^(\s*)[\s\S]*?(\s*)$/, '$1' + MAP[n] + '$2');
+    var out = n;
+    for (var i = 0; i < PHRASES.length; i++) {
+      if (PHRASES[i][0].length < 3) continue;
+      if (out.indexOf(PHRASES[i][0]) >= 0) out = out.split(PHRASES[i][0]).join(PHRASES[i][1]);
+    }
+    out = out.replace(/[۰-۹]/g, function (d) { return FA_DIGITS[d]; }).replace(/٪/g, '%').replace(/؟/g, '?');
+    return out === n ? s : out;
+  }
+  var origText = new WeakMap(), origAttr = new WeakMap(), applying = false;
+  function skipNode(node) {
+    var el = node.parentElement;
+    while (el) {
+      if (el.classList && (el.classList.contains('cmd') || el.classList.contains('msg'))) return true;
+      if (el.hasAttribute && el.hasAttribute('data-no-i18n')) return true;
+      el = el.parentElement;
+    }
+    return false;
+  }
+  function walk(root) {
+    if (!root) return;
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    var nodes = [], n;
+    while ((n = walker.nextNode())) nodes.push(n);
+    nodes.forEach(function (node) {
+      if (skipNode(node)) return;
+      if (!origText.has(node)) origText.set(node, node.nodeValue);
+      var orig = origText.get(node);
+      var next = lang === 'en' ? translate(orig) : orig;
+      if (node.nodeValue !== next) node.nodeValue = next;
+    });
+    var els = root.querySelectorAll ? root.querySelectorAll('[placeholder],[aria-label]') : [];
+    Array.prototype.forEach.call(els, function (el) {
+      if (!origAttr.has(el)) origAttr.set(el, {
+        placeholder: el.getAttribute('placeholder'), 'aria-label': el.getAttribute('aria-label')
+      });
+      var o = origAttr.get(el);
+      ['placeholder', 'aria-label'].forEach(function (a) {
+        if (o[a] == null) return;
+        var v = lang === 'en' ? translate(o[a]) : o[a];
+        if (el.getAttribute(a) !== v) el.setAttribute(a, v);
+      });
+    });
+  }
+  var observer = new MutationObserver(function () {
+    if (applying) return;
+    applying = true;
+    try { walk(document.body); } finally { applying = false; }
+  });
+
+  function applyLang() {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'en' ? 'ltr' : 'rtl';
+    document.title = lang === 'en' ? 'CiaNet Self — Mini App' : 'CiaNet Self — مینی‌اپ';
+    syncMenu();
+    applying = true;
+    try { walk(document.body); } finally { applying = false; }
+  }
+  var MODE_COLORS = { glass: '#000000', light: '#eef0f4' };
+  function syncMenu() {
+    var en = lang === 'en';
+    Array.prototype.forEach.call(
+      document.querySelectorAll('#appearLangSeg [data-lang]'),
+      function (b) {
+        b.classList.toggle('active', b.dataset.lang === lang);
+        b.textContent = b.dataset.lang === 'en' ? 'English' : (en ? 'Persian' : 'فارسی');
+      });
+    Array.prototype.forEach.call(
+      document.querySelectorAll('#modeSeg [data-mode]'), function (b) {
+        b.classList.toggle('active', b.dataset.mode === theme);
+        b.textContent = en ? (b.dataset.mode === 'light' ? 'Light' : 'Dark')
+                           : (b.dataset.mode === 'light' ? 'روشن' : 'تاریک');
+      });
+    var label = document.getElementById('appearLabel');
+    if (label) label.textContent = en ? 'Light / Dark · Persian / English'
+                                      : 'روشن / تاریک · فارسی / English';
+    var pill = document.getElementById('appearState');
+    if (pill) pill.textContent = en
+      ? ((theme === 'light' ? 'Light' : 'Dark') + ' · English')
+      : ((theme === 'light' ? 'روشن' : 'تاریک') + ' · فارسی');
+    var btn = document.getElementById('appearBtn');
+    if (btn) btn.setAttribute('aria-label',
+      en ? 'Light / Dark · Persian / English' : 'روشن / تاریک · فارسی / English');
+  }
+  function applyTheme() {
+    document.documentElement.setAttribute('data-theme', theme);
+    syncMenu();
+    try {
+      var tg = window.Telegram && window.Telegram.WebApp;
+      var c = MODE_COLORS[theme] || MODE_COLORS.glass;
+      if (tg && tg.setHeaderColor) tg.setHeaderColor(c);
+      if (tg && tg.setBackgroundColor) tg.setBackgroundColor(c);
+      if (tg && tg.setBottomBarColor) tg.setBottomBarColor(c);
+    } catch (e) {}
+  }
+  /* زبان مشترک مینی‌اپ و ربات: یک منبع در دیتابیس سرور (saas.db).
+     تغییر در مینی‌اپ در پنل ربات دیده می‌شود و برعکس. */
+  function _initData() {
+    try {
+      var tg = window.Telegram && window.Telegram.WebApp;
+      return (tg && tg.initData) || '';
+    } catch (e) { return ''; }
+  }
+  function _sharedLang(method, v) {
+    var init = _initData();
+    if (!init || !window.fetch) return;
+    try {
+      fetch('/api/miniapp/ui-lang', {
+        method: method,
+        headers: { 'Content-Type': 'application/json',
+                   'X-Telegram-Init-Data': init },
+        body: method === 'POST' ? JSON.stringify({ lang: v }) : undefined
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (method === 'GET' && j && (j.lang === 'en' || j.lang === 'fa')
+            && j.lang !== lang) {
+          lang = j.lang; store(LS.lang, lang); applyLang();
+        }
+      }).catch(function () {});
+    } catch (e) {}
+  }
+  function setTheme(v) {
+    theme = v === 'light' ? 'light' : 'glass'; store(LS.theme, theme); applyTheme();
+  }
+  function setLang(v) {
+    lang = v === 'en' ? 'en' : 'fa'; store(LS.lang, lang); applyLang();
+    _sharedLang('POST', lang);
+  }
+
+  window.CiaUI = {
+    get lang() { return lang; }, get theme() { return theme; },
+    setLang: setLang, setTheme: setTheme,
+    toggleTheme: function () { setTheme(theme === 'light' ? 'glass' : 'light'); },
+    toggleLang: function () { setLang(lang === 'en' ? 'fa' : 'en'); },
+    helpEn: HELP_EN, catEn: CAT_EN, translate: translate
+  };
+
+  function wireAppearance() {
+    var btn = document.getElementById('appearBtn');
+    var bar = document.getElementById('appearBar');
+    if (!btn || !bar) return;
+    /* اسکریپت زودهنگام داخل index.html دکمه را از لحظه اول سیم‌کشی کرده
+       و کلیک‌ها را به CiaUI می‌سپارد؛ دوباره سیم‌کشی نکن. */
+    if (btn.dataset.wired) { syncMenu(); return; }
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var open = bar.classList.toggle('hidden') === false;
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      btn.classList.toggle('open', open);
+      syncMenu();
+    });
+    bar.addEventListener('click', function (e) { e.stopPropagation(); });
+    document.addEventListener('click', function () {
+      if (!bar.classList.contains('hidden')) {
+        bar.classList.add('hidden'); btn.classList.remove('open');
+        btn.setAttribute('aria-expanded', 'false');
+      }
+    });
+    Array.prototype.forEach.call(bar.querySelectorAll('[data-mode]'), function (b) {
+      b.addEventListener('click', function () { setTheme(b.dataset.mode); });
+    });
+    Array.prototype.forEach.call(bar.querySelectorAll('[data-lang]'), function (b) {
+      b.addEventListener('click', function () { setLang(b.dataset.lang); });
+    });
+  }
+  function _cloudRestore() {
+    try {
+      var tg = window.Telegram && window.Telegram.WebApp;
+      if (!tg || !tg.CloudStorage || !tg.CloudStorage.getItems) return;
+      tg.CloudStorage.getItems([LS.theme, LS.lang], function (err, vals) {
+        if (err || !vals) return;
+        if (!store(LS.theme) && (vals[LS.theme] === 'light' || vals[LS.theme] === 'glass')
+            && vals[LS.theme] !== theme) setTheme(vals[LS.theme]);
+        if (!store(LS.lang) && (vals[LS.lang] === 'en' || vals[LS.lang] === 'fa')
+            && vals[LS.lang] !== lang) setLang(vals[LS.lang]);
+      });
+    } catch (e) {}
+  }
+  function init() {
+    applyTheme(); applyLang(); wireAppearance();
+    _cloudRestore();
+    _sharedLang('GET');
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
