@@ -1,0 +1,35 @@
+# CiaNet Self 𝒗₁.₁ — Runtime Requirements
+# Python 3.10+
+
+# === Core ===
+telethon>=1.36.0      # Telegram client library
+
+# === Security ===
+argon2-cffi>=23.0.0   # argon2id hashing for 2FA passwords — هش argon2id رمز ۲FA (main.py)
+cryptography>=42.0.0  # Fernet encryption for backup ZIP — رمزگذاری Fernet بک‌آپ (main.py)
+
+# === Optional: Proxy support ===
+# Required if you want to use SOCKS5/SOCKS4/HTTP proxies
+python_socks>=2.0.0   # for proxy in userbot login
+
+# === Mini App backend (web_panel.py) ===
+fastapi>=0.100.0      # Mini App backend
+uvicorn[standard]>=0.23.0  # ASGI server
+pydantic>=2.0.0      # validation
+
+# === Mini App v2: photo conversion (self.py .تبدیل به استیکر/گیف/دایره) ===
+Pillow>=10.0.0      # image resize/WEBP/GIF for photo converter (ffmpeg binary needed for .تبدیل به دایره)
+
+# === Phase 2 (optional — only for voice/download features) ===
+# If these are not installed, voice-to-text, text-to-voice and the
+# downloader return a clear Persian "not installed" message instead
+# of crashing; everything else keeps working.
+SpeechRecognition>=3.10.0  # voice-to-text via Google Web Speech API (no key)
+gTTS>=2.5.0                 # text-to-voice (Google TTS, no key)
+yt-dlp>=2024.1.1            # downloader for YouTube/Instagram/TikTok links
+
+# === Standard library only for everything else ===
+# - asyncio, sqlite3, urllib, json, hashlib, secrets
+# - All HTTP requests use urllib.request (stdlib)
+# - All database ops use sqlite3 (stdlib)
+# - All crypto uses hashlib + secrets (stdlib)
