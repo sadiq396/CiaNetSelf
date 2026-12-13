@@ -91,6 +91,69 @@ class UI:
 
     # ── سازنده‌های دکمه ────────────────────────────────────────────────
 
+    # ── override ویرایشگر دکمه‌ها (ادمین، مینی‌اپ) ──────────────────
+    # هر دکمه‌ای که از UI ساخته شود، اگر ادمین در ویرایشگر مینی‌اپ
+    # متنش/رنگش/آیکونش را عوض کرده باشد همان را می‌گیرد؛ بدون تغییر
+    # سورس و با همان state مشترک ذخیره‌شده در DB. کش ۲ ثانیه‌ای تا
+    # ساخت منو کند نشود.
+    _theme_cache = {"at": 0.0, "buttons": []}
+
+    @staticmethod
+    def _saved_buttons():
+        now = time.time()
+        if now - UI._theme_cache["at"] < 2.0:
+            return UI._theme_cache["buttons"]
+        buttons = []
+        try:
+            from cianet import miniapp_api as _ma
+            from cianet.core import DB_PATH as _db
+            theme = _ma.get_bot_theme(_db) or {}
+            if isinstance(theme, dict) and isinstance(
+                    theme.get("buttons"), list):
+                buttons = theme["buttons"]
+        except Exception:
+            buttons = []
+        UI._theme_cache = {"at": now, "buttons": buttons}
+        return buttons
+
+    @staticmethod
+    def _override(route):
+        try:
+            from cianet.button_registry import override_for
+            return override_for(route, UI._saved_buttons())
+        except Exception:
+            return None
+
+    @staticmethod
+    def visible_rows(rows):
+        """دکمه‌های پنهان‌شده توسط ادمین را از ردیف‌ها حذف می‌کند."""
+        out = []
+        for row in rows or []:
+            kept = [b for b in (row or [])
+                    if b is not None
+                    and not getattr(b, "_cianet_hidden", False)]
+            if kept:
+                out.append(kept)
+        return out
+
+    @staticmethod
+    def sort_buttons(items):
+        """ترتیب ذخیره‌شده ادمین روی یک لیست دکمه (پایدار)."""
+        saved = UI._saved_buttons()
+        if not saved:
+            return items
+        from cianet.button_registry import override_for
+
+        def key(pair):
+            i, b = pair
+            data = getattr(b, "data", b"")
+            route = data.decode() if isinstance(data, bytes) else str(data or "")
+            ov = override_for(route, saved) or {}
+            order = ov.get("order")
+            return (0, order, i) if isinstance(order, int) else (1, 0, i)
+
+        return [b for _i, b in sorted(enumerate(items or []), key=key)]
+
     @staticmethod
     def btn(label: str, route: str, style: str = None):
         """
@@ -100,15 +163,45 @@ class UI:
         یا None (خنثی — خاکستری/بی‌رنگ). اگر telethonِ نصب‌شده رنگ را
         پشتیبانی نکند، همان دکمه بدون رنگ ساخته می‌شود؛ معنا از
         نشانگرهای متنی که صداکننده اضافه کرده همچنان منتقل می‌شود.
+        override ادمین (متن/رنگ/آیکون/پنهان) اینجا اعمال می‌شود.
         """
         data = route.encode() if isinstance(route, str) else route
+        route_s = data.decode("utf-8", "ignore") if isinstance(data, bytes) else str(route or "")
+        ov = UI._override(route_s)
+        hidden = False
+        if ov:
+            if ov.get("text"):
+                icon = str(ov.get("icon") or "").strip()
+                # آیکون می‌تواند نام آیکون یا خود ایموجی/ایموجی سفارشی باشد
+                try:
+                    from cianet.button_registry import ICONS
+                    icon = ICONS.get(icon, icon)
+                except Exception:
+                    pass
+                label = f"{icon} {ov['text']}".strip()
+            elif ov.get("icon"):
+                try:
+                    from cianet.button_registry import ICONS
+                    icon = ICONS.get(str(ov["icon"]), str(ov["icon"]))
+                except Exception:
+                    icon = str(ov["icon"])
+                label = f"{icon} {UI._strip_lead_icon(label)}".strip()
+            tone = ov.get("tone")
+            if tone in ("plain", "blue", "green", "red"):
+                style = {"plain": None, "blue": "primary",
+                         "green": "success", "red": "danger"}[tone]
+            hidden = ov.get("visible") is False
+        btn = None
         if style and BUTTON_STYLE_SUPPORTED:
             try:
-                return Button.inline(label, data, style=style)
+                btn = Button.inline(label, data, style=style)
             except (TypeError, ValueError):
-                # نسخه‌ی مرزی/مقدارِ ناشناخته — بی‌رنگ ادامه بده
-                pass
-        return Button.inline(label, data)
+                btn = None
+        if btn is None:
+            btn = Button.inline(label, data)
+        if hidden:
+            btn._cianet_hidden = True
+        return btn
 
     # بازه‌های یونیکدی که «ایموجیِ ابتدای برچسب» حساب می‌شوند. دکمه‌هایی
     # که نشانگرِ وضعیت می‌گیرند نباید ایموجیِ تزئینیِ خودشان را هم نگه
@@ -172,7 +265,25 @@ class UI:
         واقعی مینی‌اپ (با initData) دکمه‌ی منوی BotFather است —
         راهنمای کامل در V2-README.md.
         """
-        return Button.url(label, url)
+        u = str(url or "")
+        key = None
+        if "start=panel" in u:
+            key = "url:helper_panel"
+        elif "start=activate" in u:
+            key = "url:main_bot_login"
+        elif "start=subscribe" in u:
+            key = "url:subscribe"
+        elif "t.me/" in u:
+            key = "url:support"
+        ov = UI._override(key) if key else None
+        if ov and ov.get("text"):
+            from cianet.button_registry import ICONS
+            icon = ICONS.get(str(ov.get("icon") or ""), str(ov.get("icon") or ""))
+            label = f"{icon} {ov['text']}".strip()
+        btn = Button.url(label, url)
+        if ov and ov.get("visible") is False:
+            btn._cianet_hidden = True
+        return btn
 
     @staticmethod
     def go(label: str, route: str, primary: bool = False, tone: str = "primary"):
@@ -229,6 +340,17 @@ class UI:
 
     @staticmethod
     def refresh(route: str):
+        ov = UI._override("nav:refresh")
+        if ov and ov.get("text"):
+            from cianet.button_registry import ICONS
+            icon = ICONS.get(str(ov.get("icon") or "refresh"),
+                             str(ov.get("icon") or UI.REFRESH))
+            tone = {"plain": None, "blue": "primary", "green": "success",
+                    "red": "danger"}.get(ov.get("tone"), "primary")
+            btn = UI.btn(f"{icon} {ov['text']}".strip(), route, style=tone)
+            if ov.get("visible") is False:
+                btn._cianet_hidden = True
+            return btn
         return UI.btn(f"{UI.REFRESH} بروزرسانی", route, style="primary")
 
     # ── ردیف ناوبری ───────────────────────────────────────────────────

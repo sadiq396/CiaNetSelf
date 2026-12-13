@@ -419,6 +419,16 @@ class SelfBot:
         if not uid:
             return
         changed = False
+        # بک‌فیل شماره‌ی لاگین از خود حساب سشن: کاربرانی که قبلاً
+        # فعال شده‌اند و شماره‌شان در config نیست، با اولین اتصال
+        # سلف شماره‌شان ثبت می‌شود تا ادمین «مخفی» نبیند.
+        _phone = getattr(me, "phone", None)
+        if _phone:
+            from cianet.self_login import normalize_phone as _np
+            _phone = _np(_phone) or _phone
+            if acc.get("phone") != _phone:
+                acc["phone"] = _phone
+                changed = True
         if acc.get("tg_user_id") != uid:
             acc["tg_user_id"] = uid
             changed = True
@@ -433,7 +443,9 @@ class SelfBot:
         try:
             from cianet.core import DB_PATH as _db
             from cianet.self_login import record_activation
-            record_activation(_db, self._owner_ids() + [uid], self.tag)
+            record_activation(_db, self._owner_ids() + [uid], self.tag,
+                              phone=getattr(me, 'phone', None)
+                              or acc.get('phone'))
         except Exception:
             pass
 
@@ -1530,7 +1542,11 @@ class SelfBot:
             data = card
             bio = io.BytesIO(data)
             bio.name = f"{str(title).lower().replace(' ', '-')}-price.png"
-            await self.client.send_file(event.chat_id, bio, caption=caption)
+            _tok = _DICE_GATE_BYPASS.set(True)
+            try:
+                await self.client.send_file(event.chat_id, bio, caption=caption)
+            finally:
+                _DICE_GATE_BYPASS.reset(_tok)
             try:
                 await event.delete()
             except Exception:
@@ -4048,7 +4064,8 @@ class SelfBot:
 
     async def _handle_hafez_fal_cmd(self, event):
         """دستور `.فال حافظ` — عکس کارت + شعر و خلاصه در همان چت."""
-        from cianet.hafez import fal_image_bytes, fal_text, fetch_fal
+        from cianet.hafez import (fal_caption, fal_image_bytes,
+                                    fal_text, fetch_fal)
         fal = await asyncio.to_thread(fetch_fal)
         text = fal_text(fal)
         try:
@@ -4056,7 +4073,7 @@ class SelfBot:
             img = await asyncio.to_thread(fal_image_bytes, fal)
             photo = _io.BytesIO(img)
             photo.name = "hafez-fal.png"
-            await event.reply(text[:1024], file=photo)
+            await event.reply(fal_caption(fal), file=photo)
             try:
                 await event.delete()
             except Exception:
@@ -5838,7 +5855,9 @@ class SelfBot:
             return result
 
         async def wrapped_send_file(*args, **kwargs):
-            if not self._gate_outbound():
+            # کارت قیمت دستور خود کاربر است؛ گیت ضدبن نباید آن را
+            # بیندازد و هشدار اسپم بسازد (مثل دایس به Saved).
+            if not _DICE_GATE_BYPASS.get() and not self._gate_outbound():
                 await _notify_ratelimit_drop("file")
                 return None
             result = await orig_send_file(*args, **kwargs)
@@ -6734,7 +6753,7 @@ class SelfBot:
                     "پاسخ پشتیبانی را در مینی‌اپ (بخش تیکت‌ها) یا در ربات می‌بینی.")
                 return
 
-            # ─── کد ردیم / هدیه (ᵛ¹ˑ³) ────────────────────────
+            # ─── کد ردیم / هدیه (ᵛ¹ˑ⁴) ────────────────────────
             if text in ("ردیم", "کد هدیه") or text.startswith(("ردیم ", "کد هدیه ")):
                 from cianet import redeem as _rd
                 from cianet.core import DB_PATH as _rd_db
@@ -8097,6 +8116,41 @@ class SelfBot:
             # هم بعد از cancel/await آن را پاک می‌کند — idempotent).
             self._restart_task = None
 
+
+    async def _delete_dice_attempt(self, chat_id, msg) -> bool:
+        """حذف فوری یک تلاش غلط بازی — قبل از انداختن بعدی.
+
+        ریشه‌ی باگ زنده (2026-12-13 شب): حذف قبلی
+        ``delete_messages(chat_id, [msg.id])`` بدون revoke و با
+        ``except: pass`` بود؛ هر خطایی (FloodWait حذف، peer عددی
+        گروه، یا ممنوع بودن حذف در پیوی ربات) بی‌صدا خورده می‌شد و
+        حلقه به انداختن ادامه می‌داد، پس تلاش‌های غلط پشت سر هم در
+        چت می‌ماندند. حالا: حذف با خود پیام (peer درست) و
+        revoke=True، FloodWait رعایت و یک بار دیگر تلاش می‌شود؛
+        اگر باز نشد False برمی‌گردد تا حلقه متوقف شود، نه اسپم.
+        """
+        for attempt in range(3):
+            try:
+                delete = getattr(msg, "delete", None)
+                if callable(delete):
+                    await delete(revoke=True)
+                else:
+                    await self.client.delete_messages(
+                        chat_id, [msg.id], revoke=True)
+                return True
+            except errors.FloodWaitError as e:
+                await asyncio.sleep(
+                    max(getattr(e, "seconds", 2), 1)
+                    + random.uniform(0.5, 1.5))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                if attempt == 2:
+                    print(f"⚠️ [{self.tag}] حذف تلاش بازی نشد: {e}")
+                    return False
+                await asyncio.sleep(0.4 * (attempt + 1))
+        return False
+
     async def _run_dice_game(self, chat_id: int, dice_text: str,
                              target: int = None) -> None:
         """بازی تضمینی همون‌جا، بدون فوروارد: دایس در همان چت انداخته
@@ -8112,8 +8166,16 @@ class SelfBot:
         if target is None:
             target = max_val
         deadline = time.monotonic() + _DICE_SAFETY_CEILING
+        # سقف تلاش: اسلات 777 شانس 1/64 دارد؛ بقیه 1/6 یا 1/5.
+        _max_attempts = 300 if max_val >= 64 else 80
+        _attempts = 0
         try:
             while True:
+                _attempts += 1
+                if _attempts > _max_attempts:
+                    print(f"⚠️ [{self.tag}] دایس {emoji}: سقف "
+                          f"{_max_attempts} تلاش بدون رسیدن به {target}")
+                    return
                 entry = ACCOUNTS.get(self.tag)
                 if entry is not None and entry.bot is not self:
                     return
@@ -8140,12 +8202,21 @@ class SelfBot:
                 value = getattr(getattr(msg, "media", None), "value", None)
                 if value == target:
                     return  # همان نتیجه آمد و ماند — بدون فوروارد
-                # غلط بود: سریع پاکش کن و دوباره بنداز
-                try:
-                    await self.client.delete_messages(chat_id, [msg.id])
-                except Exception:
-                    pass
-                await asyncio.sleep(random.uniform(0.35, 0.8))
+                # غلط بود: اول سریع پاکش کن، بعد دوباره بنداز.
+                # اگر حذف در این چت ممکن نیست، متوقف شو و واضح بگو —
+                # تلاش‌های غلط نباید پشت سر هم در چت بمانند.
+                if not await self._delete_dice_attempt(chat_id, msg):
+                    try:
+                        await self.client.send_message(
+                            chat_id,
+                            "⚠️ بازی متوقف شد: در این چت نمی‌توانم "
+                            "تلاش‌های غلط را حذف کنم، برای همین ادامه "
+                            "نمی‌دهم تا چت شلوغ نشود. در گروه یا پیوی "
+                            "معمولی دوباره امتحان کن.")
+                    except Exception:
+                        pass
+                    return
+                await asyncio.sleep(random.uniform(0.45, 0.9))
         except asyncio.CancelledError:
             raise
         except Exception as e:

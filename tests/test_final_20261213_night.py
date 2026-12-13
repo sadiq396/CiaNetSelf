@@ -63,7 +63,7 @@ self_src = (ROOT / "cianet/bots/self.py").read_text(encoding="utf-8")
 dice_fn = self_src[self_src.index("async def _run_dice_game"):]
 dice_fn = dice_fn[:dice_fn.index("async def reconnect")]
 assert "forward_messages" not in dice_fn
-assert "delete_messages(chat_id" in dice_fn
+assert "_delete_dice_attempt(chat_id, msg)" in dice_fn
 assert "value == target" in dice_fn
 
 # ── panel: fal in main instead of تایم; ساعت و زمان only in tools ──
@@ -94,9 +94,9 @@ rows = [("قیمت دلار", "$1.0005"), ("قیمت تومان", "294,490 تو�
         ("قیمت افغانی", "66.91 افغانی"), ("تغییر ۲۴ ساعته", "+0.02%")]
 cap = core.format_price_caption("USDT", rows, candles=[(1, 1.01, 0.99, 1)] * 24)
 assert "**تتر**" in cap, cap
-assert "قیمت تومان" in cap and "294,490 تومان" in cap, cap
-assert "قیمت افغانی" in cap and "66.91 افغانی" in cap, cap
-assert "آمار 24 ساعته" in cap and "سقف" in cap and "کف" in cap, cap
+assert "قیمت:" in cap and "294,490 تومان" in cap, cap
+assert "افغانی:" in cap and "66.91 افغانی" in cap, cap
+assert "تغییرات 24 ساعت" in cap and "> **تتر** | USDT" in cap, cap
 assert "Price" not in cap and "Toman" not in cap and "🤖" not in cap, cap
 assert not any("۰" <= ch <= "۹" for ch in cap), cap
 

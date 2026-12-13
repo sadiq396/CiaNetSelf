@@ -25,7 +25,7 @@ def test_help_commands_only():
                                   command_features, search_help)
     assert len(FEATURES) == 73
     cmds = command_features()
-    assert len(cmds) == 57 and all(c["dot_command"] for c in cmds)
+    assert len(cmds) >= 100 and all(c["dot_command"] and c["usage_fa"] for c in cmds)
     bad = {"miniapp_parity", "miniapp_login", "numeric_keypad",
            "miniapp_quote"}
     assert not (bad & {c["key"] for c in cmds})
@@ -35,14 +35,14 @@ def test_help_commands_only():
     for phrase in ("برابری کامل", "لاگین سلف در مینی‌اپ",
                    "کیبورد عددی شیشه‌ای", "نقل‌قول در مینی‌اپ"):
         assert phrase not in text
-    assert "۵۷ دستور" in build_help_index_text("fa")
+    assert f"{len(cmds)} دستور" in build_help_index_text("fa")
     assert search_help("پنل") and all(
         i["dot_command"] for i in search_help("پنل"))
     data = json.loads((ROOT / "web_static/miniapp/help_data.js").read_text()
                       .split("=", 1)[1].rstrip(";\n"))
-    assert data["total"] == 57
-    assert "it.description" not in APP
-    assert "57" in APP and "دستور. روی هر دستور بزن" in APP
+    assert data["total"] == len(cmds)
+    assert "it.usage_fa" in APP
+    assert "به چه کاری می‌آید" in APP
     for key in bad:
         assert key not in I18N
     assert "len(command_features())" in PANEL
@@ -109,7 +109,7 @@ def test_notifications_ticket_tap_and_delete():
 def test_market_live_premium():
     import cianet.miniapp_api as m
     assert m._MARKET_TTL_SEC <= 15
-    for token in ("btcHero", "hero-chart", "live-dot", "tick-",
+    for token in ("live-dot", "tick-",
                   "marketTimer", "5000", "convert()", "▲", "▼"):
         assert token in APP, token
     assert "@keyframes tickUp" in CSS and "@keyframes tickDown" in CSS
@@ -180,15 +180,15 @@ def test_redeem_delete_used_bell_1h_cap_12h():
 
 
 def test_button_editor_preview_and_toggle():
-    for token in ("botPreview", "paintPreview", "tone-", "hidden-btn",
-                  "پیش‌نمایش زنده دکمه‌های ربات", "نمایش داده می‌شود",
-                  "پنهان است", "switch big"):
+    for token in ("btList", "paintList", "tone-", "hidden-btn",
+                  "ویرایشگر همه دکمه‌های ربات", "نمایش داده می‌شود",
+                  "پنهان است", "switch big", "btSearch", "registry"):
         assert token in APP, token
     for cls in (".bot-btn.tone-blue", ".bot-btn.tone-green",
                 ".bot-btn.tone-red", ".bot-btn.tone-plain",
                 ".switch.big input:checked"):
         assert cls in CSS, cls
-    assert "?v=71" in INDEX
+    assert "?v=72" in INDEX
 
 
 if __name__ == "__main__":

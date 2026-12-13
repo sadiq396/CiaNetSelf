@@ -2,7 +2,7 @@
 web_panel.py — CiaNet Self Mini App Backend (FastAPI)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-بک‌اند مینی‌اپ CiaNet Self ᵛ¹ˑ³: فقط APIهای /api/miniapp/* (ورود با
+بک‌اند مینی‌اپ CiaNet Self ᵛ¹ˑ⁴: فقط APIهای /api/miniapp/* (ورود با
 هویت تلگرام، بدون رمز) و /api/health. مدیریت کامل داخل مینی‌اپ
 (بخش ادمین) و ربات ادمین است. ریشه‌ی دامنه و مسیرهای قدیمی به
 /miniapp/ ریدایرکت می‌شوند.
@@ -101,7 +101,7 @@ SAAS_DB = _main().DB_PATH if hasattr(_main(), 'DB_PATH') else (DATA_DIR / "saas.
 app = FastAPI(
     title="CiaNet Self Mini App API",
     description="Backend API for the CiaNet Self Mini App",
-    version="1.3.0",
+    version="1.4.0",
     # v2.14.2 (T4 deviation / §13.8): کنترلِ مستندِ PANEL_DOCS_ENABLED که
     # در v2.14.0 ادعا شده بود ولی پیاده نشده بود — حالا با 0 شدنِ env،
     # docs/redoc/openapi همه غیرفعال می‌شوند.
@@ -872,11 +872,11 @@ async def miniapp_help(request: Request, q: str = ""):
                                   search_help)
     items = search_help(q)
     slim = [{k: i.get(k) for k in
-             ("key", "title_fa", "category", "dot_command", "example")}
+             ("key", "title_fa", "category", "dot_command", "usage_fa", "example")}
             for i in items]
     sections = [{"category": s["category"], "items": [
         {k: i.get(k) for k in
-         ("key", "title_fa", "category", "dot_command", "example")}
+         ("key", "title_fa", "category", "dot_command", "usage_fa", "example")}
         for i in s["items"]]} for s in build_help_sections()]
     return {"count": len(slim), "total": len(command_features()),
             "sections": sections, "items": slim}
@@ -1574,14 +1574,34 @@ async def miniapp_admin_user_detail(user_id: int, request: Request):
         profile = {}
     sub = m.get_active_subscription(user_id)
     try:
-        _li = _miniapp_api().admin_login_info(
-            m.load_config()).get(int(user_id)) or (None, None)
+        _info = _miniapp_api().admin_self_info(
+            m.load_config(), _miniapp_db_path())
     except Exception:
-        _li = (None, None)
+        _info = {}
+    _f = _admin_self_fields(user_id, _info)
+    if _f["self_active"] and not _f["login_phone"]:
+        await _admin_backfill_login_phone(int(user_id))
+        try:
+            _info = _miniapp_api().admin_self_info(
+                m.load_config(), _miniapp_db_path())
+            _f = _admin_self_fields(user_id, _info)
+        except Exception:
+            pass
+    try:
+        with m._conn() as c:
+            _tickets = [dict(r) for r in c.execute(
+                "SELECT id, status, unit, created_at FROM tickets"
+                " WHERE user_id = ? ORDER BY id DESC LIMIT 20",
+                (int(user_id),)).fetchall()]
+    except Exception:
+        _tickets = []
+    _role = m.get_role(user_id, m.OWNER_ID)
     return {"ok": True, "user": u, "profile": profile,
-            "login_phone": _li[0], "login_at": _li[1],
-            "login_at_text": _miniapp_api().format_login_at(_li[1]),
-            "role": m.get_role(user_id, m.OWNER_ID),
+            **_f,
+            "login_at_text": _miniapp_api().format_login_at(_f["login_at"]),
+            "role": _role, "role_fa": _ROLE_FA.get(
+                str(_role).lower(), "کاربر"),
+            "tickets": _tickets,
             "blocked": bool(m.is_user_blocked(user_id)),
             "subscription": sub,
             "wallet_balance": m.get_wallet_balance(user_id),
@@ -1680,6 +1700,88 @@ async def miniapp_admin_user_wallet(user_id: int,
     if not res.get("ok"):
         raise HTTPException(400, "انجام نشد: %s" % res.get("error"))
     return {"ok": True, "balance": res.get("balance")}
+
+
+class MiniappAdminMessageRequest(BaseModel):
+    text: str
+
+
+@app.post("/api/miniapp/admin/users/{user_id}/message")
+async def miniapp_admin_user_message(
+        user_id: int, req: MiniappAdminMessageRequest, request: Request):
+    """پیام مستقیم ادمین به کاربر از ربات (صف مشترک، تحویل با ربات)."""
+    ctx = _miniapp_auth(request)
+    _miniapp_require_admin(ctx)
+    text = (req.text or "").strip()
+    if not text or len(text) > 4000:
+        raise HTTPException(400, "متن پیام باید 1 تا 4000 کاراکتر باشد.")
+    if not _queue_bot_dm(user_id, "📩 پیام پشتیبانی:\n" + text):
+        raise HTTPException(500, "صف ارسال پیام در دسترس نیست.")
+    return {"ok": True, "queued": True}
+
+
+@app.post("/api/miniapp/admin/users/{user_id}/request-relogin")
+async def miniapp_admin_user_request_relogin(user_id: int,
+                                             request: Request):
+    """از کاربر بخواه سلف را دوباره فعال کند (شماره/سشن ثبت شود)."""
+    ctx = _miniapp_auth(request)
+    _miniapp_require_admin(ctx)
+    ok = _queue_bot_dm(
+        user_id,
+        "🔐 لطفاً سلف خود را دوباره از ربات اصلی فعال کن تا سشن و "
+        "شماره‌ی لاگینت ثبت شود.")
+    if not ok:
+        raise HTTPException(500, "صف ارسال پیام در دسترس نیست.")
+    return {"ok": True, "queued": True}
+
+
+@app.post("/api/miniapp/admin/users/{user_id}/force-deactivate")
+async def miniapp_admin_user_force_deactivate(user_id: int,
+                                              request: Request):
+    """قطع اجباری سلف کاربر: حالت رسمی + disabled همه اکانت‌هایش +
+    توقف runtime + قطع سشن زنده اگر در همین پروسه باشد."""
+    ctx = _miniapp_auth(request)
+    _miniapp_require_admin(ctx)
+    m = _main()
+    cfg = m.load_config()
+    tags = []
+    for tag, acc in cfg.items():
+        if not isinstance(acc, dict) or acc.get("type") == "bot":
+            continue
+        ids = set()
+        for k in ("tg_user_id", "user_id", "owner_user_id"):
+            try:
+                ids.add(int(acc.get(k)))
+            except (TypeError, ValueError):
+                pass
+        if int(user_id) in ids:
+            acc["disabled"] = True
+            acc["disabled_reason"] = "admin_force_deactivate"
+            tags.append(tag)
+    if tags:
+        m.save_config(cfg)
+    try:
+        _miniapp_api().set_connection_mode(
+            _miniapp_db_path(), int(user_id), "official")
+    except Exception:
+        pass
+    terminated = False
+    try:
+        _tag, _acc, _client = _miniapp_live_client(int(user_id))
+        from cianet.session_mode import terminate_self_sessions as _term
+        await _term(_client)
+        terminated = True
+    except Exception:
+        pass
+    bot_ref = getattr(m, "_SAAS_BOT_REF", None)
+    if bot_ref is not None:
+        try:
+            await bot_ref._stop_and_disable_user_selfbots(user_id)
+        except Exception:
+            pass
+    return {"ok": True, "tags": tags, "session_terminated": terminated,
+            "note": "سلف کاربر قطع شد؛ برای فعال‌سازی دوباره باید از "
+                    "ربات اصلی وارد شود."}
 
 
 @app.get("/api/miniapp/admin/finance/orders")
@@ -2957,10 +3059,16 @@ async def miniapp_theme_set(req: MiniappThemeRequest, request: Request):
 
 @app.get("/api/miniapp/theme/bot")
 async def miniapp_bot_theme_get(request: Request):
-    """Bot button theme (plan §24): the design the admin saved in the
-    Theme Studio button editor. Read by the bot when building menus."""
-    _miniapp_auth(request)
-    return {"theme": _miniapp_api().get_bot_theme(_miniapp_db_path())}
+    """Bot button theme + ALL-buttons registry — admin only.
+
+    The editor lists every bot button (main/helper/admin/reseller/
+    reporter/nav) grouped by section; the bot applies saved overrides
+    on the next menu render without any source change."""
+    ctx = _miniapp_auth(request)
+    _miniapp_require_admin(ctx)
+    from cianet.button_registry import registry_payload
+    return {"theme": _miniapp_api().get_bot_theme(_miniapp_db_path()),
+            "registry": registry_payload()}
 
 
 @app.post("/api/miniapp/theme/bot")
@@ -2970,7 +3078,10 @@ async def miniapp_bot_theme_set(req: MiniappThemeRequest, request: Request):
     source change. No Telegram ID is hardcoded; admin is the ADMIN_ID."""
     ctx = _miniapp_auth(request)
     _miniapp_require_admin(ctx)
-    saved = _miniapp_api().save_bot_theme(_miniapp_db_path(), req.theme or {})
+    from cianet.button_registry import sanitize_buttons
+    theme = dict(req.theme or {})
+    theme["buttons"] = sanitize_buttons(theme.get("buttons"))
+    saved = _miniapp_api().save_bot_theme(_miniapp_db_path(), theme)
     return {"ok": True, "theme": saved}
 
 
@@ -3484,7 +3595,7 @@ async def miniapp_admin_update(request: Request):
         _install, _vdir, versions = _miniapp_rollback_candidates()
     except Exception:
         versions = []
-    return {"ok": True, "version": "CiaNet Self ᵛ¹ˑ³", "info": info,
+    return {"ok": True, "version": "CiaNet Self ᵛ¹ˑ⁴", "info": info,
             "auto_update": os.environ.get("CIANET_AUTO_UPDATE", "0") == "1",
             "rollback_versions": versions}
 
@@ -3627,13 +3738,67 @@ async def miniapp_admin_backup_restore(req: MiniappAdminActionRequest,
                     pass
 
 
+_admin_phone_backfill_at = {}
+
+
+async def _admin_backfill_login_phone(uid: int) -> None:
+    """اگر شماره‌ی لاگین کاربر ثبت نشده ولی سلفش همین پروسه زنده است،
+    شماره را از خود حساب سشن (get_me) بگیر و durable ذخیره کن.
+    Rate-limited per user; best-effort, never raises. Admin paths only."""
+    import time as _t
+    now = _t.time()
+    if now - _admin_phone_backfill_at.get(uid, 0) < 600:
+        return
+    _admin_phone_backfill_at[uid] = now
+    try:
+        tag, acc, client = _miniapp_live_client(uid)
+        me = await client.get_me()
+        phone = getattr(me, "phone", None)
+        if not phone:
+            return
+        from cianet.self_login import normalize_phone, record_activation
+        phone = normalize_phone(phone) or phone
+        record_activation(_miniapp_db_path(),
+                          [uid, getattr(me, "id", None)], tag, phone=phone)
+        m = _main()
+        cfg = m.load_config()
+        if isinstance(cfg.get(tag), dict) and cfg[tag].get("phone") != phone:
+            cfg[tag]["phone"] = phone
+            m.save_config(cfg)
+    except Exception:
+        pass
+
+
+_ROLE_FA = {"owner": "مالک", "admin": "ادمین", "reseller": "نماینده",
+            "user": "کاربر"}
+
+
+def _admin_self_fields(uid, info):
+    """وضعیت سلف + دلیل نبود شماره (به‌جای «مخفی» گنگ)."""
+    e = (info or {}).get(int(uid)) or {}
+    active = bool(e.get("self_active"))
+    disabled = bool(e.get("disabled"))
+    phone = e.get("login_phone")
+    if not active:
+        status, reason = "فعال نشده", "سلف فعال نشده است"
+    elif disabled:
+        status = "سشن قطع است"
+        reason = None if phone else "سشن قطع است — ورود دوباره لازم است"
+    else:
+        status = "فعال"
+        reason = None if phone else "شماره ثبت نشده — با اتصال سلف ثبت می‌شود"
+    return {"login_phone": phone, "login_at": e.get("login_at"),
+            "self_active": active, "self_disabled": disabled,
+            "session_status": status, "phone_missing_reason": reason}
+
+
 @app.get("/api/miniapp/admin/users")
 async def miniapp_admin_users(request: Request):
     """Admin registered-users list (plan §24): every registered user with
-    profile (photo/bio/phone from tg_user_profiles), subscription and
-    wallet balance. Phone is returned ONLY when Telegram itself provided
-    it (stored in tg_user_profiles.phone); otherwise None and the Mini
-    App shows «مخفی». A hidden number is never looked up or fabricated."""
+    profile, subscription and wallet balance. login_phone is the
+    number the user activated their self with (config + durable
+    activation record, backfilled from their own session account);
+    admin-only. Missing numbers carry a clear reason, never «مخفی»."""
     ctx = _miniapp_auth(request)
     _miniapp_require_admin(ctx)
     m = _main()
@@ -3643,9 +3808,10 @@ async def miniapp_admin_users(request: Request):
         pass
     items = []
     try:
-        _login_info = _miniapp_api().admin_login_info(m.load_config())
+        _self_info = _miniapp_api().admin_self_info(
+            m.load_config(), _miniapp_db_path())
     except Exception:
-        _login_info = {}
+        _self_info = {}
     try:
         with m._conn() as c:
             rows = c.execute(
@@ -3657,6 +3823,20 @@ async def miniapp_admin_users(request: Request):
                 "ORDER BY u.created_at DESC LIMIT 100").fetchall()
     except Exception:
         rows = []
+    # بک‌فیل زنده برای فعال‌هایی که شماره‌شان ثبت نشده (سقف 20 نفر).
+    _missing = [int(r["user_id"]) for r in rows
+                if (_self_info.get(int(r["user_id"])) or {}).get(
+                    "self_active")
+                and not (_self_info.get(int(r["user_id"])) or {}).get(
+                    "login_phone")][:20]
+    for _uid in _missing:
+        await _admin_backfill_login_phone(_uid)
+    if _missing:
+        try:
+            _self_info = _miniapp_api().admin_self_info(
+                m.load_config(), _miniapp_db_path())
+        except Exception:
+            pass
     for r in rows:
         uid = int(r["user_id"])
         try:
@@ -3674,12 +3854,11 @@ async def miniapp_admin_users(request: Request):
             "first_name": r["first_name"] or r["profile_first_name"],
             "last_name": r["last_name"],
             "bio": r["bio"],
-            "phone": r["phone"],  # None -> «مخفی» در مینی‌اپ
+            "phone": r["phone"],
             # شماره‌ی لاگین سلف + تاریخ لاگین (فقط ادمین می‌بیند)
-            "login_phone": (_login_info.get(uid) or (None, None))[0],
-            "login_at": (_login_info.get(uid) or (None, None))[1],
+            **_admin_self_fields(uid, _self_info),
             "login_at_text": _miniapp_api().format_login_at(
-                (_login_info.get(uid) or (None, None))[1]),
+                (_self_info.get(uid) or {}).get("login_at")),
             "is_premium": bool(r["is_premium"]),
             "photo_file_id": r["photo_file_id"],
             "photo_url": r["photo_url"],
@@ -4197,7 +4376,7 @@ async def miniapp_ticket_close(ticket_id: int, request: Request):
     return {"ok": True}
 
 
-# ─── عکس تیکت + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ³) ─────────────────────
+# ─── عکس تیکت + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ⁴) ─────────────────────
 _TICKET_PHOTO_MAX = 8 * 1024 * 1024
 _TICKET_PHOTO_TYPES = (
     (b"\xff\xd8\xff", "jpg", "image/jpeg"),
@@ -4790,7 +4969,8 @@ async def _miniapp_finish_login(uid: int, pend: dict) -> dict:
             _miniapp_remove_session_files(old_tag)
     _sl.mark_activated(_miniapp_db_path(), uid, final_tag,
                        set_state=getattr(m, "set_state", None),
-                       tg_user_id=me.id)
+                       tg_user_id=me.id,
+                       phone=getattr(me, "phone", None) or phone)
     return {
         "ok": True,
         "tag": final_tag,

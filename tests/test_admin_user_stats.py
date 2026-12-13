@@ -9,10 +9,10 @@ def test_miniapp_admin_users():
     seg=WEB[WEB.index('"/api/miniapp/admin/users"'):WEB.index('"/api/miniapp/admin/accounts"')]
     assert "_miniapp_require_admin(ctx)" in seg
     for x in ["p.phone","p.photo_url","p.bio","subscription","wallet_balance","profile_username"]: assert x in seg,x
-    assert "شماره لاگین: ' + esc(u.login_phone || u.phone || 'مخفی')" in APP
+    assert "u.login_phone || u.phone" in APP and "phone_missing_reason" in APP
     assert "u.photo_url" in APP and "p.photo_url || u.photo_url" in APP
     assert "(u.phone || '')" in APP  # search by phone
-    assert "?v=71" in INDEX
+    assert "?v=72" in INDEX
 def test_bot_admin_users():
     for x in ["_admin_user_profile","get_tg_profile(DB_PATH","prof.get('phone') or 'مخفی'","موجودی:","بیو:"]: assert x in SAAS,x
     card=SAAS[SAAS.index("def _user_card_lines"):SAAS.index("def _sub_ui_state")]

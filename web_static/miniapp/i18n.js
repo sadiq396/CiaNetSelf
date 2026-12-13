@@ -1,4 +1,4 @@
-/* CiaNet Self Mini App ᵛ¹ˑ³ — دکمه تمام‌عرض «روشن / تاریک · فارسی / English»
+/* CiaNet Self Mini App ᵛ¹ˑ⁴ — دکمه تمام‌عرض «روشن / تاریک · فارسی / English»
    با قرص حالت فعلی؛ با زدن آن نوار باز می‌شود. زبان در دیتابیس مشترک
    ربات/مینی‌اپ ذخیره می‌شود (تغییر در یکی در دیگری دیده می‌شود) و
    localStorage فقط کش قبل از اولین نقاشی است. ترجمه روی متن‌های رابط
@@ -20,6 +20,8 @@
 
   /* ── فرهنگ رابط کاربری: فارسی → English ── */
   var DICT = {
+    "شهر را جستجو کن تا دقیق نشان داده شود": "Search for your city to show it exactly",
+    "ساعت کابل و تهران، فونت ساعت و قالب 12/24": "Kabul and Tehran time, clock font and 12/24 format",
     "ریپورتر": "Reporter",
     "گزارش کانال، گروه یا اکانت جعلی و کلاهبردار": "Report a fake or scam channel, group or account",
     "ریپورتر غیرفعال است": "Reporter is disabled",
@@ -430,7 +432,9 @@
     'این بخش فقط برای ادمین است.': 'This section is for the admin only.',
     'کاربران': 'Users', 'کاربران ثبت‌شده': 'Registered users', 'سلف‌ها': 'Selfbots', 'درآمد': 'Revenue',
     'مشخصات، بن و اشتراک': 'Details, ban & subscription', 'مسدود': 'Banned', 'نقش': 'Role', 'ادمین': 'Admin',
-    'کاربری نیست.': 'No users.', '• شماره: مخفی': '• Phone: hidden',
+    'کاربری نیست.': 'No users.',
+    'سلف و سشن این کاربر قطع شود؟ برای فعال‌سازی دوباره باید از ربات اصلی وارد شود.': 'Cut this user\'s self and session? They must log in again from the main bot to reactivate.',
+    'کنترل سلف و پیام': 'Self control & message', 'پیام مستقیم به کاربر': 'Direct message to user', 'ارسال پیام به کاربر': 'Send message to user', 'درخواست ورود دوباره سلف': 'Request self re-login', 'قطع اجباری سلف و سشن': 'Force-cut self & session', 'تیکت‌های کاربر': 'User tickets', 'تیکتی ندارد.': 'No tickets.', '• شماره: مخفی': '• Phone: hidden',
     'پیام همگانی': 'Broadcast', 'ارسال به همه کاربران': 'Send to all users', 'ارسال به همه': 'Send to all',
     'این پیام برای همه کاربران ارسال شود؟': 'Send this message to all users?',
     'پیام همگانی در صف ارسال رفت': 'Broadcast queued',
@@ -452,6 +456,15 @@
     'سبز تایید': 'Confirm green', 'قرمز': 'Red', 'ساده': 'Plain', 'آبی': 'Blue',
     'سبز': 'Green', '↑ بالا': '↑ Up', '↓ پایین': '↓ Down',
     'ترتیب دکمه‌ها ذخیره شد': 'Button order saved',
+    'ویرایشگر همه دکمه‌های ربات': 'All bot buttons editor',
+    'متن این دکمه عدد/نام زنده دارد؛ اگر متنش را عوض کنی ثابت می‌شود.':
+      'This button text has a live number/name; editing it makes it fixed.',
+    'دکمه‌ها ذخیره شد و روی ربات اعمال می‌شود':
+      'Buttons saved and applied to the bot',
+    'درصد تخفیف اشتراک دسته‌جمعی (0 تا 50)':
+      'Group subscription discount percent (0 to 50)',
+    'همه دکمه‌ها به حالت پیش‌فرض برگردند؟':
+      'Reset all buttons to default?',
     'بکاپ خودکار دیتابیس': 'Automatic database backup',
     'ایموجی پرمیوم': 'Premium emoji', 'پیش‌نمایش زنده': 'Live preview',
     'هشدار قیمت': 'Price alert', 'وقتی قیمت رسید خبرت می‌کنیم': 'We notify you when the price hits',
@@ -487,7 +500,7 @@
     'دلار، افغانی، تومان و کریپتو': 'USD, AFN, Toman & crypto',
     'کیف پول و خرید اشتراک': 'Wallet & buy subscription',
     'تنظیمات ساعت و زبان': 'Clock & language settings',
-    'CiaNet Self ᵛ¹ˑ³ — مینی‌اپ شیشه‌ای': 'CiaNet Self ᵛ¹ˑ³ — Glassy Mini App',
+    'CiaNet Self ᵛ¹ˑ⁴ — مینی‌اپ شیشه‌ای': 'CiaNet Self ᵛ¹ˑ⁴ — Glassy Mini App',
     'زبان': 'Language', 'شیشه‌ای': 'Glass', 'ظاهر': 'Appearance', 'تاریک': 'Dark', 'روشن': 'Light', 'فارسی': 'Persian',
     'روشن / تاریک · فارسی / English': 'Light / Dark · Persian / English',
     'تاریک · فارسی': 'Dark · Persian', 'روشن · فارسی': 'Light · Persian',

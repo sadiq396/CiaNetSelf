@@ -1467,7 +1467,7 @@ def init_db() -> None:
         except Exception:
             pass  # ستون از قبل وجود داره
 
-        # عکس تیکت (ᵛ¹ˑ³): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
+        # عکس تیکت (ᵛ¹ˑ⁴): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
         # دیسکِ داده می‌ماند و مسیر نسبی‌اش این‌جا ثبت می‌شود.
         for _col in ("photo_path", "photo_name", "photo_mime"):
             try:
@@ -1549,7 +1549,7 @@ def init_db() -> None:
                       f"{type(_e).__name__}: {_e}")
             else:
                 time.sleep(1.0)
-    # پرداخت کریپتویی (ᵛ¹ˑ³): جدول‌های کیف پول/فاکتور کریپتو + ستون
+    # پرداخت کریپتویی (ᵛ¹ˑ⁴): جدول‌های کیف پول/فاکتور کریپتو + ستون
     # pricing.price_usdt + مهاجرت کیف پول TRC20 قدیمی. best-effort مثل
     # بقیه‌ی ensureها؛ خود ماژول هم در هر استفاده ensure می‌کند.
     try:
@@ -1557,7 +1557,7 @@ def init_db() -> None:
         ensure_crypto_tables(DB_PATH)
     except Exception as _e:
         print(f"⚠️ [init_db] ensure_crypto_tables failed: {type(_e).__name__}: {_e}")
-    # کدهای ردیم اشتراک (ᵛ¹ˑ³)
+    # کدهای ردیم اشتراک (ᵛ¹ˑ⁴)
     try:
         from cianet.redeem import ensure_redeem_tables
         ensure_redeem_tables(DB_PATH)
@@ -8273,11 +8273,11 @@ HELPER_TRIGGERS = {".پنل", ".راهنما"}  # فقط با نقطه — بد�
 # متن زیر کپشن کارت پنل است؛ نام و آیدی عددی کاربر بالای آن می‌آید و
 # هیچ پاراگراف راهنما/پشتیبانی دیگری به پیام پنل اضافه نمی‌شود.
 HELPER_HOME_FA = (
-    "پنل مدیریت CiaNet Self ᵛ¹ˑ³\n"
+    "پنل مدیریت CiaNet Self ᵛ¹ˑ⁴\n"
     "گزینه‌های زیر را انتخاب بکن"
 )
 HELPER_HOME_EN = (
-    "CiaNet Self ᵛ¹ˑ³ Management Panel\n"
+    "CiaNet Self ᵛ¹ˑ⁴ Management Panel\n"
     "Choose an option below"
 )
 
@@ -8531,7 +8531,7 @@ DEBUG = os.environ.get("DEBUG", "").strip() == "1"
 # اجراست (مثلاً هنگام گزارش باگ، می‌توان از کاربر خواست این عدد را در
 # ابتدای لاگ اجرا چک کند تا مطمئن شد فایل صحیح deploy شده و __pycache__
 # قدیمی اجرا نمی‌شود).
-BUILD_VERSION = "CiaNet Self ᵛ¹ˑ³"
+BUILD_VERSION = "CiaNet Self ᵛ¹ˑ⁴"
 
 # ══════════════════════════════════════════════════════════════════
 #  PATCH (v2.4.0): سیستم چندزبانه (i18n)
@@ -10722,7 +10722,7 @@ async def _price_http_get_bytes(url: str, timeout: int = 8):
 
     def _fetch():
         req = _ur.Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.3)",
+            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.4)",
             "Accept": "image/png,image/jpeg,*/*",
         })
         with _ur.urlopen(req, timeout=timeout) as r:
@@ -10914,41 +10914,30 @@ def format_price_caption(title, rows, candles=None, when=None):
         stamp = f"{when.strftime('%H:%M:%S')} | {jalali_date(when, persian_digits=False)}"
     except Exception:
         stamp = ""
+    # قالب نمونه‌ی کاربر (233902_21_ra7r.jpg): بلوک نقل‌قول هایلایت،
+    # خط‌های تمیز، بدون بلوک کد/«text»/ایموجی ساعت/یوزرنیم ربات.
     head_name = fa_names.get(sym, str(title or "").strip())
-    lines = [f"**{head_name}**" + (f" ({sym})" if sym and head_name != sym else "")]
-    table = []
+    lines = [f"**{head_name}**" + (f" | {sym}" if sym and head_name != sym else "")]
     if toman is not None:
-        table.append(("قیمت تومان", _en_price(toman, 0) + " تومان"))
+        lines.append(f"قیمت: {_en_price(toman, 0)} تومان 🇮🇷")
     if afn is not None:
-        table.append(("قیمت افغانی", _en_price(afn, 0 if afn >= 100 else 2) + " افغانی"))
+        lines.append(f"افغانی: {_en_price(afn, 2)} افغانی 🇦🇫")
     if usd is not None:
-        table.append(("قیمت دلار", "$" + _en_price(usd)))
-    for label, value in extra[:6]:
-        table.append((label, str(value).translate(
-            str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))))
-    if change is not None or high is not None or low is not None or vol:
-        table.append(("", ""))
-        table.append(("آمار 24 ساعته", ""))
-        if change is not None:
-            table.append(("تغییرات", f"{change:+.2f}%"))
-        if high is not None:
-            table.append(("سقف", ("$" + _en_price(high)) +
-                          (f" | {_en_price(high * rate, 0)} تومان" if rate else "")))
-        if low is not None:
-            table.append(("کف", ("$" + _en_price(low)) +
-                          (f" | {_en_price(low * rate, 0)} تومان" if rate else "")))
-        if vol:
-            table.append(("حجم معاملات", str(vol).translate(
-                str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))))
-    if table:
-        width = max(len(k) for k, _v in table)
-        body = "\n".join(
-            (f"{k:<{width}} | {v}" if v else k) for k, v in table)
-        lines.append("```text\n" + body + "\n```")
-    if stamp:
-        lines.append(f"🕒 {stamp}")
-    lines.append("@CiaNet_Self_bot")
-    return "\n".join(lines)
+        lines.append("دلار: \u200e" + _en_price(usd) + "$\u200e")
+    for label, value in extra[:4]:
+        lines.append(f"{label}: " + str(value).translate(
+            str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")))
+    if change is not None:
+        lines.append("تغییرات 24 ساعت: \u200e" + f"{change:+.2f}%" + "\u200e")
+    if vol:
+        _v = str(vol).translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+        _v = _v.replace("$", "").strip()
+        lines.append("حجم معاملات: \u200e" + _v + "$\u200e")
+    try:
+        lines.append(when.strftime("%H:%M:%S"))
+    except Exception:
+        pass
+    return "\n".join("> " + ln for ln in lines)
 
 
 def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
@@ -11132,8 +11121,8 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
             price_txt = _en_price(_toman_n, 0)
             _pf = _fit(price_txt, 820, 112)
             draw.text((72, 186), price_txt, font=_pf, fill=white, anchor="la")
-            draw.text((72 + draw.textlength(price_txt, font=_pf) + 18, 238),
-                      "IRT", font=_font(44), fill=(45, 212, 191, 255), anchor="la")
+            draw_fa(draw, (72 + draw.textlength(price_txt, font=_pf) + 18, 238),
+                    "تومان", _font(44), (45, 212, 191, 255), anchor="la")
         else:
             price_txt = usd_s or "—"
             draw.text((72, 186), price_txt, font=_fit(price_txt, 760, 104),
@@ -11286,7 +11275,7 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
         # ── پایین: یوزرنیم + برند/ساعت ──
         draw.text((72, 646), "@CiaNet_Self_bot", font=_font(27),
                   fill=tuple(accent) + (255,), anchor="la")
-        # نسخه ᵛ¹ˑ³ دستی رسم می‌شود چون فونت وزیرمتن گلیف ᵥ₁₂ ندارد
+        # نسخه ᵛ¹ˑ⁴ دستی رسم می‌شود چون فونت وزیرمتن گلیف ᵥ₁₂ ندارد
         # و خالی چاپ می‌شد؛ v و ارقام کوچک و پایین‌تر کشیده می‌شوند.
         _bf, _vf = _font(25, bold=False), _font(17, bold=False)
         try:
@@ -11298,13 +11287,13 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
         _tw = draw.textlength(_time_part, font=_bf) if _time_part else 0
         _brand = "CiaNet Self "
         _bw2 = draw.textlength(_brand, font=_bf)
-        _vw = draw.textlength("v1.3", font=_vf)
+        _vw = draw.textlength("v1.4", font=_vf)
         _rx = W - 72
         if _time_part:
             draw.text((_rx, 646), _time_part, font=_bf, fill=muted,
                       anchor="ra")
             _rx -= _tw
-        draw.text((_rx - _vw, 660), "v1.3", font=_vf, fill=muted,
+        draw.text((_rx - _vw, 660), "v1.4", font=_vf, fill=muted,
                   anchor="la")
         draw.text((_rx - _vw - _bw2, 646), _brand, font=_bf, fill=muted,
                   anchor="la")
@@ -11490,7 +11479,13 @@ async def fetch_fiat_rates():
         irr = float(rates.get("IRR") or 0)
         if irr <= 0:
             raise ValueError("no IRR rate")
-        usd_toman = irr / 10.0
+        # ریشه‌ی افغانی 109: نرخ IRR منبع er-api نرخ آزاد نیست
+        # (~181,700 تومان) ولی قیمت تومان کوین نرخ آزاد نوبیتکس است
+        # (~295,909)؛ تقسیم این دو افغانی را 109 می‌کرد. مبنا باید
+        # یکدست نرخ آزاد باشد: تتر نوبیتکس، وگرنه fallback همان IRR.
+        usd_toman = await _get_toman_price("usdt")
+        if not usd_toman or usd_toman < 10000:
+            usd_toman = irr / 10.0
         out = []
         for code, name_fa in _FIAT_CODES:
             per_usd = float(rates.get(code) or 0)
@@ -12247,8 +12242,20 @@ async def add_account():
         try:
             me = await cl.get_me()
             cfg = load_config()
-            cfg[tag] = {"type": "user", "api_id": api_id, "api_hash": api_hash, "phone": phone, "user_id": me.id}
+            import time as _time
+            cfg[tag] = {"type": "user", "api_id": api_id, "api_hash": api_hash,
+                        "phone": getattr(me, "phone", None) or phone,
+                        "user_id": me.id, "tg_user_id": me.id,
+                        "owner_user_id": me.id,
+                        "provision_source": "manual",
+                        "activated_at": int(_time.time())}
             save_config(cfg)
+            try:
+                from cianet.self_login import record_activation
+                record_activation(DB_PATH, [me.id], tag,
+                                  phone=cfg[tag]["phone"])
+            except Exception:
+                pass
             print(f"✅ {me.first_name} → {tag}")
             return tag
         finally:

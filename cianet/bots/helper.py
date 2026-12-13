@@ -401,6 +401,10 @@ class HelperBot:
     @staticmethod
     def _paginate(items, page, make_nav):
         """items را ۱۰تایی صفحه‌بندی می‌کند؛ خروجی (ردیف‌ها, صفحه, کل)."""
+        # ترتیب/پنهان ویرایشگر دکمه‌های ادمین روی پنل کمکی هم اعمال شود
+        items = UI.sort_buttons(
+            [b for b in (items or [])
+             if not getattr(b, "_cianet_hidden", False)])
         pages = max(1, (len(items) + HelperBot.PAGE_SIZE - 1)
                     // HelperBot.PAGE_SIZE)
         page = min(max(0, int(page or 0)), pages - 1)
@@ -679,7 +683,8 @@ class HelperBot:
     async def send_hafez_fal(event, lang: str = "fa"):
         """فال حافظ با عکس کارت + شعر و خلاصه در کپشن؛
         دکمه‌ی فال دیگر + بازگشت + بستن. اگر عکس ساخته نشد، متن."""
-        from cianet.hafez import fal_image_bytes, fal_text, fetch_fal
+        from cianet.hafez import (fal_caption, fal_image_bytes,
+                                    fal_text, fetch_fal)
         fal = await asyncio.to_thread(fetch_fal)
         buttons = [
             [UI.go("🔮 فال دیگر" if lang == "fa" else "🔮 Another fal",
@@ -696,7 +701,7 @@ class HelperBot:
             img = await asyncio.to_thread(fal_image_bytes, fal)
             photo = _io.BytesIO(img)
             photo.name = "hafez-fal.png"
-            await event.respond(fal_text(fal)[:1024], file=photo,
+            await event.respond(fal_caption(fal), file=photo,
                                 buttons=own)
         except Exception:
             await event.respond(fal_text(fal), buttons=own)
@@ -2439,6 +2444,10 @@ class HelperBot:
                                                 text_id=int(_arg))
                         _txt, _btns = self.offline_page(_uid)
                         await event.edit(_txt, buttons=_btns)
+                    else:
+                        await event.answer(
+                            "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                            alert=True)
 
                 elif data.startswith("hp:"):
                     _txt, _btns = self.feature_page(
@@ -2576,9 +2585,51 @@ class HelperBot:
                         entry = topics.get(key)
                         if entry:
                             await event.edit(entry[1], buttons=self.back_buttons(lang))
+                        else:
+                            await event.answer(
+                                "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                                alert=True)
+                else:
+                    # دکمه‌ی قدیمی/ناشناخته نباید بی‌صدا بمیرد
+                    # (باگ زنده: «بعضی دکمه‌های ربات کار نمیده»).
+                    print(f"⚠️ [helper] دکمه‌ی بدون هندلر: {data!r}")
+                    await event.answer(
+                        "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                        alert=True)
             except Exception as e:
-                # MessageNotModified و امثالش نباید ربات را بشکنند
-                print(f"⚠️ [helper] دکمه: {type(e).__name__}")
+                # MessageNotModified و امثالش نباید ربات را بشکنند،
+                # ولی خطای واقعی هم نباید بی‌صدا بلعیده شود — کاربر
+                # باید بفهمد دکمه چرا کار نکرد.
+                print(f"⚠️ [helper] دکمه: {type(e).__name__}: {e}")
+                if type(e).__name__ == "MessageNotModifiedError":
+                    try:
+                        await event.answer("همین صفحه باز است.")
+                    except Exception:
+                        pass
+                elif type(e).__name__ in (
+                        "MessageIdInvalidError", "ReplyMarkupInvalidError",
+                        "MessageEmptyError", "MediaCaptionTooLongError"):
+                    # ویرایش پیام عکس‌دار/قدیمی نشد؛ صفحه را به‌صورت
+                    # پیام تازه بفرست تا دکمه بی‌اثر دیده نشود.
+                    try:
+                        await event.respond(
+                            "پنل را دوباره باز کردم؛ از دکمه‌های زیر ادامه بده.",
+                            buttons=self.home_buttons(
+                                self._ui_lang(event.sender_id)))
+                    except Exception:
+                        try:
+                            await event.answer(
+                                "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                                alert=True)
+                        except Exception:
+                            pass
+                else:
+                    try:
+                        await event.answer(
+                            "❌ خطا در پردازش این دکمه؛ دوباره امتحان کن.",
+                            alert=True)
+                    except Exception:
+                        pass
             finally:
                 try:
                     await event.answer()

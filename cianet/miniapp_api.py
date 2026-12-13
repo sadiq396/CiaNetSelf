@@ -1911,6 +1911,19 @@ def _http_get_json(url):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _free_usd_toman_sync():
+    """نرخ آزاد دلار/تتر به تومان از نوبیتکس (None در خطا).
+
+    نرخ IRR منبع er-api نرخ آزاد نیست و مخلوط‌کردنش با قیمت آزاد
+    تومان، افغانی را غلط (109 به‌جای ~66.9) می‌کرد."""
+    try:
+        d = _http_get_json("https://api.nobitex.ir/v2/orderbook/usdtIRT")
+        last = float((d or {}).get("lastTradePrice") or 0)
+        return last if last >= 10000 else None
+    except Exception:
+        return None
+
+
 def _get_usd_to_toman():
     """USD -> Toman rate (cached 60s).
 
@@ -1923,9 +1936,9 @@ def _get_usd_to_toman():
     now = time.time()
     if _USDT_IRR_CACHE["rate"] and now - _USDT_IRR_CACHE["ts"] < _MARKET_TTL_SEC:
         return _USDT_IRR_CACHE["rate"]
-    rate = None
+    rate = _free_usd_toman_sync()
     try:
-        data = _http_get_json(
+        data = {} if rate else _http_get_json(
             "https://api.coingecko.com/api/v3/simple/price"
             "?ids=tether&vs_currencies=irr"
         )
@@ -2451,6 +2464,83 @@ _KNOWN_CITIES = {
 }
 
 
+_WEEKDAY_FA = ("دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه",
+               "جمعه", "شنبه", "یکشنبه")
+
+
+def weather_desc_fa(code, is_day=1):
+    """برچسب فارسی وضعیت، هماهنگ با روز/شب: شب صاف «آفتابی» نیست."""
+    try:
+        code = int(code)
+    except (TypeError, ValueError):
+        return "ابری"
+    if not is_day and code == 0:
+        return "آسمان صاف (شب)"
+    if not is_day and code == 1:
+        return "عمدتاً صاف (شب)"
+    if not is_day and code == 2:
+        return "نیمه‌ابری (شب)"
+    return _WMO_FA.get(code, "—")
+
+
+def _weekday_fa(date_s):
+    try:
+        from datetime import date as _date
+        y, m, d = (int(x) for x in str(date_s)[:10].split("-"))
+        return _WEEKDAY_FA[_date(y, m, d).weekday()]
+    except Exception:
+        return ""
+
+
+def _nearest_known_city(lat, lon, max_km=90.0):
+    """نزدیک‌ترین شهر شناخته‌شده به مختصات (fallback نام منطقه)."""
+    import math
+    best = None
+    seen = set()
+    for name_en, name_fa, clat, clon in _KNOWN_CITIES.values():
+        if name_en in seen:
+            continue
+        seen.add(name_en)
+        dlat = math.radians(float(lat) - clat)
+        dlon = math.radians(float(lon) - clon)
+        a = (math.sin(dlat / 2) ** 2 + math.cos(math.radians(clat))
+             * math.cos(math.radians(float(lat))) * math.sin(dlon / 2) ** 2)
+        km = 6371.0 * 2 * math.asin(min(1.0, math.sqrt(a)))
+        if best is None or km < best[0]:
+            best = (km, name_en, name_fa)
+    if best and best[0] <= max_km:
+        return {"name_en": best[1], "name_fa": best[2], "country": "",
+                "region": "", "source": "nearest"}
+    return None
+
+
+def reverse_geocode(lat, lon):
+    """نام واقعی شهر/منطقه/کشور از مختصات (دسترسی موقعیت کاربر).
+
+    اول BigDataCloud (رایگان، بدون کلید، فارسی)، بعد نزدیک‌ترین
+    شهر شناخته‌شده؛ اگر هیچ‌کدام نشد None تا فرانت واضح بگوید
+    نام منطقه پیدا نشد — نه اینکه «منطقه‌ی شما» را شهر جا بزند.
+    """
+    try:
+        d = _http_get_json(
+            "https://api.bigdatacloud.net/data/reverse-geocode-client"
+            f"?latitude={float(lat)}&longitude={float(lon)}"
+            "&localityLanguage=fa")
+        city = ((d or {}).get("city") or (d or {}).get("locality")
+                or "").strip()
+        region = ((d or {}).get("principalSubdivision") or "").strip()
+        country = ((d or {}).get("countryName") or "").strip()
+        if city or region:
+            return {"name_en": city or region,
+                    "name_fa": city or region,
+                    "country": country, "region": region,
+                    "source": "reverse-geocode"}
+    except Exception:
+        pass
+    return _nearest_known_city(lat, lon)
+
+
+
 def _weather_wttr(lat, lon, name_en="", name_fa="", country=""):
     """Fallback wttr.in وقتی Open-Meteo جواب نمی‌دهد."""
     d = _http_get_json(
@@ -2461,7 +2551,8 @@ def _weather_wttr(lat, lon, name_en="", name_fa="", country=""):
     forecast = []
     for day in (d.get("weather") or [])[:5]:
         forecast.append({
-            "date": day.get("date"), "code": None, "condition": "",
+            "date": day.get("date"), "weekday_fa": _weekday_fa(day.get("date")),
+            "code": None, "condition": "",
             "icon": "🌤️", "desc_fa": "",
             "max_c": _safe_float(day.get("maxtempC")),
             "min_c": _safe_float(day.get("mintempC")),
@@ -2512,9 +2603,9 @@ def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
         fcode = _at("weather_code")
         _fcond, _ficon = weather_condition(fcode)
         forecast.append({
-            "date": day, "code": fcode,
+            "date": day, "weekday_fa": _weekday_fa(day), "code": fcode,
             "condition": _fcond, "icon": _ficon,
-            "desc_fa": _WMO_FA.get(fcode, "—"),
+            "desc_fa": weather_desc_fa(fcode, 1),
             "max_c": _at("temperature_2m_max"),
             "min_c": _at("temperature_2m_min"),
             "rain_pct": _at("precipitation_probability_max"),
@@ -2529,7 +2620,7 @@ def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
         "wind_kmh": cur.get("wind_speed_10m"),
         "is_day": cur.get("is_day"),
         "code": code, "condition": _cond, "icon": _icon,
-        "desc_fa": _WMO_FA.get(code, "—"),
+        "desc_fa": weather_desc_fa(code, cur.get("is_day", 1)),
         "time": cur.get("time"), "forecast": forecast,
     }
 
@@ -2637,8 +2728,18 @@ def fetch_weather_at(lat, lon, name=""):
         return {"ok": False, "city": None, "error": "no_weather_data",
                 "updated_at": int(time.time())}
     if not city.get("name_fa"):
-        city["name_fa"] = "منطقه‌ی شما"
-        city["name_en"] = "Your location"
+        place = reverse_geocode(lat, lon)
+        if place:
+            city["name_fa"] = place["name_fa"]
+            city["name_en"] = place["name_en"]
+            city["country"] = place.get("country") or city.get("country", "")
+            city["region"] = place.get("region", "")
+            city["place_source"] = place.get("source", "")
+        else:
+            # نام منطقه پیدا نشد: واضح بگو، شهر جعلی نساز
+            city["name_fa"] = ""
+            city["name_en"] = ""
+            city["place_source"] = "unknown"
     return {"ok": True, "city": city, "error": None,
             "updated_at": int(time.time())}
 
@@ -2677,7 +2778,7 @@ def fetch_fiat():
         irr = float(rates.get("IRR") or 0)
         if irr <= 0:
             raise ValueError("no IRR rate")
-        usd_toman = irr / 10.0
+        usd_toman = _free_usd_toman_sync() or (irr / 10.0)
         usd_afn = float(rates.get("AFN") or 0) or None
         out_rates = []
         for code, name_fa, symbol in _FIAT_CODES:
@@ -3489,23 +3590,84 @@ def format_login_at(epoch):
         return None
 
 
-def admin_login_info(cfg):
-    """{user_id: (login_phone, activated_at)} از اکانت‌های سلف config.
+def admin_login_info(cfg, db_path=None):
+    """{user_id: (login_phone, activated_at)} — config + durable DB.
 
-    شماره همان شماره‌ای است که کاربر هنگام فعال‌سازی سلف داده؛ فقط
-    برای پنل ادمین استفاده می‌شود و به کاربر عادی داده نمی‌شود."""
+    Root cause of «مخفی» for many activated users: the phone lived
+    only in config.json, the merge let a newer entry without a phone
+    overwrite a known one, and legacy/manual entries often lack
+    owner ids. Now: durable self_activations.phone (written on every
+    activation path and backfilled from the session account phone on
+    connect) is merged in, and a known phone is never replaced by
+    None. Admin-only callers; never returned to normal users."""
+    from cianet.self_login import activation_records, normalize_phone
     out = {}
+
+    def _put(uid, phone, activated):
+        try:
+            uid = int(uid)
+        except (TypeError, ValueError):
+            return
+        if not uid:
+            return
+        phone = normalize_phone(phone)
+        try:
+            activated = int(activated) if activated else None
+        except (TypeError, ValueError):
+            activated = None
+        prev_phone, prev_at = out.get(uid, (None, None))
+        # شماره‌ی شناخته‌شده هرگز با None جایگزین نمی‌شود؛ بین دو
+        # شماره، تازه‌ترین فعال‌سازی برنده است.
+        if phone and (not prev_phone or (activated or 0) >= (prev_at or 0)):
+            prev_phone = phone
+        out[uid] = (prev_phone, max(prev_at or 0, activated or 0) or None)
+
+    for uid, (phone, at, _tag) in activation_records(db_path).items():
+        _put(uid, phone, at)
     for acc in (cfg or {}).values():
-        if not isinstance(acc, dict):
+        if not isinstance(acc, dict) or acc.get("type") == "bot":
             continue
-        phone = acc.get("phone")
-        activated = acc.get("activated_at")
+        for key in ("tg_user_id", "user_id", "owner_user_id"):
+            _put(acc.get(key), acc.get("phone"), acc.get("activated_at"))
+    return out
+
+
+def admin_self_info(cfg, db_path=None):
+    """{user_id: {login_phone, login_at, tag, self_active, disabled}}.
+
+    self_active = a config account exists for the user (any owner-id
+    spelling) or a durable activation record; disabled = every such
+    account is disabled (session cut). Used for the admin user
+    list/detail status + «سشن قطع است» reason instead of «مخفی»."""
+    from cianet.self_login import activation_records
+    info = {}
+    for uid, (phone, at) in admin_login_info(cfg, db_path).items():
+        info[uid] = {"login_phone": phone, "login_at": at, "tag": None,
+                     "self_active": False, "disabled": False}
+    for uid, (_phone, _at, tag) in activation_records(db_path).items():
+        e = info.setdefault(uid, {"login_phone": None, "login_at": None,
+                                  "tag": None, "self_active": False,
+                                  "disabled": False})
+        e["self_active"] = True
+        e["tag"] = e["tag"] or tag
+    seen = {}
+    for tag, acc in (cfg or {}).items():
+        if not isinstance(acc, dict) or acc.get("type") == "bot":
+            continue
         for key in ("tg_user_id", "user_id", "owner_user_id"):
             try:
                 uid = int(acc.get(key))
             except (TypeError, ValueError):
                 continue
-            prev = out.get(uid)
-            if prev is None or (activated or 0) >= (prev[1] or 0):
-                out[uid] = (phone, activated)
-    return out
+            if not uid:
+                continue
+            e = info.setdefault(uid, {"login_phone": None,
+                                      "login_at": None, "tag": None,
+                                      "self_active": False,
+                                      "disabled": False})
+            e["self_active"] = True
+            e["tag"] = e["tag"] or tag
+            seen.setdefault(uid, []).append(bool(acc.get("disabled")))
+    for uid, flags in seen.items():
+        info[uid]["disabled"] = bool(flags) and all(flags)
+    return info

@@ -18,6 +18,7 @@ import json
 import os
 import random
 import re
+import time
 import urllib.request
 
 BOT_USERNAME = "@CiaNet_Self_bot"
@@ -251,7 +252,7 @@ def _ghazal_no(d):
 
 def _http_get_json(url, timeout=6):
     req = urllib.request.Request(url, headers={
-        "User-Agent": "CiaNet-Self/1.3 (Hafez fal)",
+        "User-Agent": "CiaNet-Self/1.4 (Hafez fal)",
         "Accept": "application/json, text/plain, */*",
     })
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -277,13 +278,26 @@ def _with_summary(fal):
     return fal
 
 
-def fetch_fal(timeout=6, apis=None, opener=None, rng=None):
-    """یک فال حافظ می‌گیرد؛ هرگز استثنا نمی‌اندازد و خالی برنمی‌گرداند."""
+def fetch_fal(timeout=2.0, apis=None, opener=None, rng=None,
+              budget=6.0):
+    """یک فال حافظ می‌گیرد؛ هرگز استثنا نمی‌اندازد، خالی برنمی‌گرداند
+    و هرگز گیر نمی‌کند.
+
+    ریشه‌ی باگ زنده (2026-12-13 شب): 12 API پشت سر هم با timeout
+    شش‌ثانیه‌ای یعنی تا 72 ثانیه «در حال گرفتن فال…» در مینی‌اپ،
+    دستور و دکمه. حالا هر API حداکثر 2 ثانیه و کل زنجیره حداکثر
+    6 ثانیه وقت دارد؛ بعدش کش یا غزل محلی فوری برمی‌گردد.
+    """
     rng = rng or random
     get = opener or _http_get_json
+    deadline = time.monotonic() + max(0.5, float(budget))
     for name, url in (apis if apis is not None else FAL_APIS):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.2:
+            break
         try:
-            fal = parse_fal_payload(get(url, timeout), name, rng)
+            fal = parse_fal_payload(
+                get(url, min(float(timeout), remaining)), name, rng)
         except Exception:
             fal = None
         if fal:
@@ -373,6 +387,12 @@ def fal_image_bytes(fal) -> bytes:
     return buf.getvalue()
 
 
-# سازگاری با صدا‌زننده‌های قدیمی: کپشن هم همان متن کامل فال است،
-# ولی دیگر هیچ کارت عکسی ساخته یا ارسال نمی‌شود.
-fal_caption = fal_text
+def fal_caption(fal) -> str:
+    """کپشن عکس فال (زیر سقف 1024 تلگرام): عنوان، شعر، خلاصه.
+    هیچ تاریخ/ساعتی در فال نیست."""
+    lines = [f"🔮 **فال حافظ** — {fal.get('title') or 'غزل حافظ'}", ""]
+    verses = [str(v).strip() for v in (fal.get("verses") or [])
+              if str(v).strip()][:8]
+    lines += verses
+    lines += ["", "✨ **خلاصه فال:**", fal_summary(fal)]
+    return "\n".join(lines)[:1024]

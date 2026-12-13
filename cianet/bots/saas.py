@@ -1296,7 +1296,7 @@ class SaaSBot:
         override = None
         if isinstance(buttons, list):
             for b in buttons:
-                if isinstance(b, dict) and b.get("id") == btn_id:
+                if isinstance(b, dict) and b.get("id") in (btn_id, route):
                     override = b
                     break
         if override and override.get("visible") is False:
@@ -1525,8 +1525,7 @@ class SaaSBot:
             text += f"\n\n💡 {hint}"
 
         # دکمه‌های پنهان‌شده توسط ادمین (visible=False در تم) حذف می‌شوند
-        buttons = [[b for b in row if b is not None] for row in buttons]
-        buttons = [row for row in buttons if row]
+        buttons = UI.visible_rows(buttons)
         buttons = self._apply_button_order(buttons)
         return text, buttons
 
@@ -1546,8 +1545,15 @@ class SaaSBot:
         saved = theme.get("buttons") if isinstance(theme, dict) else None
         if not isinstance(saved, list) or not saved:
             return buttons
-        order = {b.get("id"): i for i, b in enumerate(saved)
-                 if isinstance(b, dict) and b.get("id")}
+        order = {}
+        for i, b in enumerate(saved):
+            if isinstance(b, dict) and b.get("id"):
+                val = b["order"] if isinstance(b.get("order"), int) else i
+                order[b["id"]] = val
+                # id جدید رجیستری همان route است؛ به id قدیمی هم نگاشت شود
+                for route_b, legacy in route_id.items():
+                    if b["id"] == route_b.decode():
+                        order[legacy] = val
         slots, themed = [], []
         for r, row in enumerate(buttons):
             for c, btn in enumerate(row):
@@ -2036,7 +2042,7 @@ class SaaSBot:
             # کاربرانی که نماینده ندارند (از ربات اصلی گرفتن)
             section_users = [u for u in active_only if not self._get_user_reseller(u["user_id"])]
             title = "👤 اشتراک‌های مستقیم (ربات اصلی)"
-            subtitle = f"{fa_digits(len(section_users))} کاربر فعال بدون نماینده"
+            subtitle = f"{len(section_users)} کاربر فعال بدون نماینده"
         elif section == "resellers":
             # نمایندگان + زیرمجموعه‌هایشان
             resellers = [u for u in active_only if self._role(u["user_id"]) == ROLE_RESELLER]
@@ -2046,13 +2052,13 @@ class SaaSBot:
                          if self._get_user_reseller(u["user_id"]) in reseller_ids]
             section_users = resellers + sub_users
             title = "🤝 نمایندگان و زیرمجموعه‌ها"
-            subtitle = f"{fa_digits(len(resellers))} نماینده + {fa_digits(len(sub_users))} مشتری"
+            subtitle = f"{len(resellers)} نماینده + {len(sub_users)} مشتری"
         elif section == "admins":
             # ادمین‌ها
             section_users = [u for u in active_only
                              if self._role(u["user_id"]) in (ROLE_OWNER, ROLE_ADMIN)]
             title = "👮 ادمین‌ها و اپراتورها"
-            subtitle = f"{fa_digits(len(section_users))} نفر"
+            subtitle = f"{len(section_users)} نفر"
         else:
             await event.answer("بخش ناشناس", alert=True)
             return
@@ -2075,11 +2081,11 @@ class SaaSBot:
                                             prof.get("last_name")] if x).strip() or name
                 body.append(f"{role_label} {disp} {username} — `{uid}`")
                 body.append(f"   📱 شماره: `{prof.get('phone') or 'مخفی'}`"
-                            f" · 💰 موجودی: {fa_digits(get_wallet_balance(uid))} تومان")
+                            f" · 💰 موجودی: {get_wallet_balance(uid)} تومان")
                 if prof.get("bio"):
                     body.append(f"   📝 بیو: {prof['bio']}")
             if len(section_users) > 30:
-                body.append(f"{UI.GRAY} ... و {fa_digits(len(section_users) - 30)} نفر دیگر")
+                body.append(f"{UI.GRAY} ... و {len(section_users) - 30} نفر دیگر")
                 body.append("از «🔎 جستجو» برای پیدا کردنشان استفاده کن")
 
         # دکمه‌ها: جستجو + بازگشت
@@ -2391,30 +2397,58 @@ class SaaSBot:
     ]
 
     def _bot_theme_buttons(self):
+        """همه دکمه‌های رجیستری + override ذخیره‌شده ادمین."""
         try:
             from cianet.miniapp_api import get_bot_theme
             theme = get_bot_theme(DB_PATH) or {}
         except Exception:
             theme = {}
+        from cianet.button_registry import BUTTONS, LEGACY_IDS
         btns = theme.get("buttons") if isinstance(theme, dict) else None
         saved = btns if isinstance(btns, list) else []
-        # پیش‌فرض‌های منوی اصلی همیشه قابل ویرایش‌اند (id/tone/icon همان
-        # چیزی است که _menu_btn می‌خواند)؛ ذخیره‌شده‌ها روی آن‌ها می‌نشینند.
+        by_id = {}
+        for b in saved:
+            if isinstance(b, dict) and b.get("id"):
+                by_id[LEGACY_IDS.get(str(b["id"]), str(b["id"]))] = b
         merged = []
-        for d in self._BTN_THEME_DEFAULTS:
-            cur = next((b for b in saved
-                        if isinstance(b, dict) and b.get("id") == d["id"]), None)
-            merged.append({**d, **cur} if cur else dict(d))
-        _ord = {b.get("id"): i for i, b in enumerate(saved)
-                if isinstance(b, dict) and b.get("id")}
-        merged.sort(key=lambda b: _ord.get(b.get("id"), 99))
+        for i, d in enumerate(BUTTONS):
+            cur = by_id.get(d["id"]) or {}
+            merged.append({
+                "id": d["id"], "section": d["section"],
+                "text": cur.get("text") or d["text"],
+                "tone": cur.get("tone") or d["tone"],
+                "icon": cur.get("icon") or d["icon"],
+                "visible": cur.get("visible", True),
+                "order": cur.get("order", i), "_default_order": i,
+            })
+        merged.sort(key=lambda b: (b["order"], b["_default_order"]))
         return theme if isinstance(theme, dict) else {}, merged
 
     def _save_bot_theme_buttons(self, theme, buttons):
         from cianet.miniapp_api import save_bot_theme
+        from cianet.button_registry import BY_ID, sanitize_buttons
+        keep = []
+        for b in buttons or []:
+            d = BY_ID.get(b.get("id"))
+            if not d:
+                continue
+            item = {"id": b["id"]}
+            if b.get("text") and b["text"] != d["text"]:
+                item["text"] = b["text"]
+            if b.get("tone") and b["tone"] != d["tone"]:
+                item["tone"] = b["tone"]
+            if b.get("icon") and b["icon"] != d["icon"]:
+                item["icon"] = b["icon"]
+            if b.get("visible") is False:
+                item["visible"] = False
+            if isinstance(b.get("order"), int) and b["order"] != b.get("_default_order"):
+                item["order"] = b["order"]
+            if len(item) > 1:
+                keep.append(item)
         theme = dict(theme or {})
-        theme["buttons"] = buttons
+        theme["buttons"] = sanitize_buttons(keep)
         save_bot_theme(DB_PATH, theme)
+        UI._theme_cache = {"at": 0.0, "buttons": []}
 
     async def _owner_show_button_theme(self, event):
         if not self._is_crypto_admin(event.sender_id):
@@ -2426,7 +2460,7 @@ class SaaSBot:
         rows = []
         for i, b in enumerate(buttons[:20]):
             vis = "👁" if b.get("visible", True) else "🚫"
-            _ic = self._BOT_THEME_ICONS.get(b.get("icon") or "", "")
+            _ic = self._BOT_THEME_ICONS.get(b.get("icon") or "", b.get("icon") or "")
             body.append(f"{i + 1}. {vis} {_ic} {b.get('text', '')} — {b.get('tone', '')}")
             rows.append([
                 UI.go(f"{vis} {str(b.get('text', ''))[:18]}", f"btntheme_vis:{i}"),
@@ -2817,19 +2851,20 @@ class SaaSBot:
         admins = [u for u in active_users
                   if self._role(u["user_id"]) in (ROLE_OWNER, ROLE_ADMIN)]
 
+        # قالب پرمیوم: برچسب فارسی، عدد انگلیسی، بدنه در بلوک نقل‌قول
         body = [
-            f"{UI.GREEN} {fa_digits(len(direct))} اشتراک مستقیم (ربات اصلی)",
-            f"{UI.AMBER} {fa_digits(len(resellers))} نماینده + {fa_digits(len(sub_of_resellers))} مشتری",
-            f"{UI.BLUE} {fa_digits(len(admins))} ادمین",
+            f"> {UI.GREEN} {len(direct)} اشتراک مستقیم (ربات اصلی)",
+            f"> {UI.AMBER} {len(resellers)} نماینده + {len(sub_of_resellers)} مشتری",
+            f"> {UI.BLUE} {len(admins)} ادمین",
         ]
 
         # 3 دکمه‌ی اصلی + جستجو
         items = [
-            UI.go(f"👤 اشتراک‌های مستقیم ({fa_digits(len(direct))})",
+            UI.go(f"👤 اشتراک‌های مستقیم ({len(direct)})",
                   "users_section_direct", primary=True),
-            UI.go(f"🤝 نمایندگان و زیرمجموعه ({fa_digits(len(resellers)+len(sub_of_resellers))})",
+            UI.go(f"🤝 نمایندگان و زیرمجموعه ({len(resellers)+len(sub_of_resellers)})",
                   "users_section_resellers"),
-            UI.go(f"👮 ادمین‌ها ({fa_digits(len(admins))})",
+            UI.go(f"👮 ادمین‌ها ({len(admins)})",
                   "users_section_admins"),
             UI.go("🔎 جستجوی کاربر", "user_search_start"),
         ]
@@ -4443,7 +4478,7 @@ class SaaSBot:
 
         if not update_source_configured:
             body = [
-                "🏷 نسخه نصب‌شده: `CiaNet Self ᵛ¹ˑ³`",
+                "🏷 نسخه نصب‌شده: `CiaNet Self ᵛ¹ˑ⁴`",
                 f"{UI.GREEN} انتشار فعلی از بسته ZIP انجام شده است.",
                 f"{UI.GRAY} منبع Git برای به‌روزرسانی خودکار تنظیم نشده؛ نسخه‌های بعدی باید با ZIP جدید نصب شوند.",
                 "",
@@ -6268,7 +6303,7 @@ class SaaSBot:
         )
 
 
-    # ─── کدهای ردیم اشتراک (ᵛ¹ˑ³) ────────────────────────────────
+    # ─── کدهای ردیم اشتراک (ᵛ¹ˑ⁴) ────────────────────────────────
     async def _owner_show_redeem_codes(self, event):
         """🎁 کدهای ردیم — لیست + ساخت + فعال/غیرفعال + ارسال از ربات."""
         if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
@@ -6449,7 +6484,7 @@ class SaaSBot:
             "متن پیام رو بفرست (همان چیزی که همه‌ی کاربران باید ببینند).\n\n"
             "⚠️ فقط کاربرانی که ربات را start کرده‌اند پیام را دریافت می‌کنند.\n"
             "⚠️ بین هر پیام ۵۰ms تأخیر است.",
-            buttons=[[Button.inline("انصراف", b"announce_cancel")]],
+            buttons=[[UI.neutral("انصراف", "announce_cancel")]],
         )
 
     async def _owner_announce_send(self, event):
@@ -9805,7 +9840,7 @@ class SaaSBot:
                 "_abs": os.path.join(abs_dir, fname)}
 
     async def _handle_photo_wizard(self, event, wiz: dict) -> bool:
-        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵛ¹ˑ³)
+        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵛ¹ˑ⁴)
         if wiz["state"] in (WIZ_TICKET_MSG, WIZ_OWNER_TICKET_REPLY):
             wiz["_ts"] = time.time()
             data = wiz["data"]
@@ -10532,8 +10567,8 @@ class SaaSBot:
                         f"━━━━━━━━━━━━━━\n{text}\n━━━━━━━━━━━━━━\n\n"
                         "🟡 برای ارسال، دکمه‌ی زیر را بزن.",
                         buttons=[
-                            [Button.inline("📨 ارسال به همه", b"announce_send:go")],
-                            [Button.inline("انصراف", b"announce_cancel")],
+                            [UI.go("📨 ارسال به همه", "announce_send:go", tone="success")],
+                            [UI.neutral("انصراف", "announce_cancel")],
                         ],
                     )
                     return
@@ -10706,14 +10741,28 @@ class SaaSBot:
                     pass
                 return
             uid = event.sender_id
-            role = self._role(uid)
+            try:
+                role = self._role(uid)
+            except Exception:
+                role = ROLE_USER
             # v2.17.0 (BLOCK): هیچ دکمه‌ای برای کاربرِ بلاک‌شده کار نمی‌کند
             if await self._enforce_block(uid, event, role=role):
                 return
             # گیت همیشگی: هر تعاملِ بعد از خروج از کانال بسته می‌شود. دکمه‌ی
             # «بررسی عضویت» خودش استثناست (تا کاربرِ تازه‌عضو‌شده بتواند
             # وارد شود).
-            if data != "channel_retry" and not await self._channel_gate(uid):
+            try:
+                _gate_ok = data == "channel_retry" or await self._channel_gate(uid)
+            except Exception:
+                # خطای چک عضویت نباید همه دکمه‌ها را بکشد؛ مالک/ادمین
+                # همیشه رد می‌شوند و بقیه هم پیام واضح می‌گیرند نه سکوت.
+                _gate_ok = role in (ROLE_OWNER, ROLE_ADMIN)
+                if not _gate_ok:
+                    await event.answer(
+                        "⚠️ بررسی عضویت موقتاً ناموفق بود؛ چند لحظه دیگر دوباره بزن.",
+                        alert=True)
+                    return
+            if not _gate_ok:
                 await self._send_channel_gate_message(event, denied=True)
                 return
 
@@ -10731,7 +10780,10 @@ class SaaSBot:
                 self._announce_text.pop(uid, None)
                 self._announce_ts.pop(uid, None)
                 self.nav.reset(uid)
-                await self._show_menu_for_role(event.chat_id, role, edit_event=event)
+                try:
+                    await self._show_menu_for_role(event.chat_id, role, edit_event=event)
+                except Exception:
+                    await self._show_menu_for_role(event.chat_id, role)
                 return
 
             if data == NAV_BACK:
@@ -10757,8 +10809,16 @@ class SaaSBot:
                 return
 
             if data == "start_send_phone":
-                await event.answer()
-                await self._send_phone_request(event)
+                try:
+                    await event.answer()
+                    await self._send_phone_request(event)
+                except Exception as e:
+                    print(f"⚠️ [saas_bot] ارسال شماره: {type(e).__name__}: {e}")
+                    try:
+                        await event.respond(
+                            "📱 شماره‌ات را همین‌جا بفرست تا کد ورود بیاید.")
+                    except Exception:
+                        pass
                 return
 
             # مسیرهای «صفحه» وارد پشته می‌شوند؛ مسیرهای «عمل» نه (وگرنه
@@ -12597,14 +12657,42 @@ class SaaSBot:
             _wiz_heavy = (
                 data == "wiz_resend_code" or data.startswith("confirm_replace:")
             ) and self.admin_panel.wizards.get(event.sender_id) is not None
-            if _wiz_heavy:
-                async with self._panel_lock:
-                    self._sync_admin_panel_scope(event.sender_id)
-                await self.admin_panel.handle_callback(event, data=data)
-            else:
-                async with self._panel_lock:
-                    self._sync_admin_panel_scope(event.sender_id)
-                    await self.admin_panel.handle_callback(event, data=data)
+            try:
+                if _wiz_heavy:
+                    async with self._panel_lock:
+                        self._sync_admin_panel_scope(event.sender_id)
+                    _handled = await self.admin_panel.handle_callback(
+                        event, data=data)
+                else:
+                    async with self._panel_lock:
+                        self._sync_admin_panel_scope(event.sender_id)
+                        _handled = await self.admin_panel.handle_callback(
+                            event, data=data)
+            except Exception as e:
+                print(f"⚠️ [saas_bot] fallthrough دکمه {data!r}: "
+                      f"{type(e).__name__}: {e}")
+                try:
+                    await event.answer(
+                        "❌ خطا در پردازش این دکمه؛ /start را بزن و دوباره امتحان کن.",
+                        alert=True)
+                except Exception:
+                    pass
+                return
+            if not _handled:
+                # هیچ دکمه‌ای نباید بی‌صدا بمیرد (باگ زنده 2026-12-13:
+                # «بعضی دکمه‌های ربات کار نمیده»). اینجا یا دکمه قدیمی/
+                # ناشناخته است یا گارد نقشِ شاخه‌ی بالا آن را رد کرده و
+                # به fallthrough رسیده — در هر دو حالت کاربر پاسخ واضح
+                # می‌گیرد، نه سکوت.
+                print(f"⚠️ [saas_bot] دکمه‌ی بدون هندلر: {data!r} "
+                      f"role={role} uid={uid}")
+                try:
+                    await event.answer(
+                        "⛔ این دکمه برای تو فعال نیست یا قدیمی شده است؛ "
+                        "/start را بزن و دوباره امتحان کن.",
+                        alert=True)
+                except Exception:
+                    pass
 
         # ارجاع به روتر، تا صفحات بتوانند «یک قدم دیگر عقب» را درخواست
         # کنند — مثلاً وقتی هدفِ یک مسیرِ ذخیره‌شده دیگر وجود ندارد

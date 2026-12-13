@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Crypto-only subscription payments (CiaNet Self ᵛ¹ˑ³).
+"""Crypto-only subscription payments (CiaNet Self ᵛ¹ˑ⁴).
 
 Pure-stdlib module operating on the shared SaaS SQLite DB.  It owns:
 
@@ -895,7 +895,7 @@ def mark_notification_sent(db_path, notification_id):
 
 def _http_json(url, payload=None, timeout=15, opener=None):
     data = None
-    headers = {"Accept": "application/json", "User-Agent": "CiaNetSelf/1.3"}
+    headers = {"Accept": "application/json", "User-Agent": "CiaNetSelf/1.4"}
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
