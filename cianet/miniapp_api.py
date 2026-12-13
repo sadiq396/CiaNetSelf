@@ -42,11 +42,9 @@ import urllib.request
 
 # ─── Telegram WebApp initData validation ─────────────────────────────
 
-# initData is considered stale after 7 days. Telegram recommends
-# checking auth_date but sets no maximum; a 24h cut-off rejected real
-# users when the server clock was ahead or Telegram reused a cached
-# WebView session, showing "initData نامعتبر است" for a live login.
-INIT_DATA_MAX_AGE_SEC = 7 * 24 * 3600
+# initData is considered stale after 24h (Telegram recommends checking
+# auth_date; the Mini App itself always sends fresh data).
+INIT_DATA_MAX_AGE_SEC = 24 * 3600
 
 
 def validate_init_data(init_data: str, bot_token, max_age_sec=None):
@@ -62,7 +60,7 @@ def validate_init_data(init_data: str, bot_token, max_age_sec=None):
             Mini App can be opened from the main bot or the
             support/helper bot.
         max_age_sec: reject data older than this (auth_date check);
-            None disables the age check. Defaults to 7 days.
+            None disables the age check. Defaults to 24h.
 
     Returns:
         The parsed ``user`` dict (Telegram user object) on success,
@@ -99,43 +97,29 @@ def validate_init_data(init_data: str, bot_token, max_age_sec=None):
     received_hash = data.pop("hash", None)
     if not received_hash:
         return None
+    # Telegram also sends "signature" for third-party validation; it is
+    # not part of the Bot-API hash check and must be excluded too.
+    data.pop("signature", None)
     if max_age_sec is not None:
         try:
             auth_date = int(data.get("auth_date", "0"))
         except (TypeError, ValueError):
             return None
-        age = time.time() - auth_date
-        # Reject stale data; tolerate a server clock up to a day
-        # behind Telegram instead of rejecting every real login.
-        if auth_date <= 0 or age > max_age_sec or age < -86400:
+        if auth_date <= 0 or (time.time() - auth_date) > max_age_sec:
             return None
-    # Bot API 8.0+ initData carries "signature" (Ed25519, for
-    # third-party validation). For the bot-token hash check Telegram
-    # includes EVERY field except "hash" — signature stays IN.
-    # Excluding it (the old code) made every modern client fail with
-    # "initData نامعتبر است" and the self look inactive. Accept the
-    # legacy excluded variant too: both still require a valid HMAC
-    # with a real bot token, so neither can be forged.
-    check_variants = []
-    for exclude_signature in (False, True):
-        items = [(k, v) for k, v in pairs if k != "hash"
-                 and not (exclude_signature and k == "signature")]
-        dcs = "\n".join(f"{k}={v}" for k, v in sorted(items))
-        if dcs not in check_variants:
-            check_variants.append(dcs)
+    data_check_string = "\n".join(
+        f"{k}={v}" for k, v in sorted(data.items())
+    )
     matched = False
     for token in tokens:
         secret_key = hmac.new(
             b"WebAppData", token.encode("utf-8"), hashlib.sha256
         ).digest()
-        for data_check_string in check_variants:
-            computed = hmac.new(
-                secret_key, data_check_string.encode("utf-8"),
-                hashlib.sha256).hexdigest()
-            if hmac.compare_digest(computed, received_hash):
-                matched = True
-                break
-        if matched:
+        computed = hmac.new(
+            secret_key, data_check_string.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        if hmac.compare_digest(computed, received_hash):
+            matched = True
             break
     if not matched:
         return None
@@ -1897,7 +1881,7 @@ _CG_IDS = ",".join(c[0] for c in COINS)
 _CG_BY_ID = {c[0]: c for c in COINS}
 
 _MARKET_CACHE = {"ts": 0.0, "data": None}
-_MARKET_TTL_SEC = 15  # بازار زنده: تازه‌سازی واقعی هر ~۱۵ ثانیه
+_MARKET_TTL_SEC = 60
 _USDT_IRR_CACHE = {"ts": 0.0, "rate": None}
 _USD_AFN_CACHE = {"ts": 0.0, "rate": None}
 _HTTP_TIMEOUT_SEC = 10
@@ -1909,19 +1893,6 @@ def _http_get_json(url):
     )
     with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_SEC) as resp:
         return json.loads(resp.read().decode("utf-8"))
-
-
-def _free_usd_toman_sync():
-    """نرخ آزاد دلار/تتر به تومان از نوبیتکس (None در خطا).
-
-    نرخ IRR منبع er-api نرخ آزاد نیست و مخلوط‌کردنش با قیمت آزاد
-    تومان، افغانی را غلط (109 به‌جای ~66.9) می‌کرد."""
-    try:
-        d = _http_get_json("https://api.nobitex.ir/v2/orderbook/usdtIRT")
-        last = float((d or {}).get("lastTradePrice") or 0)
-        return last if last >= 10000 else None
-    except Exception:
-        return None
 
 
 def _get_usd_to_toman():
@@ -1936,9 +1907,9 @@ def _get_usd_to_toman():
     now = time.time()
     if _USDT_IRR_CACHE["rate"] and now - _USDT_IRR_CACHE["ts"] < _MARKET_TTL_SEC:
         return _USDT_IRR_CACHE["rate"]
-    rate = _free_usd_toman_sync()
+    rate = None
     try:
-        data = {} if rate else _http_get_json(
+        data = _http_get_json(
             "https://api.coingecko.com/api/v3/simple/price"
             "?ids=tether&vs_currencies=irr"
         )
@@ -2446,143 +2417,9 @@ _WMO_FA = {
 }
 
 
-_KNOWN_CITIES = {
-    "kabul": ("Kabul", "کابل", 34.529, 69.171), "کابل": ("Kabul", "کابل", 34.529, 69.171),
-    "tehran": ("Tehran", "تهران", 35.689, 51.389), "تهران": ("Tehran", "تهران", 35.689, 51.389),
-    "herat": ("Herat", "هرات", 34.352, 62.204), "هرات": ("Herat", "هرات", 34.352, 62.204),
-    "mazar": ("Mazar-i-Sharif", "مزار شریف", 36.709, 67.111),
-    "مزار": ("Mazar-i-Sharif", "مزار شریف", 36.709, 67.111),
-    "مزار شریف": ("Mazar-i-Sharif", "مزار شریف", 36.709, 67.111),
-    "kandahar": ("Kandahar", "قندهار", 31.629, 65.737), "قندهار": ("Kandahar", "قندهار", 31.629, 65.737),
-    "jalalabad": ("Jalalabad", "جلال‌آباد", 34.426, 70.451),
-    "جلال آباد": ("Jalalabad", "جلال‌آباد", 34.426, 70.451),
-    "kunduz": ("Kunduz", "قندوز", 36.728, 68.869), "قندوز": ("Kunduz", "قندوز", 36.728, 68.869),
-    "mashhad": ("Mashhad", "مشهد", 36.260, 59.616), "مشهد": ("Mashhad", "مشهد", 36.260, 59.616),
-    "isfahan": ("Isfahan", "اصفهان", 32.654, 51.668), "اصفهان": ("Isfahan", "اصفهان", 32.654, 51.668),
-    "shiraz": ("Shiraz", "شیراز", 29.592, 52.583), "شیراز": ("Shiraz", "شیراز", 29.592, 52.583),
-    "tabriz": ("Tabriz", "تبریز", 38.080, 46.292), "تبریز": ("Tabriz", "تبریز", 38.080, 46.292),
-}
-
-
-_WEEKDAY_FA = ("دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه",
-               "جمعه", "شنبه", "یکشنبه")
-
-
-def weather_desc_fa(code, is_day=1):
-    """برچسب فارسی وضعیت، هماهنگ با روز/شب: شب صاف «آفتابی» نیست."""
-    try:
-        code = int(code)
-    except (TypeError, ValueError):
-        return "ابری"
-    if not is_day and code == 0:
-        return "آسمان صاف (شب)"
-    if not is_day and code == 1:
-        return "عمدتاً صاف (شب)"
-    if not is_day and code == 2:
-        return "نیمه‌ابری (شب)"
-    return _WMO_FA.get(code, "—")
-
-
-def _weekday_fa(date_s):
-    try:
-        from datetime import date as _date
-        y, m, d = (int(x) for x in str(date_s)[:10].split("-"))
-        return _WEEKDAY_FA[_date(y, m, d).weekday()]
-    except Exception:
-        return ""
-
-
-def _nearest_known_city(lat, lon, max_km=90.0):
-    """نزدیک‌ترین شهر شناخته‌شده به مختصات (fallback نام منطقه)."""
-    import math
-    best = None
-    seen = set()
-    for name_en, name_fa, clat, clon in _KNOWN_CITIES.values():
-        if name_en in seen:
-            continue
-        seen.add(name_en)
-        dlat = math.radians(float(lat) - clat)
-        dlon = math.radians(float(lon) - clon)
-        a = (math.sin(dlat / 2) ** 2 + math.cos(math.radians(clat))
-             * math.cos(math.radians(float(lat))) * math.sin(dlon / 2) ** 2)
-        km = 6371.0 * 2 * math.asin(min(1.0, math.sqrt(a)))
-        if best is None or km < best[0]:
-            best = (km, name_en, name_fa)
-    if best and best[0] <= max_km:
-        return {"name_en": best[1], "name_fa": best[2], "country": "",
-                "region": "", "source": "nearest"}
-    return None
-
-
-def reverse_geocode(lat, lon):
-    """نام واقعی شهر/منطقه/کشور از مختصات (دسترسی موقعیت کاربر).
-
-    اول BigDataCloud (رایگان، بدون کلید، فارسی)، بعد نزدیک‌ترین
-    شهر شناخته‌شده؛ اگر هیچ‌کدام نشد None تا فرانت واضح بگوید
-    نام منطقه پیدا نشد — نه اینکه «منطقه‌ی شما» را شهر جا بزند.
-    """
-    try:
-        d = _http_get_json(
-            "https://api.bigdatacloud.net/data/reverse-geocode-client"
-            f"?latitude={float(lat)}&longitude={float(lon)}"
-            "&localityLanguage=fa")
-        city = ((d or {}).get("city") or (d or {}).get("locality")
-                or "").strip()
-        region = ((d or {}).get("principalSubdivision") or "").strip()
-        country = ((d or {}).get("countryName") or "").strip()
-        if city or region:
-            return {"name_en": city or region,
-                    "name_fa": city or region,
-                    "country": country, "region": region,
-                    "source": "reverse-geocode"}
-    except Exception:
-        pass
-    return _nearest_known_city(lat, lon)
-
-
-
-def _weather_wttr(lat, lon, name_en="", name_fa="", country=""):
-    """Fallback wttr.in وقتی Open-Meteo جواب نمی‌دهد."""
-    d = _http_get_json(
-        f"https://wttr.in/{float(lat)},{float(lon)}?format=j1")
-    cur = ((d or {}).get("current_condition") or [{}])[0]
-    if not cur:
-        return None
-    forecast = []
-    for day in (d.get("weather") or [])[:5]:
-        forecast.append({
-            "date": day.get("date"), "weekday_fa": _weekday_fa(day.get("date")),
-            "code": None, "condition": "",
-            "icon": "🌤️", "desc_fa": "",
-            "max_c": _safe_float(day.get("maxtempC")),
-            "min_c": _safe_float(day.get("mintempC")),
-            "rain_pct": None})
-    desc = ((cur.get("weatherDesc") or [{}])[0].get("value") or "")
-    return {
-        "name_en": name_en, "name_fa": name_fa or name_en,
-        "country": country, "lat": float(lat), "lon": float(lon),
-        "temp_c": _safe_float(cur.get("temp_C")),
-        "feels_c": _safe_float(cur.get("FeelsLikeC")),
-        "humidity": _safe_float(cur.get("humidity")),
-        "wind_kmh": _safe_float(cur.get("windspeedKmph")),
-        "is_day": 1, "code": None, "condition": desc,
-        "icon": "🌤️", "desc_fa": desc, "time": cur.get("observation_time"),
-        "forecast": forecast, "source": "wttr",
-    }
-
-
 def _weather_for(lat, lon, name_en="", name_fa="", country=""):
-    """آب‌وهوای فعلی + پیش‌بینی ۵ روزه؛ Open-Meteo اول، wttr.in جایگزین."""
-    try:
-        city = _weather_openmeteo(lat, lon, name_en, name_fa, country)
-        if city:
-            return city
-    except Exception:
-        pass
-    return _weather_wttr(lat, lon, name_en, name_fa, country)
-
-
-def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
+    """Current weather + 5-day forecast for one coordinate pair
+    (Open-Meteo, free, no key). Returns a city dict or None."""
     d = _http_get_json(
         "https://api.open-meteo.com/v1/forecast"
         f"?latitude={float(lat)}&longitude={float(lon)}"
@@ -2603,9 +2440,9 @@ def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
         fcode = _at("weather_code")
         _fcond, _ficon = weather_condition(fcode)
         forecast.append({
-            "date": day, "weekday_fa": _weekday_fa(day), "code": fcode,
+            "date": day, "code": fcode,
             "condition": _fcond, "icon": _ficon,
-            "desc_fa": weather_desc_fa(fcode, 1),
+            "desc_fa": _WMO_FA.get(fcode, "—"),
             "max_c": _at("temperature_2m_max"),
             "min_c": _at("temperature_2m_min"),
             "rain_pct": _at("precipitation_probability_max"),
@@ -2620,7 +2457,7 @@ def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
         "wind_kmh": cur.get("wind_speed_10m"),
         "is_day": cur.get("is_day"),
         "code": code, "condition": _cond, "icon": _icon,
-        "desc_fa": weather_desc_fa(code, cur.get("is_day", 1)),
+        "desc_fa": _WMO_FA.get(code, "—"),
         "time": cur.get("time"), "forecast": forecast,
     }
 
@@ -2666,25 +2503,13 @@ def search_cities(query, count=8):
     q = str(query or "").strip()
     if len(q) < 2:
         return []
-    known = _KNOWN_CITIES.get(q.lower()) or _KNOWN_CITIES.get(q)
-    head = []
-    if known:
-        head = [{"name": known[0], "name_fa": known[1], "country": "",
-                 "country_code": "", "admin1": "",
-                 "lat": known[2], "lon": known[3], "timezone": ""}]
-    d = None
-    for lang in ("fa", "en"):
-        try:
-            d = _http_get_json(
-                "https://geocoding-api.open-meteo.com/v1/search?name="
-                + urllib.parse.quote(q)
-                + f"&count={int(count)}&language={lang}&format=json")
-            if (d or {}).get("results"):
-                break
-        except Exception:
-            d = None
-    if not d:
-        return head
+    try:
+        d = _http_get_json(
+            "https://geocoding-api.open-meteo.com/v1/search?name="
+            + urllib.parse.quote(q)
+            + f"&count={int(count)}&language=fa&format=json")
+    except Exception:
+        return []
     out = []
     for r in (d or {}).get("results") or []:
         try:
@@ -2699,9 +2524,7 @@ def search_cities(query, count=8):
             })
         except (KeyError, TypeError, ValueError):
             continue
-    seen = {(round(x["lat"], 2), round(x["lon"], 2)) for x in head}
-    return head + [x for x in out
-                   if (round(x["lat"], 2), round(x["lon"], 2)) not in seen]
+    return out
 
 
 def fetch_weather_at(lat, lon, name=""):
@@ -2728,18 +2551,8 @@ def fetch_weather_at(lat, lon, name=""):
         return {"ok": False, "city": None, "error": "no_weather_data",
                 "updated_at": int(time.time())}
     if not city.get("name_fa"):
-        place = reverse_geocode(lat, lon)
-        if place:
-            city["name_fa"] = place["name_fa"]
-            city["name_en"] = place["name_en"]
-            city["country"] = place.get("country") or city.get("country", "")
-            city["region"] = place.get("region", "")
-            city["place_source"] = place.get("source", "")
-        else:
-            # نام منطقه پیدا نشد: واضح بگو، شهر جعلی نساز
-            city["name_fa"] = ""
-            city["name_en"] = ""
-            city["place_source"] = "unknown"
+        city["name_fa"] = "منطقه‌ی شما"
+        city["name_en"] = "Your location"
     return {"ok": True, "city": city, "error": None,
             "updated_at": int(time.time())}
 
@@ -2778,7 +2591,7 @@ def fetch_fiat():
         irr = float(rates.get("IRR") or 0)
         if irr <= 0:
             raise ValueError("no IRR rate")
-        usd_toman = _free_usd_toman_sync() or (irr / 10.0)
+        usd_toman = irr / 10.0
         usd_afn = float(rates.get("AFN") or 0) or None
         out_rates = []
         for code, name_fa, symbol in _FIAT_CODES:
@@ -3566,108 +3379,3 @@ def claim_any_reporter_request(db_path):
     claimed = _reporter_row(row)
     claimed["status"] = "running"
     return claimed
-
-
-def format_login_at(epoch):
-    """تاریخ/ساعت لاگین سلف: شمسی + ساعت 12 ساعته با ارقام انگلیسی،
-    مثل «6:45:20 عصر | 1405/09/22». None اگر زمان نامعتبر باشد."""
-    try:
-        ts = int(epoch)
-        if ts <= 0:
-            return None
-        from datetime import datetime, timedelta, timezone
-        # کابل UTC+4:30
-        dt = datetime.fromtimestamp(
-            ts, tz=timezone(timedelta(hours=4, minutes=30)))
-        from cianet.core import jalali_date
-        hour12 = dt.hour % 12 or 12
-        period = "صبح" if dt.hour < 12 else ("ظهر" if dt.hour == 12 else "عصر")
-        if dt.hour >= 19:
-            period = "شب"
-        return (f"{hour12}:{dt.minute:02d}:{dt.second:02d} {period} | "
-                f"{jalali_date(dt, persian_digits=False)}")
-    except Exception:
-        return None
-
-
-def admin_login_info(cfg, db_path=None):
-    """{user_id: (login_phone, activated_at)} — config + durable DB.
-
-    Root cause of «مخفی» for many activated users: the phone lived
-    only in config.json, the merge let a newer entry without a phone
-    overwrite a known one, and legacy/manual entries often lack
-    owner ids. Now: durable self_activations.phone (written on every
-    activation path and backfilled from the session account phone on
-    connect) is merged in, and a known phone is never replaced by
-    None. Admin-only callers; never returned to normal users."""
-    from cianet.self_login import activation_records, normalize_phone
-    out = {}
-
-    def _put(uid, phone, activated):
-        try:
-            uid = int(uid)
-        except (TypeError, ValueError):
-            return
-        if not uid:
-            return
-        phone = normalize_phone(phone)
-        try:
-            activated = int(activated) if activated else None
-        except (TypeError, ValueError):
-            activated = None
-        prev_phone, prev_at = out.get(uid, (None, None))
-        # شماره‌ی شناخته‌شده هرگز با None جایگزین نمی‌شود؛ بین دو
-        # شماره، تازه‌ترین فعال‌سازی برنده است.
-        if phone and (not prev_phone or (activated or 0) >= (prev_at or 0)):
-            prev_phone = phone
-        out[uid] = (prev_phone, max(prev_at or 0, activated or 0) or None)
-
-    for uid, (phone, at, _tag) in activation_records(db_path).items():
-        _put(uid, phone, at)
-    for acc in (cfg or {}).values():
-        if not isinstance(acc, dict) or acc.get("type") == "bot":
-            continue
-        for key in ("tg_user_id", "user_id", "owner_user_id"):
-            _put(acc.get(key), acc.get("phone"), acc.get("activated_at"))
-    return out
-
-
-def admin_self_info(cfg, db_path=None):
-    """{user_id: {login_phone, login_at, tag, self_active, disabled}}.
-
-    self_active = a config account exists for the user (any owner-id
-    spelling) or a durable activation record; disabled = every such
-    account is disabled (session cut). Used for the admin user
-    list/detail status + «سشن قطع است» reason instead of «مخفی»."""
-    from cianet.self_login import activation_records
-    info = {}
-    for uid, (phone, at) in admin_login_info(cfg, db_path).items():
-        info[uid] = {"login_phone": phone, "login_at": at, "tag": None,
-                     "self_active": False, "disabled": False}
-    for uid, (_phone, _at, tag) in activation_records(db_path).items():
-        e = info.setdefault(uid, {"login_phone": None, "login_at": None,
-                                  "tag": None, "self_active": False,
-                                  "disabled": False})
-        e["self_active"] = True
-        e["tag"] = e["tag"] or tag
-    seen = {}
-    for tag, acc in (cfg or {}).items():
-        if not isinstance(acc, dict) or acc.get("type") == "bot":
-            continue
-        for key in ("tg_user_id", "user_id", "owner_user_id"):
-            try:
-                uid = int(acc.get(key))
-            except (TypeError, ValueError):
-                continue
-            if not uid:
-                continue
-            e = info.setdefault(uid, {"login_phone": None,
-                                      "login_at": None, "tag": None,
-                                      "self_active": False,
-                                      "disabled": False})
-            e["self_active"] = True
-            e["tag"] = e["tag"] or tag
-            seen.setdefault(uid, []).append(bool(acc.get("disabled")))
-    for uid, flags in seen.items():
-        info[uid]["disabled"] = bool(flags) and all(flags)
-    return info

@@ -409,7 +409,7 @@ class AdminBot:
             # saas_bot.py هندل می‌شود و به منوی نقش (OWNER/ADMIN/RESELLER)
             # برمی‌گرداند.
             buttons.append(UI.nav_row(back=False))
-        return UI.visible_rows(buttons)
+        return buttons
 
     async def _show_main_menu(self, chat, edit_event=None):
         text = (
@@ -4190,8 +4190,7 @@ class AdminBot:
         # the fresh session straight back out) + enabled=True.
         _sl.mark_activated(
             DB_PATH, owner_for_new_account or me.id, tag,
-            set_state=set_state, tg_user_id=me.id,
-            phone=getattr(me, "phone", None) or data.get("phone"))
+            set_state=set_state, tg_user_id=me.id)
 
         # v2.23.4 (AUDIT-43 43-c#3 · MED): حالا که تگِ نهایی در config ثبت
         # شده، هشِ 2FA را ذخیره می‌کنیم — فراخوانیِ WIZ_PASSWORD با تگِ
@@ -4476,7 +4475,7 @@ class AdminBot:
         # ── Anti-Ban تأیید/انصراف ───────────────────────────────
         if data.startswith("abok:") or data.startswith("abno:"):
             await self._handle_antiban_confirm(event, data)
-            return True
+            return
 
         # ── لایه‌ی مرکزیِ مجوزِ عملیاتِ حساس ──────────────────────────
         # «دستگاه‌های لاگین‌شده»، «رمز دو مرحله‌ای» و «کد ورود» ابزارهای
@@ -4488,20 +4487,7 @@ class AdminBot:
         # یک دکمه‌ی کهنه بعد از سلبِ مجوز یا تغییرِ مالکیت بلافاصله می‌ایستد.
         if any(data.startswith(p) for p in SECURITY_ROUTES):
             _sec_tag = data.split(":", 1)[1].split(":", 1)[0] if ":" in data else ""
-            try:
-                _sec_ok = bool(_sec_tag) and bool(
-                    (await self._authorize_security(event, _sec_tag))[0])
-            except Exception as e:
-                print(f"⚠️ [admin_bot] گارد امنیتی دکمه {data!r}: "
-                      f"{type(e).__name__}: {e}")
-                try:
-                    await event.answer(
-                        "❌ خطا در پردازش این دکمه؛ دوباره امتحان کن.",
-                        alert=True)
-                except Exception:
-                    pass
-                return True
-            if not _sec_ok:
+            if not _sec_tag or not (await self._authorize_security(event, _sec_tag))[0]:
                 if not _sec_tag:
                     try:
                         await event.answer("درخواست نامعتبر است.", alert=True)
@@ -4766,7 +4752,7 @@ class AdminBot:
             # نباید به کاربر نشت کنه — کافیه event.answer خالی بزنیم تا
             # spinner بسته بشه.
             try:
-                await event.answer("همین صفحه باز است.")
+                await event.answer()
             except Exception:
                 pass
         except Exception as e:
@@ -4776,12 +4762,9 @@ class AdminBot:
             # نیست — فقط spinner رو ببند. بقیه‌ی خطاها هم فقط در لاگ سرور.
             _err_name = type(e).__name__
             if _err_name in ("ReplyMarkupInvalidError", "MessageNotModifiedError",
-                             "MessageIdInvalidError", "MessageEmptyError",
-                             "MediaCaptionTooLongError"):
+                             "MessageIdInvalidError", "MessageEmptyError"):
                 try:
-                    await event.answer(
-                        "این دکمه قدیمی شده است؛ /start را بزن و دوباره امتحان کن.",
-                        alert=True)
+                    await event.answer()
                 except Exception:
                     pass
                 return True
@@ -4820,13 +4803,6 @@ class AdminBot:
 
         @self.client.on(events.CallbackQuery)
         async def callback_h(event):
-            if not await self.handle_callback(event):
-                # دکمه‌ی قدیمی/ناشناخته نباید بی‌صدا بمیرد.
-                try:
-                    await event.answer(
-                        "این دکمه قدیمی شده است؛ /start را بزن و دوباره امتحان کن.",
-                        alert=True)
-                except Exception:
-                    pass
+            await self.handle_callback(event)
 
 
