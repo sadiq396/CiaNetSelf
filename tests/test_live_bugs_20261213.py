@@ -71,13 +71,15 @@ assert HelperBot._check_panel_owner(enc, SELF_ACC, chat_id=-100123, is_private=F
 assert HelperBot._check_panel_owner(enc, OWNER, chat_id=-100123, is_private=False)[0] is True
 assert HelperBot._check_panel_owner("hclose", OTHER, chat_id=-100123)[0] is False
 
-# fal only in Tools, not home
+# fal in main panel (in place of تایم), not in Tools
 def flat(rows): return [b.text for r in rows for b in r]
-assert not any("فال حافظ" in t for t in flat(HelperBot.home_buttons("fa")))
-assert any("فال حافظ" in t for t in flat(HelperBot.tools_hub_buttons("fa", 0)))
+assert any("فال حافظ" in t for t in flat(HelperBot.home_buttons("fa")))
+assert not any("فال حافظ" in t for t in flat(HelperBot.tools_hub_buttons("fa", 0)))
+assert any("ساعت و زمان" in t for t in flat(HelperBot.tools_hub_buttons("fa", 0)))
+assert not any("تایم" in t for t in flat(HelperBot.home_buttons("fa")))
 # تایم inside ساعت سلف page + many clock fonts
 _txt, _rows = HelperBot.clock_page(OWNER)
-assert "ساعت سلف" in _txt and any("تایم" in t for t in flat(_rows))
+assert "ساعت سلف" in _txt and any("ساعت و زمان" in t for t in flat(_rows))
 assert any("فونت ساعت" in t for t in flat(_rows))
 from cianet.core import FONT_CHOICES
 assert len(FONT_CHOICES) >= 16, FONT_CHOICES

@@ -449,8 +449,15 @@ class HelperBot:
             UI.go("🧰 ابزارها" if lang == "fa" else "🧰 Tools",
                   f"hb:{lang}:tools"),
         ]
-        items += [UI.go(topics[k][0], f"hb:{lang}:{k}")
-                  for k in HELPER_ORDER]
+        for k in HELPER_ORDER:
+            if k == "time":
+                # تایم تکراری از پنل اصلی حذف شد (فقط داخل ابزارها با
+                # نام «ساعت و زمان» است) و فال حافظ جایش آمد.
+                items.append(UI.go(
+                    "🔮 فال حافظ" if lang == "fa" else "🔮 Hafez Fal",
+                    "hfal:fa"))
+            else:
+                items.append(UI.go(topics[k][0], f"hb:{lang}:{k}"))
         rows, _page, _pages = HelperBot._paginate(
             items, page,
             lambda pg, ps: HelperBot._page_nav(lang, pg, ps, "hpage"))
@@ -477,9 +484,8 @@ class HelperBot:
         # قابلیت + قبلی/بعدی + بازگشت + بستن پنل.
         lang = "en" if lang == "en" else "fa"
         spec = [
-            ("🕐 تایم", "🕐 Time", "hf:ck"),
+            ("🕐 ساعت و زمان", "🕐 Clock & Time", "hf:ck"),
             ("🎨 قالب پیام", "🎨 Message format", "hfmt:fa"),
-            ("🔮 فال حافظ", "🔮 Hafez Fal", "hfal:fa"),
             ("📥 کپی محتوا", "📥 Copy content", "hcopy"),
             ("🕵️ ضد حذف و ادیت", "🕵️ Anti-delete & edit", "htracker"),
             ("👁 همیشه آنلاین/آفلاین", "👁 Always online/offline",
@@ -671,22 +677,29 @@ class HelperBot:
 
     @staticmethod
     async def send_hafez_fal(event, lang: str = "fa"):
-        """فال حافظ به‌صورت پیام متنی خوانا (بدون عکس)؛
-        دکمه‌ی فال دیگر + بازگشت + بستن."""
-        from cianet.hafez import fal_text, fetch_fal
+        """فال حافظ با عکس کارت + شعر و خلاصه در کپشن؛
+        دکمه‌ی فال دیگر + بازگشت + بستن. اگر عکس ساخته نشد، متن."""
+        from cianet.hafez import fal_image_bytes, fal_text, fetch_fal
         fal = await asyncio.to_thread(fetch_fal)
         buttons = [
             [UI.go("🔮 فال دیگر" if lang == "fa" else "🔮 Another fal",
                    f"hfal:{lang}")],
-            [UI.go("⬅️ ابزارها" if lang == "fa" else "⬅️ Tools",
-                   f"hb:{lang}:tools"),
+            [UI.go("⬅️ پنل اصلی" if lang == "fa" else "⬅️ Main panel",
+                   f"hh:{lang}"),
              UI.danger("بستن پنل" if lang == "fa" else "Close panel",
                        "hclose")],
         ]
-        await event.respond(
-            fal_text(fal),
-            buttons=HelperBot._own_buttons(
-                buttons, getattr(event, "sender_id", None)))
+        own = HelperBot._own_buttons(
+            buttons, getattr(event, "sender_id", None))
+        try:
+            import io as _io
+            img = await asyncio.to_thread(fal_image_bytes, fal)
+            photo = _io.BytesIO(img)
+            photo.name = "hafez-fal.png"
+            await event.respond(fal_text(fal)[:1024], file=photo,
+                                buttons=own)
+        except Exception:
+            await event.respond(fal_text(fal), buttons=own)
 
     @staticmethod
     async def send_speed_test(event, lang: str = "fa"):
@@ -1393,7 +1406,7 @@ class HelperBot:
             [UI.go("۱۲ ساعته", "hf:ck:hour:1"),
              UI.go("۲۴ ساعته", "hf:ck:hour:0")],
             # دکمه تایم داخل دکمه ساعت + انتخاب‌گر فونت ساعت
-            [UI.go("🕐 تایم (ساعت الان)", "hclock:now"),
+            [UI.go("🕐 ساعت و زمان (ساعت الان)", "hclock:now"),
              UI.go("🔤 فونت ساعت", "hf:ck:fonts")],
         ]
         rows.extend(HelperBot.back_buttons("fa"))
@@ -1460,6 +1473,34 @@ class HelperBot:
             return ("💰 **قیمت لحظه‌ای**\n\n"
                     "الان قیمت گرفته نشد — کمی بعد دوباره بزن.\n\n"
                     "دستور نقطه‌دار: `.تتر` ، `.بیت کوین` ، `.طلا`")
+        # کپشن جدولی کوین اصلی (BTC) با آمار ۲۴ ساعته
+        try:
+            from cianet.core import format_price_caption
+            _it = next((i for i in items if i.get("symbol") == "BTC"
+                        and i.get("price_usd")), None) or items[0]
+            _rows = [("قیمت دلار", f"${float(_it['price_usd']):,.2f}")]
+            if _it.get("price_toman"):
+                _rows.append(("قیمت تومان",
+                              f"{float(_it['price_toman']):,.0f} تومان"))
+            if _it.get("price_afn"):
+                _rows.append(("قیمت افغانی",
+                              f"{float(_it['price_afn']):,.0f} افغانی"))
+            if _it.get("change_24h") is not None:
+                _rows.append(("تغییر ۲۴ ساعته",
+                              f"{float(_it['change_24h']):+.2f}%"))
+            if _it.get("high_24h"):
+                _rows.append(("سقف ۲۴ ساعته", str(_it["high_24h"])))
+            if _it.get("low_24h"):
+                _rows.append(("کف ۲۴ ساعته", str(_it["low_24h"])))
+            if _it.get("volume_24h"):
+                _v = float(_it["volume_24h"])
+                _rows.append(("حجم معاملات",
+                              f"${_v/1e9:.2f}B" if _v >= 1e9 else
+                              f"${_v/1e6:.1f}M" if _v >= 1e6 else f"${_v:,.0f}"))
+            return format_price_caption(
+                str(_it.get("symbol") or "BTC"), _rows)
+        except Exception:
+            pass
         lines = ["💰 **قیمت لحظه‌ای**\n"]
         for it in items[:6]:
             sym = it.get("symbol", "?")
@@ -2467,6 +2508,19 @@ class HelperBot:
                                 _rows.append(
                                     ("تغییر ۲۴ ساعته",
                                      f"{float(_it['change_24h']):+.2f}%"))
+                            if _it.get("high_24h"):
+                                _rows.append(("سقف ۲۴ ساعته",
+                                              str(_it["high_24h"])))
+                            if _it.get("low_24h"):
+                                _rows.append(("کف ۲۴ ساعته",
+                                              str(_it["low_24h"])))
+                            if _it.get("volume_24h"):
+                                _v = float(_it["volume_24h"])
+                                _rows.append(
+                                    ("حجم معاملات",
+                                     f"${_v/1e9:.2f}B" if _v >= 1e9 else
+                                     f"${_v/1e6:.1f}M" if _v >= 1e6
+                                     else f"${_v:,.0f}"))
                             _logo = await asyncio.wait_for(
                                 get_coin_logo_bytes(_sym), timeout=10)
                             _candles = await asyncio.wait_for(

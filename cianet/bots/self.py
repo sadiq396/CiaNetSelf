@@ -105,6 +105,7 @@ from cianet.core import (
     WARN_NOTIFY_THRESHOLD,
     _DICE_MAP,
     _DICE_SAFETY_CEILING,
+    parse_dice_target,
     _FONT_DIGITS,
     _IRAN_TZ,
     _PRICE_MAP,
@@ -135,6 +136,7 @@ from cianet.core import (
     get_coin_logo_bytes,
     render_price_card_bytes,
     fetch_price_candles,
+    format_price_caption,
     increment_broadcast_daily_count,
     iran_now,
     jalali_date,
@@ -1519,6 +1521,8 @@ class SelfBot:
                 candles = []
             card = render_price_card_bytes(title, rows, logo_bytes, accent,
                                            candles=candles)
+            # کپشن جدولی مونواسپیس با آمار ۲۴ ساعته (سقف/کف از کندل‌ها)
+            caption = format_price_caption(title, rows, candles=candles)
             # No bare-logo photo: if the dark candlestick card cannot
             # be rendered, the caller falls back to the text price.
             if not card:
@@ -4043,14 +4047,25 @@ class SelfBot:
                 f"{type(e).__name__}؛ دوباره اسکن کن.")
 
     async def _handle_hafez_fal_cmd(self, event):
-        """دستور `.فال حافظ` — پیام متنی خوانا (بدون عکس) در همان چت."""
-        from cianet.hafez import fal_text, fetch_fal
+        """دستور `.فال حافظ` — عکس کارت + شعر و خلاصه در همان چت."""
+        from cianet.hafez import fal_image_bytes, fal_text, fetch_fal
         fal = await asyncio.to_thread(fetch_fal)
         text = fal_text(fal)
         try:
-            await event.edit(text)
+            import io as _io
+            img = await asyncio.to_thread(fal_image_bytes, fal)
+            photo = _io.BytesIO(img)
+            photo.name = "hafez-fal.png"
+            await event.reply(text[:1024], file=photo)
+            try:
+                await event.delete()
+            except Exception:
+                pass
         except Exception:
-            await event.reply(text)
+            try:
+                await event.edit(text)
+            except Exception:
+                await event.reply(text)
 
     async def _handle_deleted_cleanup_cmd(self, event, confirm):
         """دستور `.حذف حذف‌شده‌ها` — اول پیش‌نمایش، تایید جدا.
@@ -6448,14 +6463,15 @@ class SelfBot:
             "سکوت پیوی روشن", "سکوت پیوی خاموش", "انتخاب تبچی",
             # تبدیل عکس (§16) مثل «ذخیره» یک ابزارِ ریپلایِ بی‌خطر است
             "تبدیل به دایره", "تبدیل به استیکر", "تبدیل به گیف",
-            *_DICE_MAP.keys(), *_PRICE_MAP.keys(), "طلا", "دلار", "ارز", "نرخ ارز",
+            *_DICE_MAP.keys(), *_PRICE_MAP.keys(), "طلا", "دلار", "افغانی",
+            "تومان", "یورو", "پوند", "درهم", "لیر", "یوان", "ین", "ارز", "نرخ ارز",
         }
         _tool_prefixes = ("تبدیل ", "مبدل ", "آیپی", "آی پی", "ایپی",
                           "تست آیپی", "تست آی پی", "تست سرعت",
                           "سرعت اینترنت", "آب و هوا", "آب‌وهوا",
                           "هوا ", "کپی ", "فوروارد ", "ردیاب", "ضد حذف",
                           "آنلاین", "آفلاین", "افلاین", "حضور")
-        if (event.is_group or event.is_channel) and text not in _GROUP_SAFE_CMDS and not text.startswith(("حذف", "انتخاب تبچی") + _tool_prefixes):
+        if (event.is_group or event.is_channel) and text not in _GROUP_SAFE_CMDS and parse_dice_target(text) is None and not text.startswith(("حذف", "انتخاب تبچی") + _tool_prefixes):
             return
 
         parts = text.split()
@@ -6470,12 +6486,13 @@ class SelfBot:
             # که از دکمه‌های «دستورات سریع»ِ پنل هلپر در دسترس‌اند).
             *_DICE_MAP.keys(),
             *_PRICE_MAP.keys(),
-            "طلا", "دلار", "ارز", "نرخ ارز",
+            "طلا", "دلار", "افغانی", "تومان", "یورو", "پوند", "درهم",
+            "لیر", "یوان", "ین", "ارز", "نرخ ارز",
         }
         # نکته: این چک فقط تطبیق دقیق و کامل متن پیام را بررسی می‌کند، نه
         # فقط کلمه‌ی اول — وگرنه هر جمله‌ی عادی که تصادفاً با یکی از این
         # کلمات شروع می‌شد (مثلاً «راهنما بده لطفا») از این دروازه رد می‌شد.
-        if not self.enabled and text not in _ALWAYS_ALLOWED and not text.startswith(_tool_prefixes):
+        if not self.enabled and text not in _ALWAYS_ALLOWED and parse_dice_target(text) is None and not text.startswith(_tool_prefixes):
             return
 
         try:
@@ -6717,7 +6734,7 @@ class SelfBot:
                     "پاسخ پشتیبانی را در مینی‌اپ (بخش تیکت‌ها) یا در ربات می‌بینی.")
                 return
 
-            # ─── کد ردیم / هدیه (ᵥ₁.₂) ────────────────────────
+            # ─── کد ردیم / هدیه (ᵛ¹ˑ³) ────────────────────────
             if text in ("ردیم", "کد هدیه") or text.startswith(("ردیم ", "کد هدیه ")):
                 from cianet import redeem as _rd
                 from cianet.core import DB_PATH as _rd_db
@@ -7401,7 +7418,8 @@ class SelfBot:
             #  ۹۰ ثانیه‌ی _handle/_safe_handler عبور نمی‌کند — می‌تواند
             #  هر مدت لازم باشد ادامه دهد تا واقعاً max_val پیدا شود.
             # ══════════════════════════════════════════════
-            if text in _DICE_MAP:
+            _dice_target = parse_dice_target(text)
+            if _dice_target is not None:
                 # گاردِ همزمانی: هر سلف فقط یک بازی دایس هم‌زمان دارد. اسپمِ
                 # «تاس» قبلاً چند حلقه‌ی موازی می‌ساخت (هرکدام ۳ دایس در هر
                 # دور به Saved Messages) — ریسک فلاد و شلوغی کش. پرچم
@@ -7419,7 +7437,7 @@ class SelfBot:
                 # نمونه (نه در reconnect) cancel شود — بازیِ در جریان باید از
                 # کلاینتِ جدیدِ reconnect ادامه دهد.
                 self._dice_task = asyncio.create_task(
-                    self._run_dice_game(event.chat_id, text))
+                    self._run_dice_game(event.chat_id, _dice_target[0], _dice_target[1]))
                 return
 
             # ══════════════════════════════════════════════
@@ -7548,7 +7566,57 @@ class SelfBot:
             # ══════════════════════════════════════════════
             #  نرخ ارز — دلار و بقیه ارزهای فیات (به تومان)
             # ══════════════════════════════════════════════
-            if text in ("دلار", "ارز", "نرخ ارز"):
+            _fiat_cmds = {"دلار": "USD", "افغانی": "AFN", "تومان": "IRT",
+                          "یورو": "EUR", "پوند": "GBP", "درهم": "AED",
+                          "لیر": "TRY", "یوان": "CNY", "ین": "JPY"}
+            _fiat_parts = text.translate(
+                str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")).split()
+            if _fiat_parts and _fiat_parts[0] in _fiat_cmds and len(_fiat_parts) <= 2:
+                _code = _fiat_cmds[_fiat_parts[0]]
+                _amount = 1.0
+                if len(_fiat_parts) == 2:
+                    try:
+                        _amount = float(_fiat_parts[1].replace(",", ""))
+                    except ValueError:
+                        _amount = 0
+                if _amount > 0:
+                    await event.edit("⏳ دریافت قیمت لحظه‌ای...")
+                    try:
+                        _usd_toman, _rates = await asyncio.wait_for(
+                            fetch_fiat_rates(), timeout=20)
+                    except Exception as e:
+                        await event.edit(_friendly_error(e, "selfbot_cmd"))
+                        return
+                    _per = {c: t for c, _n, t in (_rates or [])}
+                    _afn_t = _per.get("AFN")
+                    if not _usd_toman or not _afn_t:
+                        await event.edit("❌ دریافت قیمت ناموفق بود.")
+                        return
+                    # تومانِ هر واحد ارز؛ تومان خودش ۱، دلار نرخ آزاد
+                    _unit_toman = (1.0 if _code == "IRT"
+                                   else float(_per.get(_code) or 0))
+                    if _unit_toman <= 0:
+                        await event.edit("❌ دریافت قیمت ناموفق بود.")
+                        return
+                    _toman_val = _amount * _unit_toman
+                    _usd_val = _toman_val / _usd_toman
+                    _afn_val = _toman_val / _afn_t
+                    _rows = [("قیمت تومان", f"{_toman_val:,.0f} تومان"),
+                             ("قیمت افغانی", f"{_afn_val:,.2f} افغانی"),
+                             ("قیمت دلار", f"${_usd_val:,.4f}")]
+                    _amt_s = f"{_amount:g} " if _amount != 1 else ""
+                    if await self._send_price_photo(
+                            event, _code, _rows, "", None,
+                            accent=(60, 220, 140)):
+                        return
+                    await event.edit(
+                        f"**{_amt_s}{_fiat_parts[0]}**\n"
+                        f"قیمت تومان: {_toman_val:,.0f} تومان\n"
+                        f"قیمت افغانی: {_afn_val:,.2f} افغانی\n"
+                        f"قیمت دلار: ${_usd_val:,.4f}")
+                    return
+
+            if text in ("ارز", "نرخ ارز"):
                 await event.edit("⏳ دریافت نرخ ارز...")
                 try:
                     _usd_toman, _rates = await asyncio.wait_for(
@@ -8029,166 +8097,62 @@ class SelfBot:
             # هم بعد از cancel/await آن را پاک می‌کند — idempotent).
             self._restart_task = None
 
-    async def _run_dice_game(self, chat_id: int, dice_text: str) -> None:
-        """
-        منطق واقعی دستورات دایس («تاس»/«دارت»/«بسکتبال»/«فوتبال»/«اسلات»/
-        «بولینگ») — به‌صورت یک تسک کاملاً مستقل اجرا می‌شود (نه از داخل
-        _handle/_safe_handler)، دقیقاً به همین دلیل: این حلقه تا وقتی
-        max_val واقعاً پیدا نشود متوقف نمی‌شود («حتماً حتماً»)، و چون سقف
-        زمانی این کار می‌تواند (به‌ندرت، برای اسلات) از ۹۰ ثانیه هم بگذرد،
-        اگر داخل _safe_handler اجرا می‌شد، بعد از ۹۰ ثانیه کل تسک —
-        همراه با هر پیام نهایی که قرار بود بفرستد — بی‌سروصدا cancel
-        می‌شد.
-
-        تمام تلاش‌ها مخفیانه در Saved Messages («me») انجام می‌شود؛ فقط
-        همان یک دایسِ برنده به چت اصلی فوروارد می‌شود. چرا فوروارد نه
-        send_message؟ وقتی send_message یک آبجکت Message دریافت می‌کند،
-        تلتون فقط رسانه‌اش را می‌گیرد (get_input_media → InputMediaDice
-        که فقط emoticon دارد — بدون مقدارِ ریخته‌شده) و تلگرام برایش یک
-        دایسِ کاملاً تازه و تصادفی می‌سازد؛ یعنی هرچه در Saved Messages
-        برنده پیدا شده باشد، در چت اصلی همان max_val دیده نمی‌شد. تنها راهِ
-        تضمینی برای انتقالِ همان مقدار، فورواردِ خودِ پیام است (مدیا با
-        مقدار ثابتش عیناً منتقل می‌شود). هدر «Forwarded from» که ظاهر
-        می‌شود، هزینه‌ی عمدیِ رساندنِ «شیش»/«۷۷۷» است.
-        """
+    async def _run_dice_game(self, chat_id: int, dice_text: str,
+                             target: int = None) -> None:
+        """بازی تضمینی همون‌جا، بدون فوروارد: دایس در همان چت انداخته
+        می‌شود، نتیجه‌ی غلط سریع پاک می‌شود و دوباره می‌اندازد تا
+        دقیقاً همان نتیجه‌ای که کاربر گفت بیاید و بماند
+        (`.تاس 6` → 6، `.تاس 1` → 1، `.اسلات` → 777،
+        `.اسلات لیمو` → لیمو). تسک مستقل است تا سقف ۹۰ ثانیه‌ی
+        هندلر عادی (مخصوصاً اسلات) قطعش نکند؛ بین تلاش‌ها مکث
+        کوتاه ضدفلاد هست و FloodWait تلگرام رعایت می‌شود."""
         if dice_text not in _DICE_MAP:
             return
         emoji, max_val = _DICE_MAP[dice_text]
+        if target is None:
+            target = max_val
         deadline = time.monotonic() + _DICE_SAFETY_CEILING
-        winner = None
-
         try:
-            while winner is None:
-                # BUG E: اگر نمونه‌ی دیگری همین تگ را در اختیار گرفته باشد
-                # (ACCOUNTS دیگر به همین نمونه اشاره نمی‌کند — مثلاً بعد از
-                # stop+startِ مجدد)، بازیِ این نمونه‌ی قدیمی نباید ادامه دهد:
-                # دو بازی هم‌زمان از دو نمونه (اسپم/فلادِ دایس) ممنوع است.
-                # در جریانِ عادی و reconnect با همین نمونه (ACCOUNTS همان
-                # نمونه است) شرط برقرار است؛ رفتارِ بازی تغییری نمی‌کند.
-                # (وقتی اکانت کاملاً متوقف شده — ACCOUNTS خالی — بازی تا
-                # سقفِ ایمنیِ خودش ادامه می‌دهد ولی هیچ کلاینت/سشن جدیدی
-                # باز نمی‌کند و درخواست‌هایش روی کلاینتِ قطع‌شده بی‌اثرند.)
+            while True:
                 entry = ACCOUNTS.get(self.tag)
                 if entry is not None and entry.bot is not self:
                     return
-                # دایس یک ابزارِ مستقل از «سلف روشن/خاموش» است (در
-                # _ALWAYS_ALLOWED است)، پس این حلقه به self.enabled وابسته
-                # نیست — وقتی کاربر شروعش کند تا پیدا شدنِ max_val ادامه
-                # می‌دهد. (اگر قرار بود با خاموش‌کردنِ سلف قطع شود، شروعش
-                # در حالت خاموش بی‌معنی می‌شد.)
                 if time.monotonic() >= deadline:
-                    # این خط عملاً هرگز اجرا نمی‌شود (نگاه کن به توضیح
-                    # _DICE_SAFETY_CEILING) — صرفاً یک محافظت نهایی در
-                    # برابر یک سناریوی کاملاً غیرمنتظره است.
-                    print(
-                        f"⚠️ [{self.tag}] دایس {emoji}: به سقف ایمنی "
-                        f"{_DICE_SAFETY_CEILING}s رسید بدون پیدا کردن max_val"
-                    )
+                    print(f"⚠️ [{self.tag}] دایس {emoji}: سقف ایمنی "
+                          f"{_DICE_SAFETY_CEILING}s بدون رسیدن به {target}")
                     return
-
+                _dice_tok = _DICE_GATE_BYPASS.set(True)
                 try:
-                    # v2.23.5 (AUDIT-43 43-c#6): پرچمِ عبور از گیت فقط برای این
-                    # gather روشن است — سه دایسِ دور با هم (مقصد: Saved Messages)
-                    # و cleanup از Noneها فیلتر می‌شود (گیتِ قبلاً بعضی تلاش‌ها
-                    # را None برمی‌گرداند نه Exception).
-                    # v2.23.9 (AUDIT-47 51-e#3): ContextVar محدود به همین
-                    # task-tree — فرزندانِ gather کپیِ contextِ همین لحظه را
-                    # می‌گیرند؛ ارسال‌های هم‌زمانِ دیگرِ همان اکانت از گیت
-                    # رد نمی‌شوند.
-                    _dice_tok = _DICE_GATE_BYPASS.set(True)
-                    try:
-                        results = await asyncio.gather(
-                            *[
-                                self.client.send_message(
-                                    "me", file=InputMediaDice(emoticon=emoji)
-                                )
-                                for _ in range(3)
-                            ],
-                            return_exceptions=True,
-                        )
-                    finally:
-                        _DICE_GATE_BYPASS.reset(_dice_tok)
+                    msg = await self.client.send_message(
+                        chat_id, file=InputMediaDice(emoticon=emoji))
+                except errors.FloodWaitError as e:
+                    await asyncio.sleep(
+                        max(getattr(e, "seconds", 2), 1)
+                        + random.uniform(1.5, 3.5))
+                    continue
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    print(f"⚠️ [{self.tag}] دایس {emoji} خطا در ارسال آزمایشی (توقف فوری): {e}")
+                    print(f"⚠️ [{self.tag}] دایس {emoji} خطا (توقف): {e}")
                     return
-
-                valid = [m for m in results
-                         if not isinstance(m, Exception) and m is not None]
-                flood_errors = [m for m in results if isinstance(m, errors.FloodWaitError)]
-                other_errors = [
-                    m for m in results
-                    if isinstance(m, Exception) and not isinstance(m, errors.FloodWaitError)
-                ]
-                if other_errors and not valid:
-                    print(f"⚠️ [{self.tag}] دایس {emoji} توقف فوری به دلیل خطا: {other_errors[0]}")
-                    return
-
-                winner = next(
-                    (
-                        m for m in valid
-                        if getattr(getattr(m, "media", None), "value", None) == max_val
-                    ),
-                    None,
-                )
-
-                # تلاش‌های ناموفقِ این دور از Saved Messages پاک می‌شوند.
-                # خودِ برنده حذف نمی‌شود — فوروارد (نه send_message) فقط با
-                # یک پیامِ موجودِ واقعی کار می‌کند؛ بعد از فوروارد پاک می‌شود.
-                losers = [m for m in valid if m is not winner]
-                if losers:
-                    try:
-                        await self.client.delete_messages("me", [m.id for m in losers])
-                    except Exception:
-                        pass
-
-                if winner:
-                    break
-
-                if flood_errors:
-                    wait_s = max(getattr(e, "seconds", 2) for e in flood_errors)
-                    await asyncio.sleep(wait_s + random.uniform(1.5, 3.5))
-                else:
-                    await asyncio.sleep(random.uniform(0.65, 1.85))
-
-            # فورواردِ پیامِ برنده به چت اصلی. این عمداً فوروارد است نه
-            # send_message: وقتی send_message یک Message دریافت می‌کند، تلتون
-            # فقط رسانه‌ی آن را (get_input_media → InputMediaDice(emoticon))
-            # می‌گیرد و «مقدار» دایس را دور می‌ریزد — یعنی تلگرام یک دایسِ
-            # تازه و تصادفی می‌فرستد و برنده‌ی واقعی (max_val) هرگز در چت
-            # دیده نمی‌شود. فوروارد کردنِ خودِ پیام، مدیا (با مقدار ثابتش) را
-            # عیناً منتقل می‌کند — تنها راهِ تضمینی برای رساندنِ «شیش»/«۷۷۷».
-            #
-            # drop_author=True: برچسبِ «Forwarded from …» را حذف می‌کند، پس
-            # پیام مثل یک دایسِ تازه دیده می‌شود نه چیزی که از جای دیگر
-            # کپی شده. بدون آن، تقلب از روی همان برچسب لو می‌رفت.
-            # (فیلدِ رسمیِ MTProto است؛ مقدارِ دایس دست‌نخورده می‌ماند.)
-            try:
-                await self.client.forward_messages(
-                    chat_id, winner.id, from_peer="me", drop_author=True)
-            except TypeError:
-                # telethonِ خیلی قدیمی drop_author ندارد — بهتر است دایس با
-                # برچسب برود تا اصلاً نرود.
-                await self.client.forward_messages(chat_id, winner.id, from_peer="me")
-            # پاک‌سازی پیامِ برنده از Saved Messages بعد از فوروارد.
-            try:
-                await self.client.delete_messages("me", [winner.id])
-            except Exception:
-                pass
+                finally:
+                    _DICE_GATE_BYPASS.reset(_dice_tok)
+                value = getattr(getattr(msg, "media", None), "value", None)
+                if value == target:
+                    return  # همان نتیجه آمد و ماند — بدون فوروارد
+                # غلط بود: سریع پاکش کن و دوباره بنداز
+                try:
+                    await self.client.delete_messages(chat_id, [msg.id])
+                except Exception:
+                    pass
+                await asyncio.sleep(random.uniform(0.35, 0.8))
         except asyncio.CancelledError:
             raise
         except Exception as e:
             print(f"⚠️ [{self.tag}] دایس {emoji}: خطای غیرمنتظره: {e}")
         finally:
-            # گاردِ همزمانی: پرچم را در همه‌ی مسیرهای خروج (موفقیت، خطا،
-            # لغو، «سلف خاموش»، سقف ایمنی) پاک کن تا فرمان بعدی بتواند
-            # بازی جدیدی شروع کند.
             self._dice_running = False
-            # BUG #6: مرجعِ تسک بعد از پایانِ واقعی پاک می‌شود (تمیزکاریِ
-            # خاموشی هم بعد از cancel/await آن را پاک می‌کند — idempotent).
             self._dice_task = None
-
     async def reconnect(self):
         if self._reconnecting:
             return

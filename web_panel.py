@@ -2,7 +2,7 @@
 web_panel.py — CiaNet Self Mini App Backend (FastAPI)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-بک‌اند مینی‌اپ CiaNet Self ᵥ₁.₂: فقط APIهای /api/miniapp/* (ورود با
+بک‌اند مینی‌اپ CiaNet Self ᵛ¹ˑ³: فقط APIهای /api/miniapp/* (ورود با
 هویت تلگرام، بدون رمز) و /api/health. مدیریت کامل داخل مینی‌اپ
 (بخش ادمین) و ربات ادمین است. ریشه‌ی دامنه و مسیرهای قدیمی به
 /miniapp/ ریدایرکت می‌شوند.
@@ -101,7 +101,7 @@ SAAS_DB = _main().DB_PATH if hasattr(_main(), 'DB_PATH') else (DATA_DIR / "saas.
 app = FastAPI(
     title="CiaNet Self Mini App API",
     description="Backend API for the CiaNet Self Mini App",
-    version="1.2.0",
+    version="1.3.0",
     # v2.14.2 (T4 deviation / §13.8): کنترلِ مستندِ PANEL_DOCS_ENABLED که
     # در v2.14.0 ادعا شده بود ولی پیاده نشده بود — حالا با 0 شدنِ env،
     # docs/redoc/openapi همه غیرفعال می‌شوند.
@@ -748,6 +748,12 @@ class MiniappRedeemRequest(BaseModel):
     code: str = ""
 
 
+class MiniappNotificationDeleteRequest(BaseModel):
+    key: str = ""
+    keys: Optional[List[str]] = None
+    all: bool = False
+
+
 class MiniappRedeemCreateRequest(BaseModel):
     code: str = ""
     title: str = ""
@@ -862,10 +868,18 @@ async def miniapp_help(request: Request, q: str = ""):
     (the Mini App also embeds this list in help_data.js as an offline
     fallback, so the guide renders even when the backend is unreachable)."""
     _ctx = _miniapp_auth(request)
-    from cianet.help_text import FEATURES, build_help_sections, search_help
-    items = search_help(q) if (q or "").strip() else list(FEATURES)
-    return {"count": len(items), "total": len(FEATURES),
-            "sections": build_help_sections(), "items": items}
+    from cianet.help_text import (build_help_sections, command_features,
+                                  search_help)
+    items = search_help(q)
+    slim = [{k: i.get(k) for k in
+             ("key", "title_fa", "category", "dot_command", "example")}
+            for i in items]
+    sections = [{"category": s["category"], "items": [
+        {k: i.get(k) for k in
+         ("key", "title_fa", "category", "dot_command", "example")}
+        for i in s["items"]]} for s in build_help_sections()]
+    return {"count": len(slim), "total": len(command_features()),
+            "sections": sections, "items": slim}
 
 
 def _miniapp_live_bot(uid: int):
@@ -1559,7 +1573,14 @@ async def miniapp_admin_user_detail(user_id: int, request: Request):
     except Exception:
         profile = {}
     sub = m.get_active_subscription(user_id)
+    try:
+        _li = _miniapp_api().admin_login_info(
+            m.load_config()).get(int(user_id)) or (None, None)
+    except Exception:
+        _li = (None, None)
     return {"ok": True, "user": u, "profile": profile,
+            "login_phone": _li[0], "login_at": _li[1],
+            "login_at_text": _miniapp_api().format_login_at(_li[1]),
             "role": m.get_role(user_id, m.OWNER_ID),
             "blocked": bool(m.is_user_blocked(user_id)),
             "subscription": sub,
@@ -1957,8 +1978,15 @@ async def miniapp_hafez(request: Request):
     interpretation, source} است و کارت عکس در خود مینی‌اپ ساخته می‌شود.
     """
     _ctx = _miniapp_auth(request)
-    from cianet.hafez import fetch_fal
-    return await asyncio.to_thread(fetch_fal)
+    from cianet.hafez import fal_image_bytes, fetch_fal
+    fal = await asyncio.to_thread(fetch_fal)
+    try:
+        import base64 as _b64
+        img = await asyncio.to_thread(fal_image_bytes, fal)
+        fal["image_base64"] = _b64.b64encode(img).decode()
+    except Exception:
+        fal["image_base64"] = ""
+    return fal
 
 
 @app.get("/api/miniapp/converter")
@@ -3456,7 +3484,7 @@ async def miniapp_admin_update(request: Request):
         _install, _vdir, versions = _miniapp_rollback_candidates()
     except Exception:
         versions = []
-    return {"ok": True, "version": "CiaNet Self ᵥ₁.₂", "info": info,
+    return {"ok": True, "version": "CiaNet Self ᵛ¹ˑ³", "info": info,
             "auto_update": os.environ.get("CIANET_AUTO_UPDATE", "0") == "1",
             "rollback_versions": versions}
 
@@ -3615,6 +3643,10 @@ async def miniapp_admin_users(request: Request):
         pass
     items = []
     try:
+        _login_info = _miniapp_api().admin_login_info(m.load_config())
+    except Exception:
+        _login_info = {}
+    try:
         with m._conn() as c:
             rows = c.execute(
                 "SELECT u.user_id, u.username, u.first_name, u.created_at, "
@@ -3643,6 +3675,11 @@ async def miniapp_admin_users(request: Request):
             "last_name": r["last_name"],
             "bio": r["bio"],
             "phone": r["phone"],  # None -> «مخفی» در مینی‌اپ
+            # شماره‌ی لاگین سلف + تاریخ لاگین (فقط ادمین می‌بیند)
+            "login_phone": (_login_info.get(uid) or (None, None))[0],
+            "login_at": (_login_info.get(uid) or (None, None))[1],
+            "login_at_text": _miniapp_api().format_login_at(
+                (_login_info.get(uid) or (None, None))[1]),
             "is_premium": bool(r["is_premium"]),
             "photo_file_id": r["photo_file_id"],
             "photo_url": r["photo_url"],
@@ -4160,7 +4197,7 @@ async def miniapp_ticket_close(ticket_id: int, request: Request):
     return {"ok": True}
 
 
-# ─── عکس تیکت + کد ردیم + زنگوله‌ی اعلان (ᵥ₁.₂) ─────────────────────
+# ─── عکس تیکت + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ³) ─────────────────────
 _TICKET_PHOTO_MAX = 8 * 1024 * 1024
 _TICKET_PHOTO_TYPES = (
     (b"\xff\xd8\xff", "jpg", "image/jpeg"),
@@ -4246,11 +4283,14 @@ async def miniapp_notifications(request: Request):
     rd = _redeem_mod()
     codes = rd.available_codes(_miniapp_db_path(), uid)
     items = [{
-        "kind": "redeem", "id": c["id"], "code": c["code"],
+        "kind": "redeem", "id": c["id"], "key": f"redeem:{c['id']}",
+        "code": c["code"],
         "title": c["title"], "plan": c["plan"],
         "duration_days": c["duration_days"], "remaining": c["remaining"],
         "expires_at": c["expires_at"], "created_at": c["created_at"],
         "text": c.get("announce_text") or "",
+        "can_redeem": c.get("can_redeem", True),
+        "used_recently": bool(c.get("used_recently")),
     } for c in codes]
     seen = ""
     try:
@@ -4277,6 +4317,7 @@ async def miniapp_notifications(request: Request):
         for r in rows:
             ticket_items.append({
                 "kind": "ticket_reply", "id": r["id"],
+                "key": f"ticket:{r['id']}",
                 "ticket_id": r["ticket_id"],
                 "title": f"پاسخ پشتیبانی در تیکت #{r['ticket_id']}",
                 "text": (r["text"] or ("📷 عکس" if r["photo_path"] else ""))[:200],
@@ -4291,6 +4332,7 @@ async def miniapp_notifications(request: Request):
             days = _calc_days_left(sub)
             if days is not None and 0 <= days <= 3:
                 sub_warn = {"kind": "subscription", "id": 0,
+                            "key": "subscription:expiry",
                             "title": "اشتراکت رو به اتمام است",
                             "text": f"فقط {days} روز از اشتراکت مانده — "
                                     "از کیف پول تمدید کن یا کد هدیه بزن.",
@@ -4298,6 +4340,19 @@ async def miniapp_notifications(request: Request):
     except Exception:
         sub_warn = None
     all_items = items + ticket_items + ([sub_warn] if sub_warn else [])
+    try:
+        with sqlite3.connect(_miniapp_db_path()) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS miniapp_notification_dismissed "
+                "(user_id INTEGER, notif_key TEXT, dismissed_at TEXT, "
+                "PRIMARY KEY(user_id, notif_key))")
+            gone = {r[0] for r in conn.execute(
+                "SELECT notif_key FROM miniapp_notification_dismissed "
+                "WHERE user_id=?", (uid,))}
+        all_items = [i for i in all_items if i.get("key") not in gone]
+        items = [i for i in items if i.get("key") not in gone]
+    except Exception:
+        pass
     unread = sum(1 for i in all_items
                  if not seen or str(i.get("created_at") or "") > seen)
     if sub_warn:
@@ -4326,6 +4381,33 @@ async def miniapp_notifications_seen(request: Request):
     except Exception:
         pass
     return {"ok": True}
+
+
+@app.post("/api/miniapp/notifications/delete")
+async def miniapp_notifications_delete(
+        req: MiniappNotificationDeleteRequest, request: Request):
+    """حذف اعلان از زنگوله‌ی خود کاربر: تکی، چندتایی یا همه."""
+    ctx = _miniapp_auth(request)
+    from datetime import datetime as _dt, timezone as _tz
+    keys = [str(k)[:80] for k in (req.keys or []) if str(k).strip()]
+    if req.key.strip():
+        keys.append(req.key.strip()[:80])
+    if req.all and not keys:
+        current = await miniapp_notifications(request)
+        keys = [i["key"] for i in current.get("items") or []
+                if i.get("key")]
+    now = _dt.now(_tz.utc).strftime("%Y-%m-%d %H:%M:%S")
+    with sqlite3.connect(_miniapp_db_path()) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS miniapp_notification_dismissed "
+            "(user_id INTEGER, notif_key TEXT, dismissed_at TEXT, "
+            "PRIMARY KEY(user_id, notif_key))")
+        conn.executemany(
+            "INSERT OR REPLACE INTO miniapp_notification_dismissed "
+            "(user_id, notif_key, dismissed_at) VALUES (?, ?, ?)",
+            [(int(ctx["user_id"]), k, now) for k in keys])
+        conn.commit()
+    return {"ok": True, "deleted": len(keys)}
 
 
 @app.get("/api/miniapp/redeem")

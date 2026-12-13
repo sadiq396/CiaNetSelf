@@ -1,4 +1,4 @@
-/* CiaNet Self Mini App ᵥ₁.₂ — دکمه تمام‌عرض «روشن / تاریک · فارسی / English»
+/* CiaNet Self Mini App ᵛ¹ˑ³ — دکمه تمام‌عرض «روشن / تاریک · فارسی / English»
    با قرص حالت فعلی؛ با زدن آن نوار باز می‌شود. زبان در دیتابیس مشترک
    ربات/مینی‌اپ ذخیره می‌شود (تغییر در یکی در دیگری دیده می‌شود) و
    localStorage فقط کش قبل از اولین نقاشی است. ترجمه روی متن‌های رابط
@@ -487,7 +487,7 @@
     'دلار، افغانی، تومان و کریپتو': 'USD, AFN, Toman & crypto',
     'کیف پول و خرید اشتراک': 'Wallet & buy subscription',
     'تنظیمات ساعت و زبان': 'Clock & language settings',
-    'CiaNet Self ᵥ₁.₂ — مینی‌اپ شیشه‌ای': 'CiaNet Self ᵥ₁.₂ — Glassy Mini App',
+    'CiaNet Self ᵛ¹ˑ³ — مینی‌اپ شیشه‌ای': 'CiaNet Self ᵛ¹ˑ³ — Glassy Mini App',
     'زبان': 'Language', 'شیشه‌ای': 'Glass', 'ظاهر': 'Appearance', 'تاریک': 'Dark', 'روشن': 'Light', 'فارسی': 'Persian',
     'روشن / تاریک · فارسی / English': 'Light / Dark · Persian / English',
     'تاریک · فارسی': 'Dark · Persian', 'روشن · فارسی': 'Light · Persian',
@@ -507,6 +507,7 @@
     'پیام': 'Message', 'تو': 'You', '؟': '?', '٪': '%',
     "هر قالب سوییچ مستقل خودش را دارد؛ هرکدام روشن باشد، پیامت در گروه و کانال و پیوی همان‌طور ارسال می‌شود تا خاموشش کنی. روشن‌کردن یکی، بقیه را خاموش نمی‌کند.": "Each format has its own independent switch; any format you turn on applies to messages in groups, channels and DMs until you turn it off. Turning one on does not turn the others off.",
     "چت‌ها و مخاطب‌هایی که حسابشان حذف شده (Deleted Account) پیدا می‌شوند؛ اول اسکن و فهرست را می‌بینی و فقط بعد از تایید تو پاک می‌شوند. حذف برگشت ندارد.": "Chats and contacts whose account is deleted (Deleted Account) are found; you see the scan and list first and they are deleted only after you confirm. Deletion cannot be undone.",
+    "دقیقاً مثل منوی ربات؛ هر تغییری همین‌جا زنده دیده می‌شود.": "Exactly like the bot menu; every change shows here live.",
     "کانال‌هایی که ۲ ماه (۶۰ روز) هیچ فعالیتی نداشتند پیدا می‌شوند؛ اول اسکن و فهرست با آخرین فعالیت را می‌بینی و فقط بعد از تایید تو از آن‌ها خارج می‌شوی. خروج برگشت ندارد.": "Channels with no activity for 2 months (60 days) are found; you see the scan and list with last activity first and leave only after you confirm. Leaving cannot be undone.",
     "گروه‌هایی که ۲ ماه (۶۰ روز) هیچ فعالیتی نداشتند پیدا می‌شوند؛ اول اسکن و فهرست با آخرین فعالیت را می‌بینی و فقط بعد از تایید تو از آن‌ها خارج می‌شوی. خروج برگشت ندارد.": "Groups with no activity for 2 months (60 days) are found; you see the scan and list with last activity first and leave only after you confirm. Leaving cannot be undone.",
     "ارسال تکراری کنترل‌شده با فاصله مجاز ۵ تا ۱۴۴۰ دقیقه؛ بدون اسپم انبوه به غریبه‌ها. روی پیام موردنظر ریپلای بزن.": "Controlled repeat sending with an allowed interval of 5 to 1440 minutes; no mass spam to strangers. Reply to the message you want to repeat.",
@@ -625,10 +626,6 @@
     miniapp_profile_header: ['Profile header', 'Small profile photo, name and subscription status at the top; tap for the full profile card.'],
     miniapp_nav: ['Bottom navigation', 'Home, Market, Tools, Help and Profile; the admin panel appears only for the admin.'],
     miniapp_clock: ['Kabul & Tehran clock', 'Live Afghanistan/Kabul and Iran/Tehran clock with Jalali date; base, 12/24h and digit fonts in settings.'],
-    miniapp_parity: ['Bot = Mini App parity', 'Every bot feature is also in the Mini App; nothing lives in only one place.'],
-    miniapp_login: ['Self login in Mini App', 'If the self is not active, activation comes first: phone, Telegram code, 2FA if set. All countries supported.'],
-    numeric_keypad: ['Glassy numeric keypad', 'Glassy 0-9 keypad for the login code, blue resend and dark cancel buttons.'],
-    miniapp_quote: ['Quote display', 'Bot messages show as a glassy quote with sender name and original text.'],
     nav_buttons: ['Back / confirm / cancel', 'Only subpages have a glassy back button (main tabs never do); important actions ask for confirmation. Telegram BackButton is wired too.'],
     dot_commands: ['Dot commands', 'Commands work only with a dot: .پنل works, bare پنل does nothing.'],
     panel_in_group: ['Panel in groups', 'Type .پنل in a group and the panel is delivered privately, not in the group.'],
