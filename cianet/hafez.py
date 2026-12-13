@@ -239,7 +239,7 @@ def _ghazal_no(d):
 
 def _http_get_json(url, timeout=6):
     req = urllib.request.Request(url, headers={
-        "User-Agent": "CiaNet-Self/1.1 (Hafez fal)",
+        "User-Agent": "CiaNet-Self/1.2 (Hafez fal)",
         "Accept": "application/json, text/plain, */*",
     })
     with urllib.request.urlopen(req, timeout=timeout) as resp:

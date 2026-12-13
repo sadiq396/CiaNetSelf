@@ -192,11 +192,11 @@ def test_parity_audit_20261212():
     web = (ROOT / "web_panel.py").read_text()
     # version + counts consistent everywhere user-facing
     brand = json.loads((ROOT / "BRAND.json").read_text())
-    assert brand["version"] == "1.1" and brand["display_version"] == "𝒗₁.₁"
-    assert 'BUILD_VERSION = "CiaNet Self 𝒗₁.₁"' in core
+    assert brand["version"] == "1.2" and brand["display_version"] == "ᵥ₁.₂"
+    assert 'BUILD_VERSION = "CiaNet Self ᵥ₁.₂"' in core
     for doc in ("README.md", "V2-README.md"):
         text = (ROOT / doc).read_text()
-        assert "𝒗₁.₁" in text and "۶۰ قابلیت" not in text, doc
+        assert "ᵥ₁.₂" in text and "۶۰ قابلیت" not in text, doc
     # help dot commands: every dispatchable feature shows its command
     by_key = {f["key"]: f for f in FEATURES}
     for key, cmd in [("antispam", ".ضداسپم"), ("tabchi", ".تبچی"),
@@ -251,7 +251,7 @@ def test_parity_audit_20261212():
     assert "کارت‌به‌کارت و درگاه ریالی وجود ندارد" in \
         HelperBot.feature_page(123, "wallet")[0]
     # normal user: no admin trace (entry rows gated + go()/back() guard)
-    assert "me.is_admin ? row(ICON.crown" in APP
+    assert "adminCtlBtn" in APP and "state.me.is_admin" in APP
     assert "isAdminPage(page)" in APP and "isAdminPage(prev)" in APP
     # admin routes all require admin in backend
     for seg in re.split(r"(?=@app\.)", web):
@@ -273,7 +273,16 @@ def test_parity_audit_20261212():
                    "/api/miniapp/offline-reply/texts/edit"):
         assert needle in web, needle
     assert "PAGES.notifications" in APP and "PAGES.speedTest" in APP
-    assert "hspeed" in HELPER and "تست سرعت" in self_src
+    # speed test is Mini App only: no panel/tools button, no server
+    # measurement anywhere; .تست سرعت only redirects to the Mini App
+    assert '"🚀 تست سرعت اینترنت", "🚀 Internet speed test"' not in HELPER
+    assert "run_server_speed_test" not in HELPER
+    assert "run_server_speed_test" not in self_src
+    assert "تست سرعت فقط در مینی‌اپ است" in HELPER
+    assert "تست سرعت فقط در مینی‌اپ است" in self_src
+    # no duplicate clock button in the tools hub (was hf:ck twice)
+    assert HELPER.count('("🕐 تایم", "🕐 Time", "hf:ck")') == 1
+    assert "ساعت سلف (کابل/تهران)" not in HELPER
     # format: 7 independent switches in Mini App
     for mode in ("quote", "spoiler", "mono", "italic", "bold",
                  "underline", "strike"):

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import sqlite3
 import time
 
 _DIGIT_TRANSLATE = str.maketrans(
@@ -112,6 +113,14 @@ def activation_entry(api_id, api_hash, phone, tg_user_id, owner_user_id,
     config watcher can tell a fresh activation from an unchanged
     entry and start exactly that runtime.
     """
+    try:
+        tg_user_id = int(tg_user_id)
+    except (TypeError, ValueError):
+        pass
+    try:
+        owner_user_id = int(owner_user_id) if owner_user_id is not None else None
+    except (TypeError, ValueError):
+        pass
     entry = {
         "type": "user",
         "api_id": api_id,
@@ -129,13 +138,71 @@ def activation_entry(api_id, api_hash, phone, tg_user_id, owner_user_id,
     return entry
 
 
+def _activation_conn(db_path):
+    conn = sqlite3.connect(str(db_path), timeout=10)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS self_activations ("
+        " user_id INTEGER PRIMARY KEY, tag TEXT, activated_at INTEGER)")
+    return conn
+
+
+def record_activation(db_path, user_ids, tag=None):
+    """Durable shared activation record in saas.db.
+
+    Bot and Mini App are separate services; both already share
+    saas.db even if one process has a stale config cache or the
+    config entry only carries a legacy/string id. Recording every
+    id of the same login (bot owner id + Telegram account id) makes
+    activation identical on both surfaces.
+    """
+    if not db_path:
+        return False
+    ids = []
+    for v in (user_ids if isinstance(user_ids, (list, tuple, set))
+              else [user_ids]):
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            continue
+        if v and v not in ids:
+            ids.append(v)
+    if not ids:
+        return False
+    try:
+        with _activation_conn(db_path) as conn:
+            for v in ids:
+                conn.execute(
+                    "INSERT INTO self_activations"
+                    " (user_id, tag, activated_at) VALUES (?, ?, ?)"
+                    " ON CONFLICT(user_id) DO UPDATE SET"
+                    " tag=excluded.tag, activated_at=excluded.activated_at",
+                    (v, tag, int(time.time())))
+        return True
+    except Exception:
+        return False
+
+
+def activation_recorded(db_path, uid):
+    """Recorded tag for uid, or None (truthy tag / '' when recorded)."""
+    if not db_path:
+        return None
+    try:
+        with _activation_conn(db_path) as conn:
+            row = conn.execute(
+                "SELECT tag FROM self_activations WHERE user_id = ?",
+                (int(uid),)).fetchone()
+        return (row[0] or "") if row else None
+    except Exception:
+        return None
+
+
 def self_is_activated(cfg, uid, db_path=None):
     """Shared activation truth for Mini App, bot panel and /start.
 
-    Activated = a config account owned by this user (owner_user_id
-    or tg_user_id, same rule as the Mini App gate) AND connection
-    mode is not ``official`` (official mode terminated the Telethon
-    session, so the config entry alone must not unlock the panel).
+    Activated = a config account owned by this user (owner_user_id,
+    tg_user_id OR legacy user_id, int-cast so string ids in old
+    config.json still match) or a durable activation record in the
+    shared DB, AND connection mode is not ``official``.
     """
     try:
         uid = int(uid)
@@ -143,17 +210,18 @@ def self_is_activated(cfg, uid, db_path=None):
         return False
     if not uid:
         return False
-    owned = False
-    for acc in (cfg or {}).values():
-        if not isinstance(acc, dict):
-            continue
-        for key in ("owner_user_id", "tg_user_id"):
-            try:
-                if int(acc.get(key)) == uid:
-                    owned = True
-            except (TypeError, ValueError):
-                pass
-    if not owned:
+    owned_tag = None
+    for tag, acc in (cfg or {}).items():
+        if is_owned_by(acc, uid):
+            owned_tag = tag
+            break
+    recorded = activation_recorded(db_path, uid)
+    if not owned_tag and recorded is None:
+        return False
+    if not owned_tag and cfg and recorded and recorded not in cfg:
+        # Account was removed from a non-empty config: the durable
+        # record must not resurrect it. (Empty cfg = other service
+        # reading a different/stale config — record still counts.)
         return False
     if db_path:
         try:
@@ -161,13 +229,13 @@ def self_is_activated(cfg, uid, db_path=None):
             if _ma.get_connection_mode(db_path, uid) == "official":
                 return False
         except Exception:
-            # Fail-closed: if the connection mode cannot be read, do
-            # not unlock self-control (official mode must stay locked).
+            # Fail-closed: unreadable connection mode stays locked.
             return False
     return True
 
 
-def mark_activated(saas_db_path, owner_user_id, tag, set_state=None):
+def mark_activated(saas_db_path, owner_user_id, tag, set_state=None,
+                   tg_user_id=None):
     """Shared activation side effects; best-effort, never raises.
 
     - connection mode -> unofficial (the new Telethon session is an
@@ -178,11 +246,19 @@ def mark_activated(saas_db_path, owner_user_id, tag, set_state=None):
       while a bot activation turned them on).
     """
     result = {"connection_mode": None, "enabled": None}
-    if owner_user_id:
+    result["recorded"] = record_activation(
+        saas_db_path, [owner_user_id, tg_user_id], tag)
+    # Connection mode is keyed by whichever id the surface used
+    # (bot sender / Mini App identity / Telegram account id). Clear
+    # a stale ``official`` under BOTH ids, or activation in the bot
+    # could still read as locked in the Mini App (and vice versa).
+    for _uid in (owner_user_id, tg_user_id):
+        if not _uid:
+            continue
         try:
             from cianet import miniapp_api as _ma
             result["connection_mode"] = _ma.set_connection_mode(
-                saas_db_path, int(owner_user_id), "unofficial")
+                saas_db_path, int(_uid), "unofficial")
         except Exception:
             pass
     if set_state is not None and tag:

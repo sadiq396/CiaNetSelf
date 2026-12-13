@@ -108,7 +108,11 @@ txt = fal_text({"title": "غزل ۱ حافظ", "verses": ["بیت یک", "بیت
 assert "بیت یک" in txt and "تعبیر" in txt
 helper_src = (ROOT / "cianet/bots/helper.py").read_text()
 self_src = (ROOT / "cianet/bots/self.py").read_text()
-assert "await event.respond(fal_text(fal), buttons=buttons)" in helper_src
+assert "fal_text(fal)" in helper_src and "event.respond(" in helper_src
+# panel ownership: owner encoded in every callback, others alerted
+assert "PANEL_NOT_YOURS" in helper_src
+assert "🚫 این پنل مال تو نیست، برو برای خودت فعال بکن" in helper_src
+assert "_check_panel_owner" in helper_src and "_own_buttons" in helper_src
 assert "await event.edit(text)" in self_src
 
 # no demo anywhere in shipped code/docs
@@ -130,7 +134,10 @@ assert '"unofficial_warning"' not in panel_src
 assert "go(needsActivation() ? 'login' : 'home')" in app_js
 assert "if (needsActivation() && SELF_PAGES[prev]) prev = 'login'" in app_js
 assert "connectionMode: 1" in app_js and "twoFa: 1" in app_js
-assert app_js.count('class="code-box"') == 5
+# Mini App no longer asks phone/code: inactive = locked, activate via bot
+assert 'lgPhone' not in app_js and 'self-login/phone' not in app_js
+assert 'سلف فعال نیست' in app_js and 'از ربات اصلی فعالش کن.' in app_js
+assert 'data-activate' in app_js and "'_bot?start'" in app_js
 assert "initDataUnsafe" in app_js and "self_logged_in: false" in app_js
 
 # backend activation gate (extract + exec the pure helper)

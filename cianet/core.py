@@ -1467,7 +1467,7 @@ def init_db() -> None:
         except Exception:
             pass  # ستون از قبل وجود داره
 
-        # عکس تیکت (𝒗₁.₁): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
+        # عکس تیکت (ᵥ₁.₂): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
         # دیسکِ داده می‌ماند و مسیر نسبی‌اش این‌جا ثبت می‌شود.
         for _col in ("photo_path", "photo_name", "photo_mime"):
             try:
@@ -1549,7 +1549,7 @@ def init_db() -> None:
                       f"{type(_e).__name__}: {_e}")
             else:
                 time.sleep(1.0)
-    # پرداخت کریپتویی (𝒗₁.₁): جدول‌های کیف پول/فاکتور کریپتو + ستون
+    # پرداخت کریپتویی (ᵥ₁.₂): جدول‌های کیف پول/فاکتور کریپتو + ستون
     # pricing.price_usdt + مهاجرت کیف پول TRC20 قدیمی. best-effort مثل
     # بقیه‌ی ensureها؛ خود ماژول هم در هر استفاده ensure می‌کند.
     try:
@@ -1557,7 +1557,7 @@ def init_db() -> None:
         ensure_crypto_tables(DB_PATH)
     except Exception as _e:
         print(f"⚠️ [init_db] ensure_crypto_tables failed: {type(_e).__name__}: {_e}")
-    # کدهای ردیم اشتراک (𝒗₁.₁)
+    # کدهای ردیم اشتراک (ᵥ₁.₂)
     try:
         from cianet.redeem import ensure_redeem_tables
         ensure_redeem_tables(DB_PATH)
@@ -1685,9 +1685,19 @@ def get_role(user_id: int, owner_id: int) -> str:
     # هم چک می‌شه (defensive: در زمان تعریفِ تابع OWNER_IDS هنوز موجود
     # نیست ولی در زمان فراخوانی هست — Python late-binding).
     try:
-        _extra_owners = OWNER_IDS
+        _extra_owners = set(OWNER_IDS)
     except NameError:
         _extra_owners = set()
+    # Live env too: a service that imported core before ADMIN_ID /
+    # OWNER_IDS were in its environment captured OWNER_ID=0, which
+    # locked the real admin out of the bot panel (and disagreed with
+    # the Mini App, which reads ADMIN_ID live). Env is the same
+    # authoritative config on every surface.
+    for _raw in (os.environ.get("ADMIN_ID"), os.environ.get("OWNER_IDS")):
+        for _part in str(_raw or "").replace(";", ",").split(","):
+            _part = _part.strip().strip('"').strip("'")
+            if _part.isdigit() and int(_part) > 0:
+                _extra_owners.add(int(_part))
     if user_id == owner_id or (_extra_owners and user_id in _extra_owners):
         return ROLE_OWNER
     with _conn() as c:
@@ -7368,21 +7378,38 @@ def ticket_message_count(ticket_id: int) -> int:
 
 def add_ticket_message(ticket_id: int, sender_role: str, sender_id: int,
                        text: str = "", photo_path: str = None,
-                       photo_name: str = None, photo_mime: str = None) -> int:
-    """پیام تیکت (متن و/یا عکس). photo_path مسیر نسبی زیر DATA_DIR است."""
+                       photo_name: str = None, photo_mime: str = None,
+                       reply_to_message_id: int = None) -> int:
+    """پیام تیکت (متن و/یا عکس). photo_path مسیر نسبی زیر DATA_DIR است.
+
+    reply_to_message_id یعنی این پاسخ روی همان پیام مشخص کاربر/ادمین
+    در همان تیکت ریپلای شده (نخ گفتگو) — فقط وقتی معتبر است که آن پیام
+    مال همین تیکت باشد؛ وگرنه نادیده گرفته می‌شود تا پاسخ اشتباهی
+    به کاربر دیگری نچسبد."""
     with _conn() as c:
-        # خوددرمانی ستون‌های عکس برای DBهای قدیمی که init_db تازه ندیده‌اند
-        for _col in ("photo_path", "photo_name", "photo_mime"):
+        # خوددرمانی ستون‌های عکس/ریپلای برای DBهای قدیمی
+        for _col, _typ in (("photo_path", "TEXT"), ("photo_name", "TEXT"),
+                           ("photo_mime", "TEXT"),
+                           ("reply_to_message_id", "INTEGER")):
             try:
-                c.execute(f"ALTER TABLE ticket_messages ADD COLUMN {_col} TEXT")
+                c.execute(
+                    f"ALTER TABLE ticket_messages ADD COLUMN {_col} {_typ}")
             except Exception:
                 pass
+        _reply_to = None
+        if reply_to_message_id:
+            _row = c.execute(
+                "SELECT id FROM ticket_messages WHERE id = ? "
+                "AND ticket_id = ?",
+                (int(reply_to_message_id), int(ticket_id))).fetchone()
+            if _row:
+                _reply_to = int(reply_to_message_id)
         cur = c.execute(
             "INSERT INTO ticket_messages (ticket_id, sender_role, sender_id, "
-            "text, photo_path, photo_name, photo_mime, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "text, photo_path, photo_name, photo_mime, reply_to_message_id, "
+            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (ticket_id, sender_role, sender_id, text or "",
-             photo_path, photo_name, photo_mime, _now()),
+             photo_path, photo_name, photo_mime, _reply_to, _now()),
         )
         return cur.lastrowid
 
@@ -7390,7 +7417,7 @@ def add_ticket_message(ticket_id: int, sender_role: str, sender_id: int,
 def list_ticket_messages(ticket_id: int) -> list:
     with _conn() as c:
         rows = c.execute(
-            "SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at", (ticket_id,)
+            "SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY id", (ticket_id,)
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -8242,11 +8269,11 @@ HELPER_TRIGGERS = {".پنل", ".راهنما"}  # فقط با نقطه — بد�
 # متن زیر کپشن کارت پنل است؛ نام و آیدی عددی کاربر بالای آن می‌آید و
 # هیچ پاراگراف راهنما/پشتیبانی دیگری به پیام پنل اضافه نمی‌شود.
 HELPER_HOME_FA = (
-    "پنل مدیریت CiaNet Self 𝒗₁.₁\n"
+    "پنل مدیریت CiaNet Self ᵥ₁.₂\n"
     "گزینه‌های زیر را انتخاب بکن"
 )
 HELPER_HOME_EN = (
-    "CiaNet Self 𝒗₁.₁ Management Panel\n"
+    "CiaNet Self ᵥ₁.₂ Management Panel\n"
     "Choose an option below"
 )
 
@@ -8500,7 +8527,7 @@ DEBUG = os.environ.get("DEBUG", "").strip() == "1"
 # اجراست (مثلاً هنگام گزارش باگ، می‌توان از کاربر خواست این عدد را در
 # ابتدای لاگ اجرا چک کند تا مطمئن شد فایل صحیح deploy شده و __pycache__
 # قدیمی اجرا نمی‌شود).
-BUILD_VERSION = "CiaNet Self 𝒗₁.₁"
+BUILD_VERSION = "CiaNet Self ᵥ₁.₂"
 
 # ══════════════════════════════════════════════════════════════════
 #  PATCH (v2.4.0): سیستم چندزبانه (i18n)
@@ -9142,13 +9169,26 @@ def account_belongs_to(acc: dict, tag: str, user_id: int) -> bool:
     """
     if not isinstance(acc, dict) or not user_id:
         return False
-    if acc.get("owner_user_id") == user_id:
-        return True
-    if acc.get("tg_user_id") == user_id:
-        return True
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return False
+    # Legacy entries may carry only user_id, and old configs may store
+    # ids as strings — int-cast every claim (same rule as
+    # cianet.self_login.self_is_activated, so bot and Mini App agree).
+    for _k in ("owner_user_id", "tg_user_id", "user_id"):
+        try:
+            if int(acc.get(_k)) == uid:
+                return True
+        except (TypeError, ValueError):
+            pass
     entry = ACCOUNTS.get(tag)
-    if entry is not None and getattr(entry.bot, "my_id", None) == user_id:
-        return True
+    if entry is not None:
+        try:
+            if int(getattr(entry.bot, "my_id", None)) == uid:
+                return True
+        except (TypeError, ValueError):
+            pass
     return False
 
 
@@ -9774,18 +9814,21 @@ def load_config() -> dict:
         _CONFIG_CACHE_MTIME = 0.0
         return {}
     try:
-        mtime = os.path.getmtime(CONFIG_FILE)
-        size = os.path.getsize(CONFIG_FILE)
+        _st = os.stat(CONFIG_FILE)
+        mtime, size = _st.st_mtime, _st.st_size
+        inode = _st.st_ino
     except OSError:
         mtime = 0.0
         size = -1
+        inode = -1
     # از کش استفاده کن اگه فایل تغییری نکرده
     # v2.19.4 (AUDIT-36 M7): mtime به‌تنهایی کافی نیست — روی فایل‌سیستم‌های
     # با گرانولاریتیِ درشت (برخی mountهای شبکه / writeهای پشت‌سرهم) فایلِ
     # خرابِ هم‌mtime از کش سرو می‌شد و CONFIG_INVALID گزارش نمی‌شد و گاردِ
     # save هم دور زده می‌شد. حالا (mtime, size) هر دو باید یکی باشند.
     if _CONFIG_CACHE is not None and _CONFIG_CACHE_MTIME == mtime \
-            and getattr(load_config, "_cache_size", None) == size:
+            and getattr(load_config, "_cache_size", None) == size \
+            and getattr(load_config, "_cache_inode", None) == inode:
         _config_state = CONFIG_VALID
         # یک کپی برگردون تا caller نتونه کش رو mutate کنه
         # v2.12.28 (HUNT-5 #2): deepcopy به‌جای shallow dict() — قبلاً
@@ -9802,6 +9845,7 @@ def load_config() -> dict:
         _CONFIG_CACHE = cfg
         _CONFIG_CACHE_MTIME = mtime
         load_config._cache_size = size
+        load_config._cache_inode = inode
         # v2.12.28: deepcopy
         import copy as _copy_mod2
         return _copy_mod2.deepcopy(cfg)
@@ -10621,7 +10665,7 @@ async def _price_http_get_bytes(url: str, timeout: int = 8):
 
     def _fetch():
         req = _ur.Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.1)",
+            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.2)",
             "Accept": "image/png,image/jpeg,*/*",
         })
         with _ur.urlopen(req, timeout=timeout) as r:
@@ -10859,7 +10903,8 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
         if not pasted:
             _glyph = "$" if any(ord(ch) > 127 for ch in str(title)) \
                 else sym[:4]
-            draw.text((cx, cy), _glyph, font=_font(34), fill=white,
+            draw.text((cx, cy), _glyph,
+                      font=_fit(_glyph, 2 * r - 18, 34), fill=white,
                       anchor="mm")
         _fa_title = any(ord(ch) > 127 for ch in str(title))
         if _fa_title:
@@ -10904,25 +10949,65 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
                                    outline=col, width=2)
             draw.text((72 + cw / 2, 347), ctxt, font=cf, fill=col,
                       anchor="mm")
-        # ── تومان/افغانی کوچک ──
-        small = []
+        # ── تومان/افغانی/حجم: قطعه‌های جدا با فاصله‌ی واضح ──
+        # هر قطعه (برچسب فارسی، مقدار لاتین) جدا رسم می‌شود: برچسب
+        # سمت راست، مقدار چپِ آن با فاصله — تا مثل قبل به هم نچسبند
+        # و ترتیب خواندن راست‌به‌چپ درست بماند («تومان 294,619»).
+        segments = []
         if toman_s:
-            small.append(f"{toman_s}  تومان")
+            segments.append(("تومان", toman_s))
         if afn_s:
-            small.append(f"{afn_s}  افغانی")
+            segments.append(("افغانی", afn_s))
         if vol_s:
-            small.append(f"حجم {vol_s}")
+            segments.append(("حجم معاملات", vol_s))
         # ردیف‌های اضافه (طلای ۲۴ عیار، بقیه نرخ‌های فیات) گم نشوند:
         # اولین ردیف اضافه قیمت بزرگ شده، بقیه اینجا می‌آیند.
         if _usd_from_extra and extra:
-            small.insert(0, extra[0][0])
+            segments.insert(0, (extra[0][0], ""))
         _extra_rest = extra[1:] if _usd_from_extra else extra
         for _lab, _val in _extra_rest[:3]:
-            small.append(f"{_lab}: {_val}")
-        if small:
-            line = "   ·   ".join(small)
-            draw_fa(draw, (W - 72, 330), line, _fit(line, 560, 32, bold=False),
-                    muted, anchor="ra")
+            segments.append((_lab, _val))
+        if segments:
+            _sf = _font(30, bold=False)
+            _gap_seg, _gap_lv = 44, 16  # فاصله بین قطعه‌ها / برچسب-مقدار
+            _avail = 620
+
+            def _seg_w(seg):
+                lab, val = seg
+                w = fa_textlength(draw, lab, _sf)
+                if val:
+                    w += _gap_lv + draw.textlength(val, font=_sf)
+                return w
+
+            # چیدن در حداکثر دو ردیف راست‌چین
+            _rows, _cur, _cur_w = [], [], 0
+            for seg in segments:
+                sw = _seg_w(seg)
+                add = sw if not _cur else sw + _gap_seg
+                if _cur and _cur_w + add > _avail and len(_rows) < 1:
+                    _rows.append(_cur)
+                    _cur, _cur_w = [seg], sw
+                else:
+                    _cur.append(seg)
+                    _cur_w += add
+            if _cur:
+                _rows.append(_cur)
+            for ri, row in enumerate(_rows[:2]):
+                yy = 334 if len(_rows) == 1 else 318 + ri * 44
+                xx = W - 72
+                for si, (lab, val) in enumerate(row):
+                    draw_fa(draw, (xx, yy), lab, _sf, muted, anchor="rm")
+                    xx -= fa_textlength(draw, lab, _sf)
+                    if val:
+                        xx -= _gap_lv
+                        draw.text((xx, yy), val, font=_sf, fill=white,
+                                  anchor="rm")
+                        xx -= draw.textlength(val, font=_sf)
+                    if si < len(row) - 1:
+                        xx -= _gap_seg / 2
+                        draw.text((xx, yy), "·", font=_sf, fill=muted,
+                                  anchor="mm")
+                        xx -= _gap_seg / 2
         # ── نمودار کندل‌استیک + محور قیمت ──
         x0, x1, y0, y1 = 72, 1108, 410, 622
         data = []
@@ -10968,14 +11053,15 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
                       anchor="lm")
         if data:
             step = (x1 - x0) / len(data)
-            bw = max(4, int(step * 0.58))
+            bw = max(6, int(step * 0.62))
             for i, (o, h, l, cl) in enumerate(data):
                 xc = x0 + step * (i + 0.5)
                 col = green if cl >= o else red
                 draw.line([(xc, _y(h)), (xc, _y(l))], fill=col, width=3)
                 top, bot = _y(max(o, cl)), _y(min(o, cl))
-                if bot - top < 4:
-                    bot = top + 4
+                if bot - top < 7:  # کندل تخت (مثل تتر) هم دیده شود
+                    mid = (top + bot) / 2
+                    top, bot = mid - 3.5, mid + 3.5
                 draw.rectangle(
                     (xc - bw / 2, top, xc + bw / 2, bot), fill=col)
             last = data[-1][3]
@@ -10983,12 +11069,38 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
             for xx in range(x0, x1, 16):
                 draw.line([(xx, yy), (min(xx + 8, x1), yy)],
                           fill=tuple(accent) + (170,), width=2)
+        else:
+            # هیچ منبعی کندل نداد: به‌جای شبکه‌ی خالی، خط قیمت فعلی +
+            # برچسب واضح (کندل ساختگی ساخته نمی‌شود)
+            m = _re.search(r"[\d,]*\.?\d+", price_txt.replace(",", ""))
+            if m:
+                yy = _y(float(m.group(0)))
+                for xx in range(x0, x1, 16):
+                    draw.line([(xx, yy), (min(xx + 8, x1), yy)],
+                              fill=tuple(accent) + (200,), width=3)
+            draw_fa(draw, ((x0 + x1) / 2, (y0 + y1) / 2 - 34),
+                    "نمودار لحظه‌ای در دسترس نیست", _font(30, bold=False),
+                    muted, anchor="mm")
         # ── پایین: یوزرنیم + برند/ساعت ──
         draw.text((72, 646), "@CiaNet_Self_bot", font=_font(27),
                   fill=tuple(accent) + (255,), anchor="la")
-        right = "CiaNet Self v1.1" + (f"  ·  {time_s}" if time_s else "")
-        draw.text((W - 72, 646), right, font=_font(25, bold=False),
-                  fill=muted, anchor="ra")
+        # نسخه ᵥ₁.₂ دستی رسم می‌شود چون فونت وزیرمتن گلیف ᵥ₁₂ ندارد
+        # و خالی چاپ می‌شد؛ v و ارقام کوچک و پایین‌تر کشیده می‌شوند.
+        _bf, _vf = _font(25, bold=False), _font(17, bold=False)
+        _time_part = f"  ·  {time_s}" if time_s else ""
+        _tw = draw.textlength(_time_part, font=_bf) if _time_part else 0
+        _brand = "CiaNet Self "
+        _bw2 = draw.textlength(_brand, font=_bf)
+        _vw = draw.textlength("v1.2", font=_vf)
+        _rx = W - 72
+        if _time_part:
+            draw.text((_rx, 646), _time_part, font=_bf, fill=muted,
+                      anchor="ra")
+            _rx -= _tw
+        draw.text((_rx - _vw, 660), "v1.2", font=_vf, fill=muted,
+                  anchor="la")
+        draw.text((_rx - _vw - _bw2, 646), _brand, font=_bf, fill=muted,
+                  anchor="la")
         buf = _io.BytesIO()
         img.convert("RGB").save(buf, format="PNG")
         return buf.getvalue()
@@ -11002,9 +11114,14 @@ _CANDLE_CACHE: dict = {}
 async def fetch_price_candles(symbol: str):
     """کندل‌های واقعی ۱ ساعته (۴۸ تای آخر) برای کارت قیمت یا [].
 
-    بایننس (دو هاست) و برای USDT کوین‌گکو OHLC؛ کش ۵ دقیقه‌ای؛
-    هرگز استثنا نمی‌اندازد و کندل ساختگی برنمی‌گرداند.
+    منابع به ترتیب: بایننس (برای USDT معکوس USDCUSDT)، کراکن،
+    بیت‌فینکس، کوین‌گکو OHLC و در آخر تجمیع ساعتی قیمت‌های واقعی
+    کوین‌گکو market_chart. باگ قبلی: برای USDT فقط کوین‌گکو بود و
+    وقتی خالی/محدود برمی‌گشت، کارت فقط خط‌چین بدون کندل می‌شد.
+    کش ۵ دقیقه‌ای؛ هرگز استثنا نمی‌اندازد و کندل ساختگی نمی‌سازد
+    (تجمیع market_chart از نقاط قیمت واقعی همان بازه است).
     """
+    import asyncio as _aio
     import time as _time
     sym = str(symbol or "").strip().upper()
     if sym == "GOLD":
@@ -11015,34 +11132,126 @@ async def fetch_price_candles(symbol: str):
     cached = _CANDLE_CACHE.get(sym)
     if cached and _time.time() - cached[0] < 300:
         return cached[1]
-    candles = []
-    if sym != "USDT":
+
+    def _clean(rows):
+        out = []
+        for k in rows or []:
+            try:
+                o, h, l, c = float(k[0]), float(k[1]), float(k[2]), float(k[3])
+            except Exception:
+                continue
+            if o > 0 and h > 0 and l > 0 and c > 0:
+                out.append((o, max(h, o, c), min(l, o, c), c))
+        return out[-48:]
+
+    async def _binance():
+        # USDT جفت USDTUSDT ندارد؛ USDCUSDT معکوسش قیمت USDT به دلار است
+        pair = "USDCUSDT" if sym == "USDT" else f"{sym}USDT"
         for host in ("api.binance.com", "data-api.binance.vision"):
             try:
                 d = await _price_http_get(
-                    f"https://{host}/api/v3/klines?symbol={sym}USDT"
-                    "&interval=1h&limit=48", timeout=8)
-                candles = [(float(k[1]), float(k[2]), float(k[3]),
-                            float(k[4])) for k in (d or [])]
-                if candles:
-                    break
+                    f"https://{host}/api/v3/klines?symbol={pair}"
+                    "&interval=1h&limit=48", timeout=5)
+                rows = [(k[1], k[2], k[3], k[4]) for k in (d or [])]
+                if sym == "USDT":  # معکوس: o/h/l/c جابه‌جا می‌شوند
+                    rows = [(1 / float(o), 1 / float(l), 1 / float(h),
+                             1 / float(c)) for o, h, l, c in rows
+                            if float(o) > 0 and float(l) > 0]
+                got = _clean(rows)
+                if got:
+                    return got
             except Exception:
-                candles = []
-    if not candles:
-        cg = {"BTC": "bitcoin", "ETH": "ethereum", "USDT": "tether",
+                continue
+        return []
+
+    async def _kraken():
+        pair = {"BTC": "XBTUSD", "ETH": "ETHUSD", "USDT": "USDTUSD",
+                "TON": "TONUSD", "TRX": "TRXUSD", "SOL": "SOLUSD",
+                "DOGE": "XDGUSD", "XRP": "XRPUSD", "LTC": "LTCUSD",
+                "PAXG": "PAXGUSD"}.get(sym)  # BNB در کراکن نیست
+        if not pair:
+            return []
+        try:
+            d = await _price_http_get(
+                "https://api.kraken.com/0/public/OHLC"
+                f"?pair={pair}&interval=60", timeout=5)
+            result = (d or {}).get("result") or {}
+            for key, rows in result.items():
+                if key == "last":
+                    continue
+                got = _clean([(k[1], k[2], k[3], k[4]) for k in rows])
+                if got:
+                    return got
+        except Exception:
+            pass
+        return []
+
+    async def _bitfinex():
+        pair = {"BTC": "tBTCUSD", "ETH": "tETHUSD", "USDT": "tUSTUSD",
+                "TON": "tTONUSD", "TRX": "tTRXUSD", "SOL": "tSOLUSD",
+                "DOGE": "tDOGE:USD", "XRP": "tXRPUSD", "LTC": "tLTCUSD"}.get(sym)
+        if not pair:
+            return []
+        try:
+            d = await _price_http_get(
+                "https://api-pub.bitfinex.com/v2/candles/"
+                f"trade:1h:{pair}/hist?limit=48&sort=1", timeout=5)
+            # [mts, open, close, high, low, volume]
+            return _clean([(k[1], k[3], k[4], k[2]) for k in (d or [])])
+        except Exception:
+            return []
+
+    _cg_id = {"BTC": "bitcoin", "ETH": "ethereum", "USDT": "tether",
               "TON": "the-open-network", "TRX": "tron",
               "BNB": "binancecoin", "SOL": "solana", "DOGE": "dogecoin",
               "XRP": "ripple", "LTC": "litecoin",
               "PAXG": "pax-gold"}.get(sym)
-        if cg:
-            try:
-                d = await _price_http_get(
-                    f"https://api.coingecko.com/api/v3/coins/{cg}/ohlc"
-                    "?vs_currency=usd&days=2", timeout=8)
-                candles = [(float(k[1]), float(k[2]), float(k[3]),
-                            float(k[4])) for k in (d or [])][-48:]
-            except Exception:
-                candles = []
+
+    async def _coingecko_ohlc():
+        if not _cg_id:
+            return []
+        try:
+            d = await _price_http_get(
+                f"https://api.coingecko.com/api/v3/coins/{_cg_id}/ohlc"
+                "?vs_currency=usd&days=2", timeout=5)
+            return _clean([(k[1], k[2], k[3], k[4]) for k in (d or [])])
+        except Exception:
+            return []
+
+    async def _coingecko_chart():
+        """تجمیع ساعتی نقاط قیمت واقعی market_chart (آخرین fallback)."""
+        if not _cg_id:
+            return []
+        try:
+            d = await _price_http_get(
+                f"https://api.coingecko.com/api/v3/coins/{_cg_id}"
+                "/market_chart?vs_currency=usd&days=2", timeout=5)
+            prices = (d or {}).get("prices") or []
+            buckets = {}
+            for ts, price in prices:
+                hour = int(ts) // 3600000
+                buckets.setdefault(hour, []).append(float(price))
+            rows = [(v[0], max(v), min(v), v[-1])
+                    for _h, v in sorted(buckets.items()) if v]
+            return _clean(rows)
+        except Exception:
+            return []
+
+    candles = await _binance()
+    if not candles:
+        # بقیه منابع موازی تا سقف زمانی صدازننده (۱۰ ثانیه) رد نشود
+        results = await _aio.gather(
+            _kraken(), _bitfinex(), _coingecko_ohlc(), _coingecko_chart(),
+            return_exceptions=True)
+        for got in results:
+            if isinstance(got, list) and len(got) >= 8:
+                candles = got
+                break
+        if not candles:  # هر داده واقعی، حتی کمتر از ۸ کندل
+            for got in results:
+                if isinstance(got, list) and got:
+                    candles = got
+                    break
     if candles:
         _CANDLE_CACHE[sym] = (_time.time(), candles)
     return candles
@@ -12121,7 +12330,12 @@ async def _config_account_watcher(poll_seconds: float = 10.0) -> None:
     Official-mode entries are never started (ensure_started guard).
     """
     seen: dict = {}
+    seen_proxy: dict = {}
     first_pass = True
+
+    async def _restart_for_proxy(tag, acc):
+        if await ensure_stopped(tag, "config_watcher.proxy"):
+            await ensure_started(tag, acc, caller="config_watcher.proxy")
     while not SHUTTING_DOWN:
         try:
             cfg = load_config()
@@ -12132,6 +12346,25 @@ async def _config_account_watcher(poll_seconds: float = 10.0) -> None:
                     fp = _config_entry_fingerprint(acc)
                     changed = seen.get(tag) != fp
                     seen[tag] = fp
+                    proxy_fp = _config_entry_fingerprint(
+                        acc.get("proxy") or {})
+                    proxy_changed = (tag in seen_proxy
+                                     and seen_proxy[tag] != proxy_fp)
+                    seen_proxy[tag] = proxy_fp
+                    # Proxy set/removed from Mini App/admin while the
+                    # account runs here: restart it with the new proxy
+                    # (bot flow restarts too). Other config changes do
+                    # not restart a running account.
+                    if (proxy_changed and not first_pass
+                            and not acc.get("disabled")
+                            and is_running(tag)
+                            and not is_starting(tag)
+                            and not is_stopping(tag)):
+                        print(f"[{tag}][WATCHER] پروکسی عوض شد — "
+                              f"ری‌استارت اکانت با پروکسی جدید")
+                        _spawn_bg(_restart_for_proxy(tag, dict(acc)),
+                                  f"config-watcher-proxy:{tag}")
+                        continue
                     if acc.get("disabled"):
                         if tag in ACCOUNTS or tag in _RUNTIME_TASKS:
                             if await ensure_stopped(
@@ -12156,6 +12389,7 @@ async def _config_account_watcher(poll_seconds: float = 10.0) -> None:
                 for tag in list(seen):
                     if tag not in cfg:
                         del seen[tag]
+                        seen_proxy.pop(tag, None)
                         if tag in ACCOUNTS or tag in _RUNTIME_TASKS:
                             if await ensure_stopped(
                                     tag, "config_watcher.removed"):
@@ -12164,6 +12398,25 @@ async def _config_account_watcher(poll_seconds: float = 10.0) -> None:
                                               int(time.time()))
                                 except Exception:
                                     pass
+                # Mini App delete-account (separate panel process):
+                # journal written + config entry removed there; once
+                # the runtime here is stopped, finish the journal
+                # (session files + bot_states) exactly like startup
+                # recovery. Tags still in config are mid-delete in
+                # the bot flow and are left alone.
+                try:
+                    _journal = _load_account_delete_journal()
+                    _pending = [t for t in _journal if t not in cfg
+                                and t not in ACCOUNTS
+                                and t not in _RUNTIME_TASKS
+                                and not is_running(t)
+                                and not is_starting(t)
+                                and not is_stopping(t)]
+                    if _pending:
+                        _recover_account_delete_journal()
+                except Exception as _je:
+                    print(f"⚠️ [config_watcher] delete journal: "
+                          f"{type(_je).__name__}: {_je}")
                 first_pass = False
         except asyncio.CancelledError:
             raise

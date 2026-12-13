@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""cianet/user_features.py — شش قابلیت کاربر CiaNet Self 𝒗₁.₁.
+"""cianet/user_features.py — شش قابلیت کاربر CiaNet Self ᵥ₁.₂.
 
 ۱) پاسخ خودکار کلمه‌ای  ۲) پیام زمان‌بندی‌شده  ۳) ذخیره استوری/عکس پروفایل
 ۴) آمار گروه و اعضای فعال  ۵) بکاپ خودکار تنظیمات  ۶) پاسخ خودکار آفلاین/AFK
@@ -14,8 +14,9 @@ DB، اعتبارسنجی، صف‌ها، محدودیت نرخ و متن‌ها
   می‌شوند (ایزولاسیون بین کاربران).
 - پاسخ کلمه‌ای: cooldown ‏۸ ثانیه + سقف ۲۰ پاسخ/ساعت برای هر فرستنده
   (همان الگوی دشمن)؛ به پیام خود کاربر و دستورها هرگز جواب نمی‌دهد.
-- پاسخ آفلاین: فقط پیوی، نه ربات/خود کاربر/دستور، با cooldown
-  ساعتی برای هر نفر؛ با AFK موجود (afk_status) یکپارچه است.
+- پاسخ آفلاین: فقط پیوی، نه ربات/خود کاربر/دستور؛ برای هر فرستنده
+  پیام ۱، بعد از ۱۰ پیام دیگر و سپس هر ۱۵ پیام دیگر یک پاسخ
+  (نه هر پیام)؛ با AFK موجود (afk_status) یکپارچه است.
 - بکاپ فقط جدول‌های تنظیماتِ allowlist را می‌گیرد؛ سشن، توکن، رمز،
   کیف پول و سفارش هرگز داخل بکاپ تنظیمات نمی‌آیند.
 """
@@ -48,6 +49,10 @@ __all__ = [
     # 4 group stats
     "gstats_enqueue", "gstats_list", "claim_next_gstats_request",
     "finish_gstats_request", "compute_group_stats", "format_group_stats_fa",
+    # 4b group admins (owner + admins)
+    "gadm_enqueue", "gadm_list", "claim_next_gadm_request",
+    "claim_gadm_request_by_id", "finish_gadm_request",
+    "format_group_admins_fa", "normalize_group_ref",
     # 5 settings backup
     "backup_get_settings", "backup_set_settings", "create_settings_backup",
     "list_settings_backups", "restore_settings_backup",
@@ -55,7 +60,8 @@ __all__ = [
     # 6 offline/AFK reply
     "offline_get_settings", "offline_set_settings", "offline_add_text",
     "offline_list_texts", "offline_delete_text", "offline_reply_decide",
-    "offline_clear_hit",
+    "offline_clear_hit", "offline_reset_hits",
+    "OFFLINE_SECOND_AFTER", "OFFLINE_REPEAT_AFTER",
     # dot commands
     "is_user_feature_command", "dispatch_user_feature_command",
     "FEATURE_COMMAND_HELP_FA",
@@ -65,6 +71,9 @@ _FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩",
                            "01234567890123456789")
 KW_COOLDOWN_SEC = 8.0
 KW_HOURLY_CAP = 20
+# پاسخ آفلاین/AFK: پیام اول، +۱۰ پیام همان نفر، بعد هر +۱۵ پیام
+OFFLINE_SECOND_AFTER = 10
+OFFLINE_REPEAT_AFTER = 15
 KW_MAX_RULES = 100
 SCHEDULE_TIMEZONES = {"kabul": "Asia/Kabul", "tehran": "Asia/Tehran"}
 _TZ_ALIASES = {
@@ -116,6 +125,23 @@ def normalize_chat_ref(ref):
     if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{2,63}", text):
         return "@" + text
     return None
+
+
+def normalize_group_ref(ref):
+    """لینک/@یوزرنیم/آیدی عددی گروه → شکل استاندارد یا None.
+
+    لینک عمومی t.me/group و telegram.me/group و @group و آیدی عددی
+    (با -100 هم) قبول است. لینک دعوت خصوصی (t.me/+… یا joinchat)
+    عمداً None است: بدون عضویت نمی‌شود ادمین‌هایش را دید و حدس هم
+    زده نمی‌شود."""
+    if ref is None:
+        return None
+    text = str(ref).strip().translate(_FA_DIGITS)
+    if not text:
+        return None
+    if re.search(r"(?:t|telegram)\.me/(?:\+|joinchat/)", text, re.I):
+        return None
+    return normalize_chat_ref(text)
 
 
 _COMMAND_HEADS = {
@@ -206,6 +232,15 @@ def ensure_user_feature_tables(db_path):
               result TEXT,
               created_at TEXT,
               updated_at TEXT);
+            CREATE TABLE IF NOT EXISTS group_admin_requests (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              user_id INTEGER NOT NULL,
+              chat_ref TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'pending',
+              result_json TEXT,
+              result TEXT,
+              created_at TEXT,
+              updated_at TEXT);
             CREATE TABLE IF NOT EXISTS user_backup_settings (
               user_id INTEGER PRIMARY KEY,
               enabled INTEGER NOT NULL DEFAULT 1,
@@ -235,9 +270,22 @@ def ensure_user_feature_tables(db_path):
               user_id INTEGER NOT NULL,
               sender_id INTEGER NOT NULL,
               last_ts REAL NOT NULL,
+              msg_count INTEGER NOT NULL DEFAULT 0,
+              next_reply_at INTEGER NOT NULL DEFAULT 1,
               PRIMARY KEY(user_id, sender_id));
             """
         )
+        cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(offline_reply_hits)")}
+        if "msg_count" not in cols:
+            conn.execute("ALTER TABLE offline_reply_hits ADD COLUMN"
+                         " msg_count INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE offline_reply_hits ADD COLUMN"
+                         " next_reply_at INTEGER NOT NULL DEFAULT 1")
+            # ردیف قدیمی یعنی قبلاً یک پاسخ رفته؛ پاسخ بعدی بعد از
+            # ۱۰ پیام دیگر همان نفر است، نه بلافاصله بعد از آپدیت.
+            conn.execute("UPDATE offline_reply_hits SET msg_count = 1,"
+                         " next_reply_at = 11")
 
 
 def _row(row):
@@ -892,6 +940,143 @@ def format_group_stats_fa(stats, chat_title=""):
     return "\n".join(lines)
 
 
+# ═══ ۴ب) ادمین‌های گروه (مالک اول، بعد ادمین‌ها) ═══════════════
+
+def gadm_enqueue(db_path, user_id, chat_ref):
+    uid = _uid(user_id)
+    ref = normalize_group_ref(chat_ref)
+    if not ref:
+        raise ValueError(
+            "لینک عمومی، @یوزرنیم یا آیدی عددی گروه را درست وارد کن، "
+            "مثل https://t.me/group یا @group؛ لینک دعوت خصوصی "
+            "(t.me/+…) بدون عضویت قابل بررسی نیست")
+    ensure_user_feature_tables(db_path)
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO group_admin_requests (user_id, chat_ref,"
+            " status, created_at, updated_at)"
+            " VALUES (?, ?, 'pending', ?, ?)",
+            (uid, ref, _now_iso(), _now_iso()))
+        row = conn.execute(
+            "SELECT * FROM group_admin_requests WHERE id = ?",
+            (cur.lastrowid,)).fetchone()
+    return _gadm_row(row)
+
+
+def _gadm_row(row):
+    d = _row(row)
+    if d is not None:
+        raw = d.pop("result_json", None)
+        try:
+            d["admins"] = json.loads(raw) if raw else None
+        except (TypeError, ValueError):
+            d["admins"] = None
+    return d
+
+
+def gadm_list(db_path, user_id, limit=10):
+    ensure_user_feature_tables(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM group_admin_requests WHERE user_id = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (_uid(user_id), max(1, min(int(limit), 50)))).fetchall()
+    return [_gadm_row(r) for r in rows]
+
+
+def _claim_gadm(db_path, where, params):
+    ensure_user_feature_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT * FROM group_admin_requests WHERE " + where +
+                " ORDER BY id ASC LIMIT 1", params).fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            conn.execute(
+                "UPDATE group_admin_requests SET status = 'running',"
+                " updated_at = datetime('now') WHERE id = ?", (row["id"],))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    claimed = _gadm_row(row)
+    claimed["status"] = "running"
+    return claimed
+
+
+def claim_next_gadm_request(db_path, user_ids):
+    ids = [int(u) for u in (user_ids or []) if u]
+    if not ids:
+        return None
+    marks = ",".join("?" * len(ids))
+    return _claim_gadm(
+        db_path,
+        "user_id IN (%s) AND (status = 'pending' OR"
+        " (status = 'running'"
+        "  AND updated_at < datetime('now', '-15 minutes')))" % marks,
+        ids)
+
+
+def claim_gadm_request_by_id(db_path, request_id):
+    return _claim_gadm(
+        db_path,
+        "id = ? AND (status = 'pending' OR (status = 'running'"
+        " AND updated_at < datetime('now', '-15 minutes')))",
+        [int(request_id)])
+
+
+def finish_gadm_request(db_path, request_id, ok, data=None, result=""):
+    ensure_user_feature_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE group_admin_requests SET status = ?,"
+            " result_json = ?, result = ?,"
+            " updated_at = datetime('now') WHERE id = ?",
+            ("done" if ok else "failed",
+             json.dumps(data, ensure_ascii=False) if data else None,
+             str(result or "")[:4000], int(request_id)))
+
+
+def _md_safe(text):
+    return re.sub(r"[*_`\[\]]", "", str(text or "")).strip()
+
+
+def format_group_admins_fa(data):
+    """مالک اول، بعد ادمین‌ها: نام + @یوزرنیم + آیدی عددی."""
+    if not data:
+        return "👑 اطلاعاتی در دسترس نیست."
+    title = _md_safe(data.get("chat_title") or data.get("chat_ref") or "")
+    uname = str(data.get("chat_username") or "").strip().lstrip("@")
+    lines = [f"👑 **ادمین‌های گروه**{(' — ' + title) if title else ''}"]
+    if uname:
+        lines.append(f"گروه: @{uname}")
+    owner = data.get("owner")
+    admins = [a for a in (data.get("admins") or []) if a]
+
+    def _who(a):
+        name = _md_safe(a.get("name")) or "بدون نام"
+        un = str(a.get("username") or "").strip().lstrip("@")
+        return (f"{name} — @{un} — آیدی: `{a.get('id')}`" if un else
+                f"{name} — بدون یوزرنیم — آیدی: `{a.get('id')}`")
+
+    if owner:
+        lines.append(f"\n👑 **مالک گروه:**\n{_who(owner)}")
+    else:
+        lines.append("\n👑 مالک گروه در لیست ادمین‌ها دیده نشد.")
+    if admins:
+        lines.append(f"\n🛡️ **ادمین‌ها ({len(admins)} نفر):**")
+        for i, a in enumerate(admins, 1):
+            lines.append(f"{i}. {_who(a)}")
+    else:
+        lines.append("\n🛡️ ادمین دیگری ندارد.")
+    if data.get("truncated"):
+        lines.append("\n… لیست خیلی بلند بود و همین‌جا بریده شد.")
+    return "\n".join(lines)
+
+
 # ═══ ۵) بکاپ خودکار تنظیمات ═══════════════════════════════════════
 # فقط جدول‌های تنظیمات کاربر؛ هیچ سشن/توکن/رمز/کیف‌پول/سفارشی این‌جا
 # نیست. همه با ستون user_id فیلتر می‌شوند.
@@ -1110,6 +1295,17 @@ def maybe_auto_backup(db_path, user_id, now=None):
 
 # ═══ ۶) پاسخ خودکار آفلاین / AFK ══════════════════════════════════
 
+def offline_reset_hits(db_path, user_id):
+    """شمارنده همه فرستنده‌ها پاک می‌شود (شروع دوره تازه پاسخ آفلاین)."""
+    try:
+        ensure_user_feature_tables(db_path)
+        with _connect(db_path) as conn:
+            conn.execute("DELETE FROM offline_reply_hits WHERE user_id = ?",
+                         (_uid(user_id),))
+    except Exception:
+        pass
+
+
 def offline_get_settings(db_path, user_id):
     ensure_user_feature_tables(db_path)
     with _connect(db_path) as conn:
@@ -1128,6 +1324,7 @@ def offline_set_settings(db_path, user_id, enabled=None,
                          cooldown_hours=None, idle_minutes=None):
     uid = _uid(user_id)
     cur = offline_get_settings(db_path, uid)
+    _was_enabled = cur["enabled"]
     if enabled is not None:
         cur["enabled"] = bool(enabled)
     if cooldown_hours is not None:
@@ -1158,6 +1355,9 @@ def offline_set_settings(db_path, user_id, enabled=None,
             " updated_at = excluded.updated_at",
             (uid, 1 if cur["enabled"] else 0, cur["cooldown_hours"],
              cur["idle_minutes"], _now_iso()))
+    if enabled is not None and bool(enabled) != _was_enabled:
+        # روشن/خاموش‌کردن یعنی دوره تازه: پیام بعدی هر نفر «پیام اول» است.
+        offline_reset_hits(db_path, uid)
     return offline_get_settings(db_path, uid)
 
 
@@ -1179,6 +1379,7 @@ def offline_add_text(db_path, user_id, text):
         row = conn.execute(
             "SELECT * FROM offline_reply_texts WHERE id = ?",
             (cur.lastrowid,)).fetchone()
+    offline_reset_hits(db_path, uid)
     return _row(row)
 
 
@@ -1208,7 +1409,10 @@ def offline_delete_text(db_path, user_id, text_id=None, index=None):
         cur = conn.execute(
             "DELETE FROM offline_reply_texts WHERE id = ? AND user_id = ?",
             (int(text_id), uid))
-        return cur.rowcount > 0
+        done = cur.rowcount > 0
+    if done:
+        offline_reset_hits(db_path, uid)
+    return done
 
 
 def offline_edit_text(db_path, user_id, text, text_id=None, index=None):
@@ -1238,6 +1442,7 @@ def offline_edit_text(db_path, user_id, text, text_id=None, index=None):
         row = conn.execute(
             "SELECT * FROM offline_reply_texts WHERE id = ?",
             (int(text_id),)).fetchone()
+    offline_reset_hits(db_path, uid)
     return _row(row)
 
 
@@ -1258,12 +1463,13 @@ def offline_reply_decide(db_path, user_id, sender_id, text, *,
                          is_private=True, is_bot=False, afk_active=False,
                          afk_message=None, last_own_activity_ts=None,
                          now=None, record=True):
-    """تصمیم پاسخ آفلاین برای یک پیام پیوی ورودی.
+    """تصمیم پاسخ آفلاین/AFK برای یک پیام پیوی ورودی.
 
-    شرایط: قابلیت روشن، فقط پیوی، نه ربات/خود کاربر/دستور/سرویس
-    تلگرام، و (AFK موجود فعال است یا از آخرین فعالیت خود کاربر
-    idle_minutes گذشته). برای هر نفر حداکثر یک پاسخ در cooldown_hours.
-    متن از لیست کاربر انتخاب می‌شود؛ لیست خالی → پیام AFK یا پیش‌فرض.
+    قانون شمارشی برای هر فرستنده جدا: پیام اول پاسخ می‌گیرد، پاسخ
+    دوم بعد از ۱۰ پیام دیگر همان نفر (پیام ۱۱)، و بعد از آن هر
+    ۱۵ پیام دیگر (۲۶، ۴۱، ...). نه هر پیام و نه بر اساس ساعت.
+    فقط پیام‌های واجد شرایط در دوره آفلاین/AFK شمرده می‌شوند.
+    AFK فعال حتی اگر «پاسخ آفلاین» خاموش باشد همین قانون را دارد.
     """
     try:
         uid = _uid(user_id)
@@ -1275,41 +1481,60 @@ def offline_reply_decide(db_path, user_id, sender_id, text, *,
     if not str(text or "").strip() or is_command_text(text):
         return None
     settings = offline_get_settings(db_path, uid)
-    if not settings["enabled"]:
-        return None
     ts = time.time() if now is None else float(now)
     idle_ok = False
     if last_own_activity_ts is not None:
         idle_ok = (ts - float(last_own_activity_ts)
                    >= settings["idle_minutes"] * 60)
-    if not (afk_active or idle_ok):
+    if afk_active:
+        pass
+    elif settings["enabled"] and idle_ok:
+        pass
+    else:
         return None
     ensure_user_feature_tables(db_path)
     with _connect(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute(
-                "SELECT last_ts FROM offline_reply_hits"
+                "SELECT msg_count, next_reply_at FROM offline_reply_hits"
                 " WHERE user_id = ? AND sender_id = ?",
                 (uid, sid)).fetchone()
-            if row is not None and \
-                    ts - float(row["last_ts"]) < \
-                    settings["cooldown_hours"] * 3600:
+            count = int(row["msg_count"]) if row else 0
+            next_at = int(row["next_reply_at"]) if row else 1
+            count += 1
+            if count < next_at:
+                if record:
+                    conn.execute(
+                        "INSERT INTO offline_reply_hits (user_id, sender_id,"
+                        " last_ts, msg_count, next_reply_at)"
+                        " VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id,"
+                        " sender_id) DO UPDATE SET"
+                        " msg_count = excluded.msg_count,"
+                        " next_reply_at = excluded.next_reply_at",
+                        (uid, sid, ts, count, next_at))
                 conn.execute("COMMIT")
                 return None
+            # نوبت پاسخ: اول→+۱۰، بعد همیشه +۱۵
+            step = OFFLINE_SECOND_AFTER if next_at <= 1 \
+                else OFFLINE_REPEAT_AFTER
             if record:
                 conn.execute(
                     "INSERT INTO offline_reply_hits (user_id, sender_id,"
-                    " last_ts) VALUES (?, ?, ?) ON CONFLICT(user_id,"
-                    " sender_id) DO UPDATE SET last_ts = excluded.last_ts",
-                    (uid, sid, ts))
+                    " last_ts, msg_count, next_reply_at)"
+                    " VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id,"
+                    " sender_id) DO UPDATE SET last_ts = excluded.last_ts,"
+                    " msg_count = excluded.msg_count,"
+                    " next_reply_at = excluded.next_reply_at",
+                    (uid, sid, ts, count, count + step))
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
             raise
-    texts = [t["text"] for t in offline_list_texts(db_path, uid)]
-    if texts:
-        return random.choice(texts)
+    if settings["enabled"]:
+        texts = [t["text"] for t in offline_list_texts(db_path, uid)]
+        if texts:
+            return random.choice(texts)
     if afk_message:
         return f"⏰ من فعلاً غایبم ({afk_message})."
     return "⏰ در حال حاضر در دسترس نیستم؛ پیامت را دیدم و برمی‌گردم."
@@ -1323,8 +1548,10 @@ FEATURE_COMMAND_HELP_FA = (
     "• .پاسخ کلمه‌ای لیست · حذف 1 · روشن · خاموش\n"
     "• .پیام زمان‌بندی افزودن @group 2026-12-12 21:30 تهران متن پیام\n"
     "• .پیام زمان‌بندی لیست · لغو 1\n"
+    "• .کپی استوری (در پیوی کاربر) · .کپی استوری @user · .کپی وضعیت 123456789\n"
     "• .ذخیره استوری @user · .ذخیره عکس پروفایل @user · .ذخیره استوری لیست\n"
     "• .آمار گروه (در همان گروه) · .آمار گروه @group 30\n"
+    "• .ادمین گروه (در همان گروه) · .ادمین های گروه · .ادمین گروه https://t.me/group\n"
     "• .بکاپ تنظیمات · لیست · بازیابی 1 تایید · روشن · خاموش\n"
     "• .پاسخ آفلاین روشن · افزودن متن · لیست · ویرایش 1 = متن تازه · حذف 1 · فاصله 6 · خاموش"
 )
@@ -1333,8 +1560,11 @@ FEATURE_COMMAND_HELP_FA = (
 _PREFIXES = [
     ("kw", ("پاسخ کلمه ای", "پاسخ خودکار کلمه ای", "پاسخ کلمه")),
     ("sched", ("پیام زمان بندی", "زمان بندی پیام", "پیام زمانبندی")),
-    ("story", ("ذخیره استوری", "ذخیره عکس پروفایل", "ذخیره پروفایل")),
+    ("story", ("کپی استوری", "کپی وضعیت", "کپی وضیعت",
+               "ذخیره استوری", "ذخیره عکس پروفایل", "ذخیره پروفایل")),
     ("gstats", ("آمار گروه", "آمار اعضای فعال", "اعضای فعال")),
+    ("gadm", ("ادمین های گروه", "ادمینها", "ادمین گروه",
+              "مدیرهای گروه", "مدیر گروه")),
     ("backup", ("بکاپ تنظیمات", "بک آپ تنظیمات")),
     ("offline", ("پاسخ آفلاین", "پاسخ افلاین", "پاسخ غایب")),
 ]
@@ -1366,7 +1596,8 @@ def _fa_num(value):
 
 def dispatch_user_feature_command(db_path, user_id, text, *,
                                   current_chat_ref=None,
-                                  current_chat_title=""):
+                                  current_chat_title="",
+                                  current_peer_ref=None):
     """دیسپچ دستور نقطه‌دار/بدون‌نقطه‌ی شش قابلیت.
 
     برمی‌گرداند: None (دستور ما نیست) یا (متن پاسخ فارسی, action|None).
@@ -1388,9 +1619,11 @@ def dispatch_user_feature_command(db_path, user_id, text, *,
         if kind == "offline":
             return _cmd_offline(db_path, uid, rest), None
         if kind == "story":
-            return _cmd_story(db_path, uid, prefix, rest)
+            return _cmd_story(db_path, uid, prefix, rest, current_peer_ref)
         if kind == "gstats":
             return _cmd_gstats(db_path, uid, rest, current_chat_ref)
+        if kind == "gadm":
+            return _cmd_gadm(db_path, uid, rest, current_chat_ref)
     except ValueError as exc:
         return f"❌ {exc}", None
     return None
@@ -1496,7 +1729,7 @@ def _cmd_sched(db_path, uid, rest):
     return "\n".join(lines)
 
 
-def _cmd_story(db_path, uid, prefix, rest):
+def _cmd_story(db_path, uid, prefix, rest, current_peer_ref=None):
     if rest in ("لیست", "وضعیت", "") and prefix == "ذخیره استوری":
         if rest == "":
             return ("ℹ️ مثال: .ذخیره استوری @user\n"
@@ -1523,9 +1756,26 @@ def _cmd_story(db_path, uid, prefix, rest):
         if not reqs and not items:
             lines.append("هنوز چیزی ذخیره نشده. مثال: .ذخیره استوری @user")
         return "\n".join(lines), None
-    want = "profile" if "عکس" in prefix or "پروفایل" in prefix else "both"
+    is_copy_story = prefix.startswith("کپی ")
+    want = ("story" if is_copy_story else
+            "profile" if "عکس" in prefix or "پروفایل" in prefix else "both")
     target = rest.split()[0] if rest.split() else ""
+    if is_copy_story and not target:
+        # در پیوی کاربر، خودِ همان کاربر هدف است؛ در گروه/پیام‌های
+        # ذخیره‌شده بدون یوزرنیم/آیدی چیزی حدس زده نمی‌شود.
+        target = str(current_peer_ref or "").strip()
+        if not target:
+            return ("ℹ️ در پیوی کاربر بنویس: `.کپی استوری` یا "
+                    "`.کپی وضعیت`\nیا یوزرنیم/آیدی عددی را کنارش "
+                    "بگذار: `.کپی استوری @user` · "
+                    "`.کپی وضعیت 123456789`", None)
     req = story_enqueue(db_path, uid, target, want)
+    if is_copy_story:
+        return (f"⏳ در حال کپی استوری/وضعیت {req['target_ref']}…\n"
+                "استوری‌های فعلی‌ای که اکانت خودت می‌بیند دانلود و "
+                "داخل پیوی ربات ارسال می‌شود؛ اگر استوری نداشته باشد "
+                "یا خصوصی باشد، همان‌جا واضح گفته می‌شود.",
+                {"kind": "story_save", "request": req})
     return (f"⏳ درخواست ذخیره برای {req['target_ref']} ثبت شد؛ "
             "سلف خودت استوری‌ها و عکس‌های پروفایلی را که اکانتت "
             "می‌بیند ذخیره می‌کند و به پیوی رباتت می‌فرستد.",
@@ -1552,6 +1802,29 @@ def _cmd_gstats(db_path, uid, rest, current_chat_ref):
         raise ValueError("آیدی عددی یا یوزرنیم گروه را درست وارد کن، مثل @group")
     return ("⏳ در حال شمردن پیام‌های گروه…",
             {"kind": "group_stats", "chat_ref": ref, "days": days})
+
+
+def _cmd_gadm(db_path, uid, rest, current_chat_ref):
+    arg = rest.split()[0] if rest.split() else ""
+    if arg:
+        # با لینک/@یوزرنیم در هرجا: نتیجه داخل پیوی ربات می‌آید
+        req = gadm_enqueue(db_path, uid, arg)
+        return (f"⏳ در حال گرفتن ادمین‌های {req['chat_ref']}…\n"
+                "مالک اول و بعد ادمین‌ها (نام، یوزرنیم و آیدی عددی) "
+                "داخل پیوی ربات ارسال می‌شود؛ فقط گروهی که اکانت "
+                "خودت به آن دسترسی دارد.",
+                {"kind": "group_admins", "deliver": "bot_pv",
+                 "request": req})
+    if current_chat_ref:
+        # بدون آرگومان در همان گروه: همان‌جا در گروه نشان داده می‌شود
+        return ("⏳ در حال گرفتن ادمین‌های گروه…",
+                {"kind": "group_admins", "deliver": "chat",
+                 "chat_ref": str(current_chat_ref)})
+    return ("ℹ️ در همان گروه بنویس: `.ادمین گروه` یا "
+            "`.ادمین های گروه`\nیا لینک/@یوزرنیم گروه را کنارش "
+            "بگذار تا نتیجه داخل پیوی ربات بیاید:\n"
+            "`.ادمین گروه https://t.me/group` · `.ادمین گروه @group`",
+            None)
 
 
 def _cmd_backup(db_path, uid, rest):
@@ -1609,8 +1882,8 @@ def _cmd_offline(db_path, uid, rest):
         return ("✅ پاسخ خودکار آفلاین روشن شد.\n"
                 "وقتی AFK باشی یا "
                 f"{s['idle_minutes']} دقیقه فعالیتی نداشته باشی، به "
-                "پیام‌های پیوی یک پاسخ می‌رود؛ برای هر نفر حداکثر "
-                f"یکی در هر {s['cooldown_hours']:g} ساعت.")
+                "پیام‌های پیوی پاسخ می‌رود؛ برای هر نفر پیام اول، "
+                "بعد از ۱۰ پیام دیگر و سپس هر ۱۵ پیام دیگر یک پاسخ.")
     if rest in ("خاموش", "off", "غیرفعال"):
         offline_set_settings(db_path, uid, enabled=False)
         return "✅ پاسخ خودکار آفلاین خاموش شد."
@@ -1637,8 +1910,9 @@ def _cmd_offline(db_path, uid, rest):
     if rest.startswith("فاصله "):
         arg = rest[len("فاصله "):].strip().split()[0]
         s = offline_set_settings(db_path, uid, cooldown_hours=arg)
-        return (f"✅ فاصله پاسخ آفلاین برای هر نفر شد "
-                f"{s['cooldown_hours']:g} ساعت.")
+        return ("✅ قانون پاسخ آفلاین شمارشی است: پیام اول هر نفر، "
+                "بعد از ۱۰ پیام دیگر و سپس هر ۱۵ پیام دیگر؛ "
+                "فاصله ساعتی دیگر اعمال نمی‌شود.")
     if rest.startswith("بی فعالیتی ") or rest.startswith("بیکاری "):
         arg = rest.split()[-1]
         s = offline_set_settings(db_path, uid, idle_minutes=arg)
@@ -1648,8 +1922,9 @@ def _cmd_offline(db_path, uid, rest):
     lines = [f"🌙 **پاسخ خودکار آفلاین** — "
              f"{'🟢 روشن' if s['enabled'] else '⚪ خاموش'}",
              f"وقتی AFK باشی یا {s['idle_minutes']} دقیقه فعالیتی "
-             "نداشته باشی، به پیوی‌ها پاسخ می‌رود؛ هر نفر حداکثر یکی "
-             f"در هر {s['cooldown_hours']:g} ساعت. به ربات‌ها و "
+             "نداشته باشی، به پیوی‌ها پاسخ می‌رود؛ برای هر نفر پیام "
+             "اول، بعد از ۱۰ پیام دیگر و سپس هر ۱۵ پیام دیگر یک پاسخ. "
+             "به ربات‌ها و "
              "دستورها جواب نمی‌دهد."]
     if texts:
         for i, t in enumerate(texts, 1):
@@ -1657,5 +1932,5 @@ def _cmd_offline(db_path, uid, rest):
     else:
         lines.append("متنی نیست — پیام AFK یا متن پیش‌فرض می‌رود. "
                      "افزودن: .پاسخ آفلاین افزودن الان نیستم، برمی‌گردم")
-    lines.append("\n.پاسخ آفلاین روشن · خاموش · فاصله 6 · ویرایش 1 = متن تازه · حذف 1")
+    lines.append("\n.پاسخ آفلاین روشن · خاموش · ویرایش 1 = متن تازه · حذف 1")
     return "\n".join(lines)

@@ -1,4 +1,4 @@
-/* CiaNet Self Mini App 𝒗₁.₁ — فرانت‌اند بازنویسی‌شده از صفر (2026-12-11)
+/* CiaNet Self Mini App ᵥ₁.₂ — فرانت‌اند بازنویسی‌شده از صفر (2026-12-11)
    تک‌صفحه‌ای، بدون کتابخانه بیرونی. احراز هویت با initData تلگرام و
    هدر X-Telegram-Init-Data روی همه فراخوانی‌های /api/miniapp/*.
    هیچ داده نمونه‌ای وجود ندارد: خطای احراز هویت یعنی صفحه خطای
@@ -180,12 +180,15 @@
     translate: 1, clock: 1, copy: 1, deleteMy: 1, tracker: 1,
     replyTexts: 1, enemyTexts: 1, friendTexts: 1, offline: 1,
     kwReply: 1, secretary: 1, scheduled: 1,
-    storySave: 1, groupStats: 1, deletedCleanup: 1, voice: 1, downloader: 1,
+    storySave: 1, groupStats: 1, groupAdmins: 1, deletedCleanup: 1, voice: 1, downloader: 1,
     autoReply: 1, groupManage: 1, autoForward: 1, reminders: 1,
     keywordAlert: 1, friendEnemy: 1, statsTags: 1, profileCard: 1,
     selfFeatures: 1,
     convertPhoto: 1, tabchi: 1, sessions: 1, connectionMode: 1, twoFa: 1,
-    inactiveChannels: 1, inactiveGroups: 1, backup: 1 };
+    inactiveChannels: 1, inactiveGroups: 1, backup: 1,
+    lottery: 1, wheelXp: 1, reseller: 1, weeklyReport: 1,
+    games: 1, userBroadcast: 1, selfStatus: 1,
+    reporter: 1, dedicatedBot: 1, resellerDash: 1 };
   function needsActivation() {
     return !!(state.me && state.me._verified &&
       !state.me.self_logged_in && !state.me.is_admin);
@@ -204,6 +207,7 @@
       state.stack = [];
     }
     state.page = page;
+    view.classList.toggle('admin-view', isAdminPage(page));
     clearInterval(state.clockTimer); state.clockTimer = null;
     renderNav();
     window.scrollTo(0, 0);
@@ -217,7 +221,9 @@
     if (isAdminPage(prev) && !(state.me && state.me.is_admin)) prev = 'home';
     if (needsActivation() && SELF_PAGES[prev]) prev = 'login';
     if (isMainTab(prev)) state.stack = [];
-    state.page = prev; clearInterval(state.clockTimer); state.clockTimer = null;
+    state.page = prev;
+    view.classList.toggle('admin-view', isAdminPage(prev));
+    clearInterval(state.clockTimer); state.clockTimer = null;
     renderNav(); window.scrollTo(0, 0);
     syncTelegramBack();
     (PAGES[prev] || PAGES.home)();
@@ -247,6 +253,17 @@
       '<span class="grow"><b>' + esc(title) + '</b>' +
       (subText ? '<small>' + esc(subText) + '</small>' : '') + '</span>' +
       '<span class="chev">‹</span></button>';
+  }
+  /* فعال‌سازی فقط از ربات اصلی: دکمه مستقیم /start ربات را باز
+     می‌کند — در مینی‌اپ شماره و کد خواسته نمی‌شود. */
+  function openMainBotStart() {
+    var url = 'https://t.me/' + 'CiaNet' + '_Self' + '_bot?start';
+    try { if (tg && tg.openTelegramLink) { tg.openTelegramLink(url); return; } } catch (e) {}
+    window.open(url, '_blank');
+  }
+  function wireActivate(root) {
+    Array.prototype.forEach.call((root || view).querySelectorAll('[data-activate]'),
+      function (b) { b.addEventListener('click', openMainBotStart); });
   }
   function wireRows(root) {
     Array.prototype.forEach.call((root || view).querySelectorAll('[data-go]'), function (b) {
@@ -301,12 +318,15 @@
     var name = [me.first_name, me.last_name].filter(Boolean).join(' ') || 'کاربر';
     var sub = me.subscription || {};
     var html = '';
-    if (!me.self_logged_in && !me.is_admin) {
+    /* سلف غیرفعال: دعوت به فعال‌سازی برای همه — ادمین هم؛ ولی
+       «پنل ادمین» زیرش برای ادمین همیشه هست، فعال یا غیرفعال. */
+    if (!me.self_logged_in) {
       html += '<div class="card center">' + ICON.lock +
-        '<h2 class="sec">سلف هنوز فعال نیست</h2>' +
-        '<p class="muted">برای کنترل سلف اول شماره را وارد و فعال کن.</p>' +
-        '<button class="btn primary block" type="button" data-go="login">فعال‌سازی سلف</button></div>';
+        '<h2 class="sec">سلف فعال نیست</h2>' +
+        '<p class="muted">از ربات اصلی فعالش کن.</p>' +
+        '<button class="btn primary block" type="button" data-activate>فعال‌سازی در ربات اصلی</button></div>';
     }
+    /* ورود ادمین فقط دکمه «پنل ادمین» کنار روشن/تاریک است (بدون تکراری) */
     html += '<button class="clock-strip" type="button" data-go="clock">' +
       '<span>کابل <b id="ckKabul">' + clockText('Asia/Kabul') + '</b></span>' +
       '<span>تهران <b id="ckTehran">' + clockText('Asia/Tehran') + '</b></span>' +
@@ -322,18 +342,15 @@
       '<div class="stat"><b>' + faNum(me.wallet_balance, 0) + '</b><small>موجودی کیف پول</small></div></div>';
     html += row(ICON.wallet, 'gold', 'موجودی من', 'کیف پول، خرید اشتراک و کد هدیه', 'wallet');
     html += row(ICON.bolt, 'green', 'سلف', 'روشن/خاموش، قالب پیام، حضور و ترجمه', 'self');
-    html += row(ICON.clock, 'purple', 'ساعت و ترجمه', 'ساعت کابل/تهران و ترجمه خودکار', 'clock');
+    html += row(ICON.clock, 'purple', 'ساعت سلف', 'تایم کابل/تهران، فونت ساعت و ترجمه', 'clock');
     html += row(ICON.tools, '', 'ابزارها', 'همه قابلیت‌ها در یک جا', 'tools');
     html += row(ICON.ticket, 'blue', 'پشتیبانی و تیکت', 'ارسال تیکت با عکس و پیگیری', 'tickets');
     html += row(ICON.shield, 'red', 'نوع اتصال تلگرام',
       me.connection_mode === 'official' ? 'API رسمی — فقط ربات رسمی' :
       'API غیررسمی — سلف با Telethon وصل است', 'connectionMode');
-    if (me.is_admin) {
-      html += row(ICON.crown, 'gold', 'پنل مدیریت / ادمین', 'مدیریت کامل کاربران و سیستم', 'admin');
-    }
     html += providerFooter();
     view.innerHTML = html;
-    wireRows();
+    wireRows(); wireActivate();
     state.clockTimer = setInterval(function () {
       var k = $('ckKabul'), t = $('ckTehran');
       if (k) k.textContent = clockText('Asia/Kabul');
@@ -351,7 +368,7 @@
       row(ICON.clock, '', 'پاسخ آفلاین', 'وقتی آفلاینی خودکار جواب بدهد', 'offline') +
       row(ICON.copy, 'blue', 'کپی محتوا', 'کپی از لینک به پیوی ربات', 'copy') +
       row(ICON.trash, 'red', 'حذف پیام‌هام', 'حذف پیام‌های خودت از هر چت', 'deleteMy') +
-      row(ICON.eyeOff, '', 'ضدحذف و ضدویرایش', 'نسخه قبلی پیام‌های پیوی', 'tracker') +
+      row(ICON.eyeOff, '', 'ضدحذف و ضدویرایش', 'نسخه قبلی پیام‌های پیوی و گروه', 'tracker') +
       row(ICON.bolt, '', 'تیک خودکار، سکوت و محافظت ورود', 'روشن و خاموش کردن هر قابلیت', 'selfFeatures') +
       row(ICON.shield, 'red', 'نوع اتصال: رسمی / غیررسمی',
         'غیررسمی = هشدار تلگرام؛ رسمی = قطع سشن سلف', 'connectionMode');
@@ -364,7 +381,8 @@
       if (me && me.user_id) me._verified = true;
       state.me = me;
       view.innerHTML = head('کنترل سلف') +
-        switchRow('selfOn', 'سلف روشن باشد', me.self_logged_in ? 'سلف فعال است' : 'سلف هنوز فعال نشده', !!me.self_running) +
+        switchRow('selfOn', 'سلف روشن باشد', me.self_logged_in ? 'سلف فعال است' : 'سلف هنوز فعال نشده',
+          !!(me.self_enabled != null ? me.self_enabled : me.self_running)) +
         (me.self_logged_in ? '' :
           '<button class="btn primary block" type="button" data-go="login">فعال‌سازی سلف</button>');
       wireBack(); wireRows();
@@ -461,7 +479,8 @@
       font: 'bold', separator: ':', show_date: false, fonts: [], separators: [':', '·', '-']
     }).then(function (j) {
       var fonts = arr(j, ['fonts']);
-      view.innerHTML = head('ساعت و ترجمه') +
+      view.innerHTML = head('ساعت سلف') +
+        '<div class="card center"><b>🕐 تایم</b><p class="muted">ساعت کابل و تهران، فونت ساعت و قالب ۱۲/۲۴ همین‌جا داخل ساعت سلف است.</p></div>' +
         '<div class="stat-grid" style="grid-template-columns:1fr 1fr">' +
         '<div class="stat"><b id="bigKabul">' + clockText('Asia/Kabul', j.hour12) + '</b><small>افغانستان — کابل</small></div>' +
         '<div class="stat"><b id="bigTehran">' + clockText('Asia/Tehran', j.hour12) + '</b><small>ایران — تهران</small></div></div>' +
@@ -475,15 +494,16 @@
         '<button type="button" data-v="0" class="' + (!j.hour12 ? 'active' : '') + '">۲۴ ساعته</button>' +
         '<button type="button" data-v="1" class="' + (j.hour12 ? 'active' : '') + '">۱۲ ساعته</button></div>' +
         (fonts.length
-          ? '<div class="field"><label>فونت رقم‌های ساعت</label><select class="input" id="ckFont">' +
+          ? '<h2 class="sec">فونت رقم‌های ساعت</h2><div class="font-grid" id="ckFonts">' +
             fonts.map(function (f) {
-              return '<option value="' + esc(f.key) + '"' + (f.key === j.font ? ' selected' : '') + '>' +
-                esc(f.label) + ' — ' + esc(f.sample || '') + '</option>';
-            }).join('') + '</select></div>' : '') +
+              return '<button type="button" class="font-chip' +
+                (f.key === j.font ? ' active' : '') + '" data-font="' + esc(f.key) + '">' +
+                '<b>' + esc(f.sample || '') + '</b><small>' + esc(f.label) + '</small></button>';
+            }).join('') + '</div>' : '') +
         '<button class="btn primary block" type="button" id="ckSave">ذخیره ساعت</button>' +
         row(ICON.globe, 'purple', 'ترجمه خودکار', 'انتخاب زبان ارسال و ریپلای', 'translate');
       wireBack(); wireRows();
-      var base = j.base === 'kabul' ? 'kabul' : 'tehran', hour12 = !!j.hour12;
+      var base = j.base === 'kabul' ? 'kabul' : 'tehran', hour12 = !!j.hour12, font = j.font || 'bold';
       function segWire(id, cb) {
         Array.prototype.forEach.call($(id).querySelectorAll('button'), function (b) {
           b.addEventListener('click', function () {
@@ -494,6 +514,17 @@
           });
         });
       }
+      if ($('ckFonts')) Array.prototype.forEach.call($('ckFonts').querySelectorAll('[data-font]'), function (b) {
+        b.addEventListener('click', function () {
+          font = b.dataset.font;
+          Array.prototype.forEach.call($('ckFonts').querySelectorAll('[data-font]'), function (x) {
+            x.classList.toggle('active', x === b);
+          });
+          api('/api/miniapp/clock', { method: 'POST', body: { font: font } })
+            .then(function () { toast('فونت ساعت عوض شد'); })
+            .catch(function (e) { toast(e.message); });
+        });
+      });
       segWire('ckBase', function (v) { base = v; });
       segWire('ckHour', function (v) { hour12 = v === '1'; });
       $('ckSave').addEventListener('click', function () {
@@ -502,7 +533,7 @@
           body: {
             enabled: $('ckName').checked, bio_enabled: $('ckBio').checked,
             show_date: $('ckDate').checked, base: base, hour12: hour12,
-            font: $('ckFont') ? $('ckFont').value : undefined
+            font: font
           }
         }).then(function () { toast('تنظیمات ساعت ذخیره شد'); })
           .catch(function (e) { toast(e.message); });
@@ -639,6 +670,7 @@
   /* ── ابزارها ── */
   PAGES.tools = function () {
     view.innerHTML = head('ابزارها') +
+      row(ICON.clock, 'purple', 'تایم', 'ساعت کابل/تهران، فونت ساعت و قالب ۱۲/۲۴', 'clock') +
       row(ICON.cloud, 'blue', 'آب‌وهوا', 'جستجوی شهر و موقعیت من', 'weather') +
       row(ICON.star, 'gold', 'فال حافظ', 'غزل و تعبیر فال', 'hafez') +
       row(ICON.bolt, 'green', 'تست سرعت اینترنت', 'پینگ، دانلود، آپلود و امنیت آی‌پی', 'speedTest') +
@@ -649,14 +681,15 @@
       row(ICON.trash, 'red', 'پاکسازی حذف‌شده‌ها', 'حذف چت‌ها و مخاطب‌های حساب حذف‌شده', 'deletedCleanup') +
       row(ICON.send, 'red', 'حذف کانال‌های بی‌فعالیت', 'خروج از کانال‌هایی که ۲ ماه فعالیت نداشتند', 'inactiveChannels') +
       row(ICON.users, 'red', 'حذف گروه‌های بی‌فعالیت', 'خروج از گروه‌هایی که ۲ ماه فعالیت نداشتند', 'inactiveGroups') +
-      row(ICON.eyeOff, '', 'ضدحذف و ضدویرایش', 'نگهبان پیام‌های پیوی', 'tracker') +
+      row(ICON.eyeOff, '', 'ضدحذف و ضدویرایش', 'نگهبان پیام‌های پیوی و گروه', 'tracker') +
       row(ICON.users, '', 'دوست و دشمن', 'متن‌های پاسخ قابل ویرایش', 'replyTexts') +
       row(ICON.clock, '', 'پاسخ آفلاین', 'متن‌های پاسخ وقتی آفلاینی', 'offline') +
       row(ICON.chat, 'green', 'پاسخ کلمه‌ای', 'کلمه کلیدی و پاسخ خودکار', 'kwReply') +
       row(ICON.users, '', 'منشی خودکار', 'متن خوش‌آمد و پاسخ منشی را خودت بنویس', 'secretary') +
       row(ICON.calendar, 'purple', 'پیام زمان‌بندی', 'ارسال در زمان انتخابی', 'scheduled') +
-      row(ICON.download, 'blue', 'ذخیره استوری و عکس', 'استوری و عکس پروفایل', 'storySave') +
+      row(ICON.download, 'blue', 'کپی استوری/وضعیت', 'استوری فعلی کاربر به پیوی ربات', 'storySave') +
       row(ICON.chart, 'gold', 'آمار گروه', 'اعضای فعال و تعداد پیام‌ها', 'groupStats') +
+      row(ICON.users, 'gold', 'ادمین‌های گروه', 'مالک و ادمین‌ها با نام و آیدی عددی', 'groupAdmins') +
       row(ICON.refresh, 'green', 'پشتیبان تنظیمات', 'بکاپ خودکار و بازیابی', 'backup') +
       row(ICON.bell, '', 'هشدار قیمت', 'وقتی قیمت رسید خبرت می‌کنیم', 'priceAlerts') +
       row(ICON.star, 'gold', 'علاقه‌مندی‌ها', 'کوین‌های ستاره‌دار بازار', 'favorites') +
@@ -670,7 +703,11 @@
       row(ICON.gift, 'gold', 'قرعه‌کشی', 'ساخت، شرکت و قرعه', 'lottery') +
       row(ICON.star, 'gold', 'چرخ شانس و امتیاز', 'جایزه روزانه، XP و جدول امتیاز', 'wheelXp') +
       row(ICON.gift, '', 'کد تخفیف', 'بررسی اعتبار کد تخفیف', 'discount') +
+      row(ICON.shield, 'red', 'ریپورتر', 'گزارش کانال، گروه یا اکانت جعلی و کلاهبردار', 'reporter') +
       row(ICON.users, 'gold', 'نمایندگی', 'سطح و زیردست‌های نمایندگی', 'reseller') +
+      row(ICON.chart, 'gold', 'داشبورد نمایندگی', 'مشتری‌ها، وضعیت اشتراک و ساخت لایسنس', 'resellerDash') +
+      row(ICON.bolt, 'blue', 'ربات اختصاصی من', 'ساخت و مدیریت ربات اختصاصی خودت', 'dedicatedBot') +
+      row(ICON.users, 'green', 'اشتراک گروهی', 'خرید چندنفره با تخفیف برای گروه', 'groupSub') +
       row(ICON.chart, '', 'گزارش هفتگی', 'خلاصه استفاده و فروش', 'weeklyReport') +
       row(ICON.lock, 'green', 'ورود دومرحله‌ای', 'امنیت بیشتر اکانت با کد تایید', 'twoFa') +
       row(ICON.eye, '', 'سشن‌های فعال', 'دستگاه‌ها و سشن‌های سلف', 'sessions') +
@@ -680,6 +717,9 @@
       row(ICON.user, 'blue', 'کارت اطلاعات کاربر', 'پروفایل با آیدی عددی', 'profileCard') +
       row(ICON.refresh, '', 'تبدیل عکس', 'دایره، استیکر و گیف با ریپلای', 'convertPhoto') +
       row(ICON.refresh, '', 'تبچی', 'ارسال تکراری کنترل‌شده با محدودیت', 'tabchi') +
+      row(ICON.star, 'gold', 'بازی‌ها', 'تاس، دارت، بسکتبال، فوتبال و اسلات تضمینی', 'games') +
+      row(ICON.send, 'blue', 'ارسال دسته‌جمعی', 'فوروارد به همه پیوی‌ها یا گروه‌های خودت', 'userBroadcast') +
+      row(ICON.chart, '', 'وضعیت سلف', 'همه تنظیمات فعلی در یک نگاه', 'selfStatus') +
       row(ICON.ticket, 'blue', 'ارتباط با پشتیبانی', 'تیکت با عکس و پیگیری', 'tickets');
     wireBack(); wireRows();
   };
@@ -779,7 +819,7 @@
   };
 
   /* ── تست سرعت اینترنت + امنیت آی‌پی ──
-     سرعت اتصال خود کاربر تا همین سرور سنجیده می‌شود: پینگ با چند
+     فقط سرعت اینترنت خود کاربر (گوشی/اتصال خودش) سنجیده می‌شود، نه سرعت سرور CiaNet: مستقیم از مرورگر گوشی به نقطه تست عمومی Cloudflare؛ پینگ با چند
      درخواست کوچک، دانلود با خواندن جریانی پاسخ و گیج زنده، آپلود
      با XHR و پیشرفت واقعی. پایین صفحه: آی‌پی، کشور/شهر/منطقه،
      زیپ‌کد، آدرس، ISP/ASN، منطقه زمانی و امنیت/تمیزی آی‌پی. */
@@ -797,7 +837,7 @@
       '<div class="stat"><small>دانلود</small><b id="spDown">—</b></div>' +
       '<div class="stat"><small>آپلود</small><b id="spUp">—</b></div></div>' +
       '<button class="btn primary block" type="button" id="spGo">شروع تست سرعت</button>' +
-      '<div class="muted" style="margin-top:8px">سرعت اینترنت خودت تا سرور CiaNet سنجیده می‌شود.</div></div>' +
+      '<div class="muted" style="margin-top:8px">فقط سرعت اینترنت گوشی/اتصال خودت سنجیده می‌شود؛ سرعت سرور نیست.</div></div>' +
       '<div id="spIp"><div class="loading"><div class="spin"></div>در حال بررسی آی‌پی…</div></div>';
     wireBack();
     var ARC = 267; /* طول تقریبی نیم‌دایره گیج */
@@ -827,9 +867,14 @@
         }
         i++;
         var t0 = performance.now();
-        return fetch('/api/miniapp/speedtest/ping?t=' + Date.now() + i,
-          { headers: authHeaders(), cache: 'no-store' })
+        return fetch('https://speed.cloudflare.com/__down?bytes=0&r=' + Date.now() + i,
+          { cache: 'no-store' })
           .then(function (r) { return r.text(); })
+          .catch(function () {
+            return fetch('/api/miniapp/speedtest/ping?t=' + Date.now() + i,
+              { headers: authHeaders(), cache: 'no-store' })
+              .then(function (r) { return r.text(); });
+          })
           .then(function () { times.push(performance.now() - t0); return once(); })
           .catch(function () { return once(); });
       }
@@ -837,8 +882,11 @@
     }
     function downloadTest() {
       var total = 12000000, got = 0, t0 = performance.now();
-      return fetch('/api/miniapp/speedtest/download?bytes=' + total,
-        { headers: authHeaders(), cache: 'no-store' }).then(function (r) {
+      return fetch('https://speed.cloudflare.com/__down?bytes=' + total + '&r=' + Date.now(),
+        { cache: 'no-store' }).catch(function () {
+          return fetch('/api/miniapp/speedtest/download?bytes=' + total,
+            { headers: authHeaders(), cache: 'no-store' });
+        }).then(function (r) {
         if (!r.body || !r.body.getReader) {
           return r.arrayBuffer().then(function (b) {
             var dt = (performance.now() - t0) / 1000;
@@ -872,8 +920,8 @@
         }
         var xhr = new XMLHttpRequest();
         var t0 = performance.now();
-        xhr.open('POST', '/api/miniapp/speedtest/upload');
-        if (INIT) xhr.setRequestHeader('X-Telegram-Init-Data', INIT);
+        xhr.open('POST', 'https://speed.cloudflare.com/__up');
+        /* مستقیم از گوشی کاربر؛ بدون هدر تلگرام به نقطه تست عمومی */
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.upload.onprogress = function (e) {
           var dt = (performance.now() - t0) / 1000;
@@ -883,7 +931,21 @@
           var dt = (performance.now() - t0) / 1000;
           resolve(size * 8 / dt / 1e6);
         };
-        xhr.onerror = function () { reject(new Error('آپلود ناموفق بود')); };
+        xhr.onerror = function () {
+          var x2 = new XMLHttpRequest(); var t2 = performance.now();
+          x2.open('POST', '/api/miniapp/speedtest/upload');
+          if (INIT) x2.setRequestHeader('X-Telegram-Init-Data', INIT);
+          x2.setRequestHeader('Content-Type', 'application/octet-stream');
+          x2.upload.onprogress = function (e) {
+            var dt = (performance.now() - t2) / 1000;
+            if (dt > 0.15 && e.loaded) gauge(e.loaded * 8 / dt / 1e6);
+          };
+          x2.onload = function () {
+            resolve(size * 8 / ((performance.now() - t2) / 1000) / 1e6);
+          };
+          x2.onerror = function () { reject(new Error('آپلود ناموفق بود')); };
+          x2.send(buf);
+        };
         xhr.send(buf);
       });
     }
@@ -1049,12 +1111,19 @@
           'درخواست حذف ثبت شد');
       });
     });
-  formPage('storySave', 'ذخیره استوری و عکس',
-    '<div class="field"><label>یوزرنیم یا آیدی عددی</label><input class="input" id="stUser" dir="ltr"></div>',
-    'ذخیره کن', function () {
+  formPage('storySave', 'کپی استوری/وضعیت',
+    '<p class="muted">یوزرنیم یا آیدی عددی کاربر را بگذار؛ استوری‌های فعلی‌ای که اکانت خودت می‌بیند دانلود و داخل پیوی ربات ارسال می‌شود. در پیوی کاربر هم .کپی استوری یا .کپی وضعیت بدون یوزرنیم کار می‌کند.</p>' +
+    '<div class="field"><label>یوزرنیم یا آیدی عددی</label><input class="input" id="stUser" dir="ltr" placeholder="@user یا 123456789"></div>' +
+    '<div class="field"><label>نوع کپی</label><select class="input" id="stWant">' +
+    '<option value="story">فقط استوری/وضعیت</option>' +
+    '<option value="both">استوری + عکس پروفایل</option>' +
+    '<option value="profile">فقط عکس پروفایل</option></select></div>',
+    'کپی کن', function () {
       var u = $('stUser').value.trim();
-      if (!u) { toast('یوزرنیم را وارد کن'); return; }
-      postForm('/api/miniapp/story-save', { username: u }, 'درخواست ذخیره ثبت شد');
+      if (!u) { toast('یوزرنیم یا آیدی عددی را وارد کن'); return; }
+      postForm('/api/miniapp/story-save',
+        { target_ref: u, want: $('stWant').value },
+        'درخواست کپی استوری ثبت شد');
     });
   formPage('groupStats', 'آمار گروه',
     '<div class="field"><label>آیدی یا یوزرنیم گروه</label><input class="input" id="gsChat" dir="ltr"></div>' +
@@ -1066,6 +1135,17 @@
       postForm('/api/miniapp/group-stats', { chat: c, days: Number($('gsDays').value) },
         'درخواست آمار ثبت شد', function (j) {
           $('formOut').innerHTML = '<div class="card">' + esc(j.message || 'نتیجه به پیوی ربات ارسال می‌شود.') + '</div>';
+        });
+    });
+  formPage('groupAdmins', 'ادمین‌های گروه',
+    '<p class="muted">لینک عمومی، @یوزرنیم یا آیدی عددی گروه را بگذار؛ مالک اول و بعد ادمین‌ها (نام، یوزرنیم و آیدی عددی) داخل پیوی ربات ارسال می‌شود. در همان گروه هم .ادمین گروه یا .ادمین های گروه همان‌جا نشان می‌دهد. فقط گروهی که اکانت خودت به آن دسترسی دارد.</p>' +
+    '<div class="field"><label>لینک یا @یوزرنیم یا آیدی عددی گروه</label><input class="input" id="gaChat" dir="ltr" placeholder="https://t.me/group یا @group"></div>',
+    'گرفتن ادمین‌ها', function () {
+      var c = $('gaChat').value.trim();
+      if (!c) { toast('گروه را وارد کن'); return; }
+      postForm('/api/miniapp/group-admins', { chat_ref: c },
+        'درخواست ادمین‌های گروه ثبت شد', function (j) {
+          $('formOut').innerHTML = '<div class="card">' + esc(j.note_fa || 'نتیجه داخل پیوی ربات ارسال می‌شود.') + '</div>';
         });
     });
   formPage('scheduled', 'پیام زمان‌بندی',
@@ -1460,8 +1540,8 @@
     apiSoft('/api/miniapp/tracker', { enabled: false, log: [] }).then(function (j) {
       var items = arr(j, ['log', 'items', 'events', 'logs']);
       view.innerHTML = head('ضدحذف و ضدویرایش') +
-        switchRow('trackerOn', 'ضدحذف و ضدویرایش پیوی',
-          'نسخه قبلی پیام حذف یا ویرایش‌شده اینجا و در پیوی ربات می‌آید', !!j.enabled) +
+        switchRow('trackerOn', 'ضدحذف و ضدویرایش (پیوی و گروه)',
+          'نسخه قبلی پیام حذف یا ویرایش‌شده اینجا ثبت می‌شود؛ با ریپلای و .پیام حذف کرده هم دیده می‌شود', !!j.enabled) +
         (items.length ? items.map(function (it) {
           return '<div class="card"><b>' + esc(it.kind_fa || it.kind || 'پیام') + '</b>' +
             '<p class="muted">' + esc(it.text || it.old_text || '') + '</p>' +
@@ -1515,10 +1595,12 @@
     }, 'کوین ستاره‌داری نیست.');
   PAGES.backup = function () {
     loading();
-    apiSoft('/api/miniapp/settings-backup', { items: [], auto: false }).then(function (j) {
+    apiSoft('/api/miniapp/settings-backup', { items: [], settings: { enabled: false } }).then(function (j) {
       var list = arr(j, ['items', 'backups']);
+      var bkEnabled = j.enabled != null ? j.enabled
+        : ((j.settings || {}).enabled != null ? j.settings.enabled : j.auto);
       view.innerHTML = head('پشتیبان تنظیمات') +
-        switchRow('bkAuto', 'بکاپ خودکار تنظیمات', '', !!j.auto) +
+        switchRow('bkAuto', 'بکاپ خودکار تنظیمات', '', !!bkEnabled) +
         (list.length ? list.map(function (b) {
           return '<div class="card flex" style="align-items:center"><span style="flex:1">' +
             esc(b.created_at || b.name || 'بکاپ') + '</span>' +
@@ -1530,7 +1612,7 @@
         postForm('/api/miniapp/settings-backup', {}, 'بکاپ گرفته شد', function () { PAGES.backup(); });
       });
       $('bkAuto').addEventListener('change', function (e) {
-        postForm('/api/miniapp/settings-backup/settings', { auto: e.target.checked }, 'ذخیره شد');
+        postForm('/api/miniapp/settings-backup/settings', { enabled: e.target.checked }, 'ذخیره شد');
       });
       Array.prototype.forEach.call(view.querySelectorAll('[data-restore]'), function (b) {
         b.addEventListener('click', function () {
@@ -1641,6 +1723,7 @@
     view.innerHTML = head('مدیریت گروه و ضداسپم') +
       '<p class="muted">آیدی عددی گروه را بده و ضداسپم/ضدلینک را روشن یا خاموش کن؛ همین تنظیم با دستور نقطه‌دار هم یکی است.</p>' +
       '<div class="field"><label>آیدی عددی گروه</label><input class="input" id="gmChat" dir="ltr" placeholder="-100…"></div>' +
+      '<button class="btn ghost block" type="button" id="gmLoad">خواندن تنظیمات ذخیره‌شده گروه</button>' +
       switchRow('gmSpam', 'ضداسپم', 'حذف خودکار پیام اسپم و لینک‌های زیاد', false) +
       switchRow('gmLink', 'ضدلینک', 'جلوگیری از لینک در گروه', false) +
       '<div class="field"><label>متن خوش‌آمد</label><textarea class="input" id="gmWelcome"></textarea></div>' +
@@ -1649,6 +1732,22 @@
       '<button class="btn primary block" type="button" id="gmSave">ذخیره تنظیمات گروه</button>' +
       cmdHint('.ضداسپم');
     wireBack(); wireCopy();
+    function gmLoad() {
+      var chat = $('gmChat').value.trim();
+      if (!chat) { toast('آیدی گروه را وارد کن'); return; }
+      api('/api/miniapp/p2/group-settings?chat_id=' +
+        encodeURIComponent(chat)).then(function (j) {
+        var g = (j && j.settings) || {};
+        $('gmSpam').checked = !!g.anti_spam;
+        $('gmLink').checked = !!g.anti_link;
+        $('gmWelcome').value = g.welcome_text || '';
+        $('gmWarn').value = g.warn_limit || 3;
+        $('gmMute').value = g.mute_minutes || 10;
+        toast('تنظیمات ذخیره‌شده گروه خوانده شد');
+      }).catch(function (e) { toast(e.message); });
+    }
+    $('gmLoad').addEventListener('click', gmLoad);
+    $('gmChat').addEventListener('change', gmLoad);
     $('gmSave').addEventListener('click', function () {
       if (!$('gmChat').value.trim()) { toast('آیدی گروه را وارد کن'); return; }
       postForm('/api/miniapp/p2/group-settings', {
@@ -1818,8 +1917,10 @@
         }, 'زیردستی نداری.') +
         '<div class="field"><label>آیدی بالادستی</label><input class="input" id="rsParent" dir="ltr"></div>' +
         '<button class="btn primary block" type="button" id="rsJoin">ثبت بالادستی</button>' +
+        row(ICON.chart, 'gold', 'داشبورد نمایندگی', 'مشتری‌ها، وضعیت اشتراک و ساخت لایسنس', 'resellerDash') +
+        row(ICON.bolt, 'blue', 'ربات اختصاصی من', 'ساخت و مدیریت ربات اختصاصی خودت', 'dedicatedBot') +
         cmdHint('.نمایندگی');
-      wireBack(); wireCopy();
+      wireBack(); wireCopy(); wireRows();
       $('rsJoin').addEventListener('click', function () {
         var v = Number($('rsParent').value);
         if (!v) { toast('آیدی بالادستی را وارد کن'); return; }
@@ -2036,17 +2137,90 @@
   };
 
   PAGES.tabchi = function () {
-    view.innerHTML = head('تبچی') +
-      '<p class="muted">ارسال تکراری کنترل‌شده با فاصله مجاز ۵ تا ۱۴۴۰ دقیقه؛ بدون اسپم انبوه به غریبه‌ها. روی پیام موردنظر ریپلای بزن.</p>' +
-      [['.تبچی روشن', 'آماده‌سازی تبچی'],
-       ['.انتخاب تبچی 10', 'انتخاب پیام ریپلای‌شده و فاصله (دقیقه)'],
-       ['.تبچی وضعیت', 'دیدن وضعیت'],
-       ['.تبچی خاموش', 'توقف تبچی']].map(function (c) {
-        return '<div class="card flex" style="align-items:center"><span style="flex:1"><b>' +
-          esc(c[1]) + '</b></span><span class="cmd" data-copy="' + esc(c[0]) + '">' +
-          esc(c[0]) + '</span></div>';
-      }).join('');
+    loading();
+    apiSoft('/api/miniapp/tabchi', { enabled: false, interval: 5 }).then(function (j) {
+      view.innerHTML = head('تبچی') +
+        '<p class="muted">ارسال تکراری کنترل‌شده با فاصله مجاز ۵ تا ۱۴۴۰ دقیقه. اول روی پیام موردنظر ریپلای بزن و «.انتخاب تبچی 10» را بفرست؛ بعد همین‌جا روشن/خاموشش کن — وضعیت با پنل و دستور نقطه‌دار یکی است.</p>' +
+        switchRow('tbOn', 'تبچی روشن باشد',
+          j.has_message ? 'پیام انتخاب شده است' : 'هنوز پیامی انتخاب نشده',
+          !!j.enabled) +
+        '<div class="field"><label>فاصله ارسال (دقیقه)</label>' +
+        '<input class="input" id="tbInt" inputmode="numeric" value="' +
+        esc(j.interval || 5) + '"></div>' +
+        '<button class="btn primary block" type="button" id="tbSave">ذخیره فاصله</button>' +
+        [['.تبچی روشن', 'آماده‌سازی تبچی'],
+         ['.انتخاب تبچی 10', 'انتخاب پیام ریپلای‌شده و فاصله (دقیقه)'],
+         ['.تبچی وضعیت', 'دیدن وضعیت'],
+         ['.تبچی خاموش', 'توقف تبچی']].map(function (c) {
+          return '<div class="card flex" style="align-items:center"><span style="flex:1"><b>' +
+            esc(c[1]) + '</b></span><span class="cmd" data-copy="' + esc(c[0]) + '">' +
+            esc(c[0]) + '</span></div>';
+        }).join('');
+      wireBack(); wireCopy();
+      $('tbOn').addEventListener('change', function (e) {
+        api('/api/miniapp/tabchi', { method: 'POST',
+          body: { enabled: e.target.checked } })
+          .then(function () { toast(e.target.checked ? 'تبچی روشن شد' : 'تبچی خاموش شد'); })
+          .catch(function (err) { e.target.checked = !e.target.checked; toast(err.message); });
+      });
+      $('tbSave').addEventListener('click', function () {
+        api('/api/miniapp/tabchi', { method: 'POST',
+          body: { interval: Number($('tbInt').value) || 0 } })
+          .then(function () { toast('فاصله تبچی ذخیره شد'); })
+          .catch(function (err) { toast(err.message); });
+      });
+    });
+  };
+
+  /* بازی‌ها / ارسال دسته‌جمعی / وضعیت — همان صفحه‌های پنل ربات */
+  function cmdCards(cmds) {
+    return cmds.map(function (c) {
+      return '<div class="card flex" style="align-items:center"><span style="flex:1"><b>' +
+        esc(c[1]) + '</b></span><span class="cmd" data-copy="' + esc(c[0]) + '">' +
+        esc(c[0]) + '</span></div>';
+    }).join('');
+  }
+  PAGES.games = function () {
+    view.innerHTML = head('بازی‌ها') +
+      '<p class="muted">بازی‌های تضمینی؛ دستور را در چت خودت بفرست، روی هر دستور بزنی کپی می‌شود.</p>' +
+      cmdCards([['.تاس', 'تاس — همیشه ۶'], ['.دارت', 'دارت — وسط هدف'],
+        ['.بسکتبال', 'بسکتبال — سه امتیازی'], ['.فوتبال', 'فوتبال — گل'],
+        ['.اسلات', 'اسلات — ۷۷۷']]);
     wireBack(); wireCopy();
+  };
+  PAGES.userBroadcast = function () {
+    view.innerHTML = head('ارسال دسته‌جمعی') +
+      '<p class="muted">روی پیام موردنظر ریپلای بزن و دستور را بفرست؛ فقط در Saved Messages یا پیوی خودت کار می‌کند، بین هر ارسال وقفه ضدبن هست و سقف هر بار ۱۰۰۰ چت است.</p>' +
+      cmdCards([['.ارسال به پیوی', 'فوروارد به همه پیوی‌های خودت'],
+        ['.ارسال به گروه', 'فوروارد به همه گروه‌های خودت']]);
+    wireBack(); wireCopy();
+  };
+  PAGES.selfStatus = function () {
+    loading();
+    Promise.all([
+      apiSoft('/api/miniapp/self-features', {}),
+      apiSoft('/api/miniapp/presence', {}),
+      apiSoft('/api/miniapp/tracker', {}),
+      apiSoft('/api/miniapp/clock', {}),
+      apiSoft('/api/miniapp/tabchi', {})
+    ]).then(function (res) {
+      var f = res[0] || {}, pr = res[1] || {}, tr = res[2] || {},
+        ck = res[3] || {}, tb = res[4] || {};
+      function st(label, on) {
+        return '<div class="kv"><span>' + esc(label) + '</span><b>' +
+          (on ? '🟢 روشن' : '⚪ خاموش') + '</b></div>';
+      }
+      view.innerHTML = head('وضعیت سلف') +
+        '<p class="muted">همان وضعیت مشترک مینی‌اپ، پنل ربات و دستور «.وضعیت».</p>' +
+        st('خود سلف', f.enabled) + st('ساعت روی نام', ck.clock_on) +
+        st('ساعت روی بیو', ck.bio_clock_on) +
+        '<div class="kv"><span>حضور</span><b>' + esc(pr.mode_fa || pr.mode || 'عادی') + '</b></div>' +
+        st('تیک پیوی', f.auto_read_pv) + st('تیک گروه', f.auto_read_group) +
+        st('تیک کانال', f.auto_read_channel) + st('سکوت همه', f.silence_all) +
+        st('محافظت ورود', f.login_code_guard) +
+        st('ردیاب حذف/ادیت', tr.enabled) + st('تبچی', tb.enabled);
+      wireBack();
+    });
   };
 
 
@@ -2055,7 +2229,8 @@
     loading();
     Promise.all([
       apiSoft('/api/miniapp/wallet', { balance: 0, transactions: [] }),
-      apiSoft('/api/miniapp/plans', { plans: [], wallets: [] })
+      apiSoft('/api/miniapp/plans', { plans: [], wallets: [] }),
+      apiSoft('/api/miniapp/orders', { orders: [] })
     ]).then(function (res) {
       var w = res[0] || {}, p = res[1] || {};
       var plans = arr(p, ['plans', 'items']);
@@ -2072,6 +2247,18 @@
             (pl.duration_days ? ' • ' + faNum(pl.duration_days, 0) + ' روز' : '') + '</small></span>' +
             '<button class="btn green small" type="button" data-buy="' + esc(pl.id || pl.plan || '') + '">خرید</button></div>';
         }).join('') : '<div class="empty">پلنی برای خرید نیست.</div>') +
+        row(ICON.users, 'green', 'اشتراک گروهی', 'خرید چندنفره با تخفیف برای گروه', 'groupSub') +
+        row(ICON.bolt, 'blue', 'ربات اختصاصی من', 'ساخت و مدیریت ربات اختصاصی خودت', 'dedicatedBot') +
+        row(ICON.chart, 'gold', 'داشبورد نمایندگی', 'مشتری‌ها، وضعیت اشتراک و ساخت لایسنس', 'resellerDash') +
+        '<h2 class="sec">فعال‌سازی با لایسنس</h2>' +
+        '<div class="flex"><input class="input" id="lcCode" dir="ltr" placeholder="کد لایسنس">' +
+        '<button class="btn primary" type="button" id="lcGo">فعال کن</button></div>' +
+        '<h2 class="sec">سفارش‌های من</h2>' +
+        (arr(res[2], ['orders']).length ? arr(res[2], ['orders']).slice(0, 10).map(function (o) {
+          return '<div class="kv"><span>' + esc(o.plan || ('#' + o.id)) +
+            (o.order_no ? ' • ' + esc(o.order_no) : '') + '</span><b>' +
+            esc(o.status_fa || o.status || '') + '</b></div>';
+        }).join('') : '<div class="empty">سفارشی نیست.</div>') +
         '<h2 class="sec">کد هدیه / ردیم</h2>' +
         '<div class="flex"><input class="input" id="rdCode" dir="ltr" placeholder="GIFT-XXXX-XXXX">' +
         '<button class="btn primary" type="button" id="rdGo">فعال کن</button></div>' +
@@ -2080,7 +2267,13 @@
           return '<div class="kv"><span>' + esc(t.title || t.kind || 'تراکنش') + '</span><b>' +
             faNum(t.amount, 0) + '</b></div>';
         }).join('') : '<div class="empty">تراکنشی نیست.</div>');
-      wireBack();
+      wireBack(); wireRows();
+      $('lcGo').addEventListener('click', function () {
+        var code = $('lcCode').value.trim();
+        if (!code) { toast('کد لایسنس را وارد کن'); return; }
+        postForm('/api/miniapp/license/activate', { code: code },
+          'لایسنس فعال شد');
+      });
       $('rdGo').addEventListener('click', function () {
         var code = $('rdCode').value.trim();
         if (!code) { toast('کد را وارد کن'); return; }
@@ -2110,233 +2303,25 @@
     });
   };
 
-  /* ── فعال‌سازی سلف: شماره ← کد با کیپد ← دومرحله‌ای ── */
+  /* ── سلف فعال نیست: قفل کوتاه ──
+     فعال‌سازی فقط با /start ربات اصلی؛ مینی‌اپ شماره و کد نمی‌خواهد.
+     وقتی از ربات فعال شد، وضعیت مشترک است و اینجا خودش باز می‌شود. */
   PAGES.login = function () {
-    var countries = window.CIANET_COUNTRIES || [];
-    var sel = null;
-    var selIso = null;
-    view.innerHTML = head('فعال‌سازی سلف') +
-      '<p class="muted">شماره تلگرامت را وارد کن؛ کد از خود تلگرام می‌آید. ' +
-      'مینی‌اپ رمز جداگانه ندارد و کد را به هیچ‌کس نده.</p>' +
-      '<div class="field"><label>جستجوی کشور</label>' +
-      '<input class="input" id="lgSearch" placeholder="مثلا افغانستان، آلمان، +49"></div>' +
-      '<div id="lgCountries"></div>' +
-      '<div class="field"><label>شماره موبایل (بدون کد کشور)</label>' +
-      '<div class="flex"><span class="pill" id="lgCode" style="align-self:center">کد کشور</span>' +
-      '<input class="input" id="lgPhone" inputmode="tel" dir="ltr" placeholder="70 123 4567"></div></div>' +
-      '<button class="btn primary block" type="button" id="lgSend">ارسال کد</button>';
-    wireBack();
-    function renderCountries(q) {
-      q = (q || '').trim().toLowerCase();
-      var list = q ? countries.filter(function (c) {
-        return c[2].indexOf(q) >= 0 || c[3].toLowerCase().indexOf(q) >= 0 ||
-          ('+' + c[1]).indexOf(q) >= 0 || c[0].toLowerCase() === q;
-      }).slice(0, 12) : [];
-      $('lgCountries').innerHTML = list.map(function (c) {
-        return '<button class="row" type="button" data-cc="' + c[1] + '" data-iso="' + c[0] + '" data-name="' + esc(c[2]) + '">' +
-          '<span class="grow"><b>' + esc(c[2]) + '</b></span><span dir="ltr">+' + c[1] + '</span></button>';
-      }).join('');
-      Array.prototype.forEach.call($('lgCountries').querySelectorAll('[data-cc]'), function (b) {
-        b.addEventListener('click', function () {
-          sel = b.dataset.cc;
-          selIso = b.dataset.iso || null;
-          $('lgCode').textContent = '+' + sel;
-          $('lgCountries').innerHTML =
-            '<div class="card"><b>' + esc(b.dataset.name) + '</b> <span dir="ltr">+' + sel + '</span></div>';
-        });
-      });
-    }
-    $('lgSearch').addEventListener('input', function (e) { renderCountries(e.target.value); });
-    /* شماره اشتباه همین‌جا رد می‌شود و به مرحله کد نمی‌رود: حروف،
-       طول اشتباه برای کشور انتخاب‌شده و الگوی جعلی قبل از ارسال چک
-       می‌شوند؛ بک‌اند هم با همان قواعد دوباره بررسی می‌کند. */
-    function phoneError(iso, dial, raw) {
-      var v = String(raw || '').trim()
-        .replace(/[۰-۹]/g, function (d) { return '۰۱۲۳۴۵۶۷۸۹'.indexOf(d); })
-        .replace(/[٠-٩]/g, function (d) { return '٠١٢٣٤٥٦٧٨٩'.indexOf(d); });
-      if (!v || /[^\d\s\-().]/.test(v)) {
-        return '❌ شماره معتبر نیست — فقط رقم وارد کن، بدون حرف.';
-      }
-      var nat = v.replace(/[\s\-().]/g, '');
-      if (nat.indexOf(dial) === 0 && nat.length > 10) nat = nat.slice(dial.length);
-      if (nat.charAt(0) === '0' && iso !== 'IT') nat = nat.slice(1);
-      var LEN = { AF:[9,9], IR:[10,10], DE:[10,11], GB:[10,10], FR:[9,9],
-        IT:[9,10], ES:[9,9], TR:[10,10], RU:[10,10], KZ:[10,10], UA:[9,9],
-        PL:[9,9], NL:[9,9], BE:[8,9], CH:[9,9], AT:[10,11], SE:[7,9],
-        NO:[8,8], DK:[8,8], IE:[9,9], PT:[9,9], GR:[10,10], US:[10,10],
-        CA:[10,10], MX:[10,10], BR:[10,11], AR:[10,10], CL:[9,9],
-        CO:[10,10], PE:[9,9], IN:[10,10], PK:[10,10], BD:[10,10],
-        LK:[9,9], NP:[10,10], CN:[11,11], JP:[10,11], KR:[9,11],
-        TW:[9,9], HK:[8,8], SG:[8,8], MY:[9,10], ID:[9,12], TH:[9,9],
-        VN:[9,9], PH:[10,10], UZ:[9,9], TJ:[9,9], TM:[8,8], KG:[9,9],
-        AZ:[9,9], GE:[9,9], AM:[8,8], IL:[9,9], JO:[9,9], LB:[7,8],
-        SY:[9,9], IQ:[10,10], SA:[9,9], AE:[9,9], QA:[8,8], KW:[8,8],
-        OM:[8,8], BH:[8,8], YE:[9,9], EG:[10,10], DZ:[9,9], MA:[9,9],
-        TN:[8,8], KE:[9,9], NG:[10,10], GH:[9,9], ZA:[9,9], AU:[9,9],
-        NZ:[8,10], BY:[9,9], RO:[9,9], CZ:[9,9], HU:[9,9] };
-      var FIRST = { AF:'7', IR:'9', IN:'6789', PK:'3', BD:'1', TR:'5',
-        CN:'1', PH:'9', ID:'8', MY:'1', SG:'89', EG:'1', SA:'5', AE:'5',
-        IQ:'7', SY:'9', JO:'7', YE:'7', NP:'9', LK:'7', GB:'7',
-        FR:'67', ES:'67' };
-      var range = LEN[iso] || [4, 13];
-      if (nat.length < range[0] || nat.length > range[1] ||
-          nat.charAt(0) === '0') {
-        return '❌ طول شماره برای این کشور درست نیست — شماره اشتباه است. شماره موبایل کامل و درست را وارد کن.';
-      }
-      if (FIRST[iso] && FIRST[iso].indexOf(nat.charAt(0)) < 0) {
-        return '❌ طول شماره برای این کشور درست نیست — شماره اشتباه است. شماره موبایل کامل و درست را وارد کن.';
-      }
-      if (dial === '1' && (nat.length !== 10 || '01'.indexOf(nat.charAt(0)) >= 0 ||
-          '01'.indexOf(nat.charAt(3)) >= 0)) {
-        return '❌ طول شماره برای این کشور درست نیست — شماره اشتباه است. شماره موبایل کامل و درست را وارد کن.';
-      }
-      var same = true;
-      for (var i = 1; i < nat.length; i++) if (nat[i] !== nat[0]) same = false;
-      if (same || /0{6,}$/.test(nat) || /(\d)\1{6,}/.test(nat) ||
-          (nat.length >= 7 && ('01234567890123456789'.indexOf(nat) >= 0 ||
-                               '98765432109876543210'.indexOf(nat) >= 0)) ||
-          (dial === '1' && nat.slice(3, 6) === '555' && nat.slice(6, 8) === '01')) {
-        return '❌ این شماره واقعی به نظر نمی‌رسد. شماره موبایل واقعی تلگرامت را وارد کن.';
-      }
-      return null;
-    }
-    $('lgSend').addEventListener('click', function () {
-      if (!sel) { toast('اول کشور را از جستجو انتخاب کن'); return; }
-      var err = phoneError(selIso, sel, $('lgPhone').value);
-      if (err) { toast(err); return; }
-      var national = $('lgPhone').value
-        .replace(/[۰-۹]/g, function (d) { return '۰۱۲۳۴۵۶۷۸۹'.indexOf(d); })
-        .replace(/[٠-٩]/g, function (d) { return '٠١٢٣٤٥٦٧٨٩'.indexOf(d); })
-        .replace(/[\s\-().]/g, '');
-      var natDigits = national.replace(/[^\d]/g, '');
-      if (natDigits.indexOf(sel) === 0 && natDigits.length > 10) {
-        national = natDigits.slice(sel.length);
-      }
-      var full = '+' + sel + (selIso === 'IT' ? national
-        : national.replace(/^0/, ''));
-      function sendPhone(confirmReplace) {
-        api('/api/miniapp/self-login/phone',
-            { method: 'POST', body: { phone: full, country_iso: selIso,
-              country_dial: sel, national: national,
-              confirm_replace: !!confirmReplace } })
-          .then(function () { codeStep(full); })
-          .catch(function (e) {
-            if (e.code === 'replace_required' && !confirmReplace) {
-              askConfirm('حذف سلف قبلی', e.message, function () {
-                sendPhone(true);
-              });
-            } else toast(e.message);
-          });
-      }
-      askConfirm('تایید شماره', 'کد تلگرام به ' + full + ' ارسال شود؟', function () {
-        sendPhone(false);
-      });
-    });
-    function codeStep(full) {
-      var code = '';
-      view.innerHTML = head('کد تلگرام') +
-        '<div class="card code-panel">' +
-        '<p class="muted code-intro">کد ارسال‌شده به <span dir="ltr">' + esc(full) + '</span> را با کیپد وارد کن.</p>' +
-        '<div class="code-boxes" id="codeBoxes" dir="ltr" role="group" aria-label="کد ۵ رقمی تلگرام">' +
-        '<span class="code-box"></span><span class="code-box"></span><span class="code-box"></span>' +
-        '<span class="code-box"></span><span class="code-box"></span></div>' +
-        '<div class="code-hint" id="codeHint">کد ۵ رقمی تلگرام را وارد کن</div>' +
-        '<div class="keypad" id="keypad" dir="ltr"></div>' +
-        '<button class="btn green block code-ok" type="button" id="codeOk" disabled>تایید کد</button>' +
-        '<button class="btn ghost block" type="button" id="codeResend">ارسال مجدد کد</button>' +
-        '<button class="btn ghost block" type="button" id="codeCancel">انصراف</button></div>';
-      wireBack();
-      var keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'];
-      $('keypad').innerHTML = keys.map(function (k) {
-        if (!k) return '<span class="key-empty" aria-hidden="true"></span>';
-        var del = k === '⌫';
-        return '<button type="button" data-k="' + k + '"' +
-          (del ? ' class="key-del" aria-label="پاک کردن رقم"' : '') + '>' + k + '</button>';
-      }).join('');
-      function draw() {
-        var boxes = $('codeBoxes').querySelectorAll('.code-box');
-        var complete = code.length === 5;
-        $('codeBoxes').classList.toggle('complete', complete);
-        Array.prototype.forEach.call(boxes, function (box, i) {
-          box.textContent = code[i] || '';
-          box.classList.toggle('filled', i < code.length);
-          box.classList.toggle('active', !complete && i === code.length);
-        });
-        $('codeHint').textContent = complete ? 'کد کامل شد؛ تایید کن' : 'کد ۵ رقمی تلگرام را وارد کن';
-        $('codeOk').disabled = !complete;
-      }
-      Array.prototype.forEach.call($('keypad').querySelectorAll('[data-k]'), function (b) {
-        b.addEventListener('click', function () {
-          if (b.dataset.k === '⌫') code = code.slice(0, -1);
-          else if (code.length < 5) code += b.dataset.k;
-          else return;
-          try {
-            if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred('light');
-          } catch (e) {}
-          draw();
-        });
-      });
-      $('codeResend').addEventListener('click', function () {
-        api('/api/miniapp/self-login/phone',
-            { method: 'POST', body: { phone: full } })
-          .then(function () { code = ''; draw(); toast('کد تازه ارسال شد'); })
-          .catch(function (e) { toast(e.message); });
-      });
-      $('codeCancel').addEventListener('click', function () {
-        api('/api/miniapp/self-login/cancel', { method: 'POST', body: {} }).catch(function () {});
-        go('home');
-      });
-      $('codeOk').addEventListener('click', function () {
-        if (code.length !== 5) { toast('کد تلگرام دقیقاً ۵ رقمی است'); return; }
-        /* رمز دومرحله‌ای فقط وقتی خواسته می‌شود که تلگرام واقعاً
-           SessionPasswordNeeded بدهد و بک‌اند password_needed برگرداند؛
-           اکانت بدون 2FA مستقیم فعال می‌شود و این مرحله رد می‌شود. */
-        api('/api/miniapp/self-login/code', { method: 'POST', body: { code: code } })
-          .then(function (j) {
-            if (j && (j.password_needed || j.need_password || j.need_2fa ||
-                j.error === 'password_needed')) passwordStep();
-            else if (j && j.ok === false) {
-              toast(j.detail || 'کد اشتباه است — دوباره بفرست');
-              code = ''; draw();
-            } else activated();
-          }).catch(function (e) { toast(e.message); code = ''; draw(); });
-      });
-      draw();
-    }
-    function passwordStep() {
-      view.innerHTML = head('رمز دومرحله‌ای') +
-        '<p class="muted">این اکانت رمز دومرحله‌ای دارد؛ رمز را وارد کن تا سلف فعال شود.</p>' +
-        '<div class="field"><label>رمز دومرحله‌ای</label><div class="flex">' +
-        '<input class="input" id="pwInput" type="password" dir="ltr">' +
-        '<button class="eye-btn" type="button" id="pwEye" aria-label="نمایش یا پنهان کردن رمز">' + ICON.eye + '</button>' +
-        '</div></div>' +
-        '<button class="btn green block" type="button" id="pwOk">تایید و فعال‌سازی</button>';
-      wireBack();
-      $('pwEye').addEventListener('click', function () {
-        var i = $('pwInput');
-        var show = i.type === 'password';
-        i.type = show ? 'text' : 'password';
-        $('pwEye').innerHTML = show ? ICON.eyeOff : ICON.eye;
-      });
-      function submit(pw) {
-        if (!pw) { toast('رمز دومرحله‌ای را وارد کن'); return; }
-        api('/api/miniapp/self-login/code', { method: 'POST', body: { password: pw } })
-          .then(function (j) {
-            if (j && j.ok === false) {
-              toast(j.detail || 'رمز دومرحله‌ای اشتباه است — دوباره بفرست');
-              return;
-            }
-            activated();
-          }).catch(function (e) { toast(e.message); });
-      }
-      $('pwOk').addEventListener('click', function () { submit($('pwInput').value); });
-    }
-    function activated() {
-      toast('سلف فعال شد');
+    view.innerHTML = head('سلف فعال نیست') +
+      '<div class="card center">' + ICON.lock +
+      '<h2 class="sec">سلف فعال نیست</h2>' +
+      '<p class="muted">از ربات اصلی فعالش کن.</p>' +
+      '<button class="btn primary block" type="button" data-activate>فعال‌سازی در ربات اصلی</button>' +
+      '<button class="btn ghost small" type="button" id="lgRecheck">فعال کردم، دوباره چک کن</button></div>';
+    wireBack(); wireActivate();
+    $('lgRecheck').addEventListener('click', function () {
       api('/api/miniapp/me').then(function (me) {
-        me._verified = true; state.me = me; paintHeader(); go('home');
-      }).catch(function () { go('home'); });
-    }
+        if (me && me.user_id) me._verified = true;
+        state.me = me; paintHeader();
+        if (me && me.self_logged_in) { toast('سلف فعال شد'); go('home'); }
+        else toast('هنوز فعال نیست — اول از ربات فعال کن');
+      }).catch(function (e) { toast(e.message); });
+    });
   };
 
   /* ── زنگوله اعلان‌ها ── */
@@ -2637,27 +2622,43 @@
         balance: faNum(me.wallet_balance, 0),
         role: me.is_admin ? 'ادمین' : 'کاربر'
       }, { plan: 'اشتراک', days: 'روز باقی‌مانده', balance: 'موجودی کیف پول', role: 'نقش' }) +
+      (me.self_logged_in
+        ? '<h2 class="sec">ویرایش اطلاعات سلف</h2>' +
+          '<div class="field"><label>نام</label><input class="input" id="pfName" value="' +
+          esc(me.first_name || '') + '"></div>' +
+          '<div class="field"><label>بیو</label><input class="input" id="pfBio" value="' +
+          esc(me.bio || '') + '"></div>' +
+          '<button class="btn primary block" type="button" id="pfSave">ذخیره اطلاعات</button>'
+        : '') +
       row(ICON.wallet, 'gold', 'موجودی من', 'کیف پول و خرید اشتراک', 'wallet') +
       row(ICON.clock, 'purple', 'ساعت و ترجمه', 'تنظیمات ساعت و زبان', 'clock') +
       row(ICON.ticket, 'blue', 'پشتیبانی و تیکت', '', 'tickets') +
       row(ICON.shield, 'red', 'نوع اتصال تلگرام',
         me.connection_mode === 'official' ? 'API رسمی' : 'API غیررسمی',
         'connectionMode') +
-      (me.is_admin ? row(ICON.crown, 'gold', 'پنل مدیریت / ادمین', 'مدیریت کامل', 'admin') : '') +
-      '<p class="muted center">CiaNet Self 𝒗₁.₁ — مینی‌اپ شیشه‌ای</p>' + providerFooter();
-    wireBack(); wireRows();
+      (!me.self_logged_in
+        ? '<button class="btn primary block" type="button" data-activate>فعال‌سازی در ربات اصلی</button>'
+        : '') +
+      '<p class="muted center">CiaNet Self ᵥ₁.₂ — مینی‌اپ شیشه‌ای</p>' + providerFooter();
+    wireBack(); wireRows(); wireActivate();
+    var pfSave = $('pfSave');
+    if (pfSave) pfSave.addEventListener('click', function () {
+      postForm('/api/miniapp/profile',
+        { first_name: $('pfName').value.trim(), bio: $('pfBio').value.trim() },
+        'اطلاعات سلف ذخیره شد');
+    });
   };
 
   /* ── ادمین: فقط وقتی ادمین وارد شود — کنترل کامل، هم‌تراز پنل ربات ── */
   function adminGuard() {
     if (state.me && state.me.is_admin) return true;
-    view.innerHTML = head('پنل مدیریت') +
+    view.innerHTML = head('پنل ادمین') +
       '<div class="empty">این بخش فقط برای ادمین است.</div>';
     wireBack(); return false;
   }
   function ownerGuard() {
     if (state.me && state.me.is_owner) return true;
-    view.innerHTML = head('پنل مدیریت') +
+    view.innerHTML = head('پنل ادمین') +
       '<div class="empty">این بخش فقط برای مالک سیستم (OWNER) است.</div>';
     wireBack(); return false;
   }
@@ -2668,27 +2669,39 @@
     if (!adminGuard()) return;
     loading();
     apiSoft('/api/miniapp/admin/stats', {}).then(function (j) {
-      view.innerHTML = head('پنل مدیریت / ادمین') +
+      view.innerHTML = head('پنل ادمین') +
         '<div class="stat-grid admin-stats">' +
         '<div class="stat"><b>' + faNum(j.users, 0) + '</b><small>کاربران</small></div>' +
         '<div class="stat"><b>' + faNum(j.accounts, 0) + '</b><small>سلف‌ها</small></div>' +
         '<div class="stat"><b>' + faNum(j.revenue, 0) + '</b><small>درآمد</small></div>' +
         '<div class="stat"><b>' + faNum(j.open_tickets, 0) + '</b><small>تیکت باز</small></div></div>' +
+        '<h2 class="sec admin-sec">کاربران و پشتیبانی</h2><div class="admin-grid">' +
         row(ICON.users, 'blue', 'کاربران ثبت‌شده', 'مشخصات، بن/رفع بن، اشتراک و کیف پول', 'adminUsers') +
-        row(ICON.ticket, '', 'تیکت‌ها', 'خواندن، پاسخ و بستن تیکت کاربران', 'adminTickets') +
-        row(ICON.gift, 'gold', 'کدهای ردیم', 'ساخت، فعال/غیرفعال، زنگوله، ارسال و حذف', 'adminRedeem') +
-        row(ICON.wallet, 'gold', 'قیمت‌ها، کیف پول و مالی', 'قیمت پلن‌ها، کیف پول تتر، فاکتور و سفارش', 'adminPricing') +
+        row(ICON.ticket, '', 'تیکت‌ها', 'انتخاب کاربر، پاسخ و بستن تیکت', 'adminTickets') +
         row(ICON.send, 'green', 'پیام همگانی', 'ارسال به همه کاربران و تاریخچه', 'adminBroadcast') +
-        row(ICON.gear, 'purple', 'تنظیمات و دکمه‌ها', 'تم و دکمه‌های ربات، آزمایشی و عضویت اجباری', 'adminTheme') +
-        row(ICON.bolt, 'green', 'سلف‌ها / اکانت‌ها', 'همه اکانت‌های سلف و وضعیتشان', 'adminAccounts') +
+        '</div><h2 class="sec admin-sec">مالی و فروش</h2><div class="admin-grid">' +
+        row(ICON.wallet, 'gold', 'قیمت‌ها، کیف پول و مالی', 'قیمت پلن‌ها، کیف پول تتر، فاکتور و سفارش', 'adminPricing') +
+        row(ICON.gift, 'gold', 'کدهای ردیم', 'ساخت، فعال/غیرفعال، زنگوله، ارسال و حذف', 'adminRedeem') +
         row(ICON.shield, '', 'لایسنس و کد تخفیف', 'ساخت لایسنس و کد تخفیف', 'adminLicenses') +
-        row(ICON.bolt, 'blue', 'ربات‌های اختصاصی', 'فهرست، اجرا/توقف، تمدید و لغو ربات‌ها', 'adminBots') +
-        (state.me.is_owner ? row(ICON.refresh, 'green', 'بکاپ و بازیابی', 'بکاپ خودکار و بازیابی از فایل بکاپ', 'adminBackup') : '') +
-        (state.me.is_owner ? row(ICON.refresh, '', 'آپدیت و ورژن', 'نسخه نصب‌شده، چک آپدیت و آپدیت خودکار', 'adminUpdate') : '') +
-        (state.me.is_owner ? row(ICON.lock, 'red', 'مجوزهای حساس', 'اعطا و سلب مجوز امنیت اکانت', 'adminCaps') : '') +
-        row(ICON.star, 'gold', 'ایموجی پرمیوم', 'نگاشت ایموجی دکمه‌ها و پیام‌ها', 'adminPremiumEmoji') +
+        row(ICON.users, 'gold', 'نمایندگی', 'درخت و سطح نماینده‌ها', 'reseller') +
         row(ICON.chart, '', 'گزارش هفتگی', 'استفاده و فروش هفته', 'weeklyReport') +
-        row(ICON.users, 'gold', 'نمایندگی', 'درخت و سطح نماینده‌ها', 'reseller');
+        '</div><h2 class="sec admin-sec">سلف‌ها و ربات‌ها</h2><div class="admin-grid">' +
+        row(ICON.bolt, 'green', 'سلف‌ها / اکانت‌ها', 'همه اکانت‌های سلف و وضعیتشان', 'adminAccounts') +
+        row(ICON.bolt, 'blue', 'ربات‌های اختصاصی', 'فهرست، اجرا/توقف، تمدید و لغو ربات‌ها', 'adminBots') +
+        '</div><h2 class="sec admin-sec">تنظیمات و ظاهر</h2><div class="admin-grid">' +
+        row(ICON.gear, 'purple', 'تنظیمات و دکمه‌ها', 'تم و دکمه‌های ربات، آزمایشی و عضویت اجباری', 'adminTheme') +
+        row(ICON.star, 'gold', 'ایموجی پرمیوم', 'نگاشت ایموجی دکمه‌ها و پیام‌ها', 'adminPremiumEmoji') +
+        '</div>' +
+        (state.me.is_owner ?
+          '<h2 class="sec admin-sec">امنیت و سیستم</h2><div class="admin-grid">' +
+          row(ICON.refresh, 'green', 'بکاپ و بازیابی', 'بکاپ خودکار و بازیابی از فایل بکاپ', 'adminBackup') +
+          row(ICON.clock, 'green', 'بکاپ ساعتی سلف', 'گروه مقصد بکاپ ساعتی سشن‌های سلف', 'adminSelfBackup') +
+          row(ICON.refresh, '', 'آپدیت و ورژن', 'نسخه نصب‌شده، چک آپدیت و آپدیت خودکار', 'adminUpdate') +
+          row(ICON.lock, 'red', 'مجوزهای حساس', 'اعطا و سلب مجوز امنیت اکانت', 'adminCaps') +
+          row(ICON.users, 'red', 'نقش‌ها و نمایندگی', 'ادمین‌ها، نماینده‌ها و درخواست‌های نمایندگی', 'adminRoles') +
+          row(ICON.shield, 'red', 'تنظیمات ریپورتر', 'سوییچ، سقف روزانه و آمار ریپورتر', 'adminReporter') +
+          '</div>'
+          : '');
       wireBack(); wireRows();
     });
   };
@@ -2802,24 +2815,70 @@
     });
   };
 
-  /* تیکت‌ها: لیست + نخ گفتگو + پاسخ + بستن */
+  /* تیکت‌ها: انتخاب هر کاربر (اسم + آیدی عددی) + پاسخ به همان کاربر */
   PAGES.adminTickets = function () {
     if (!adminGuard()) return;
+    var filter = state.adminTicketFilter || 'open';
     loading();
-    apiSoft('/api/miniapp/admin/tickets', { tickets: [] }).then(function (j) {
+    apiSoft('/api/miniapp/admin/tickets?status=' + filter,
+      { tickets: [] }).then(function (j) {
       var items = arr(j, ['tickets', 'items']);
-      view.innerHTML = head('تیکت‌ها') + (items.length ? items.map(function (t) {
-        return '<button class="card" type="button" data-at="' + esc(t.id) +
-          '" style="display:block;width:100%;text-align:right"><b>' +
-          esc(t.title || t.subject || ('تیکت #' + t.id)) + '</b>' +
-          '<p class="muted">کاربر: ' + faNum(t.user || t.user_id, 0) + ' • ' +
-          esc(t.status_fa || t.status || '') + '</p></button>';
-      }).join('') : '<div class="empty">تیکت بازی نیست.</div>');
+      function chip(key, label) {
+        return '<button class="chip' + (filter === key ? ' active' : '') +
+          '" type="button" data-tf="' + key + '">' + label + '</button>';
+      }
+      view.innerHTML = head('تیکت‌ها') +
+        '<div class="chips">' + chip('open', 'باز') + chip('closed', 'بسته') +
+        chip('all', 'همه') + '</div>' +
+        '<div class="field"><input class="input" id="atQ" ' +
+        'placeholder="جستجو: اسم، یوزرنیم یا آیدی عددی…"></div>' +
+        '<div id="atList"></div>';
       wireBack();
-      Array.prototype.forEach.call(view.querySelectorAll('[data-at]'), function (b) {
-        b.addEventListener('click', function () {
-          state.adminTicketId = Number(b.dataset.at); sub('adminTicket');
+      Array.prototype.forEach.call(view.querySelectorAll('[data-tf]'),
+        function (b) {
+          b.addEventListener('click', function () {
+            state.adminTicketFilter = b.dataset.tf; PAGES.adminTickets();
+          });
         });
+      function paint(q) {
+        var list = items.filter(function (t) {
+          if (!q) return true;
+          return ((t.name || '') + ' ' + (t.username || '') + ' ' +
+            (t.user_id || t.user || '') + ' ' + (t.title || ''))
+            .toLowerCase().indexOf(q.toLowerCase()) >= 0;
+        });
+        $('atList').innerHTML = list.length ? list.map(function (t) {
+          var uid = t.user_id || t.user;
+          return '<button class="card ticket-card" type="button" data-at="' +
+            esc(t.id) + '"><span class="ticket-ava">' +
+            (t.photo_url ? '<img src="' + esc(t.photo_url) + '" alt="" ' +
+              'onerror="this.remove()">' : '') +
+            esc((t.name || '؟').charAt(0)) + '</span>' +
+            '<span class="grow"><b>' + esc(t.name || 'کاربر') + '</b>' +
+            '<small class="muted">' +
+            (t.username ? '@' + esc(t.username) + ' • ' : '') +
+            'آیدی عددی: ' + faNum(uid, 0) + ' • تیکت #' + faNum(t.id, 0) +
+            '</small>' +
+            (t.last ? '<small class="ticket-last">' +
+              (t.last_role === 'admin' ? '🛠 ' : '👤 ') + esc(t.last) +
+              '</small>' : '') + '</span>' +
+            (t.needs_reply ? '<span class="pill pink">منتظر پاسخ</span>'
+              : '<span class="pill ' +
+                (t.status === 'open' ? 'green' : 'red') + '">' +
+                (t.status === 'open' ? 'باز' : 'بسته') + '</span>') +
+            '</button>';
+        }).join('') : '<div class="empty">تیکتی نیست.</div>';
+        Array.prototype.forEach.call(
+          $('atList').querySelectorAll('[data-at]'), function (b) {
+            b.addEventListener('click', function () {
+              state.adminTicketId = Number(b.dataset.at);
+              sub('adminTicket');
+            });
+          });
+      }
+      paint('');
+      $('atQ').addEventListener('input', function () {
+        paint($('atQ').value.trim());
       });
     });
   };
@@ -2829,65 +2888,178 @@
     if (!tid) { view.innerHTML = head('تیکت') + '<div class="empty">تیکتی انتخاب نشده.</div>'; wireBack(); return; }
     loading();
     apiSoft('/api/miniapp/tickets/' + tid, {}).then(function (j) {
-      var t = j.ticket || {}, msgs = arr(j, ['messages']);
+      var t = j.ticket || {}, msgs = arr(j, ['messages']), u = j.user || {};
+      var byId = {};
+      msgs.forEach(function (m) { byId[m.id] = m; });
+      var replyTo = null;
       view.innerHTML = head(t.subject || t.unit || ('تیکت #' + tid)) +
-        '<p class="muted">کاربر: ' + faNum(t.user_id, 0) + ' • ' +
-        esc(t.status_fa || t.status || '') + '</p>' +
+        '<div class="card ticket-who"><span class="ticket-ava">' +
+        (u.photo_url ? '<img src="' + esc(u.photo_url) + '" alt="" ' +
+          'onerror="this.remove()">' : '') +
+        esc((u.name || '؟').charAt(0)) + '</span><span class="grow"><b>' +
+        esc(u.name || 'کاربر') + '</b><small class="muted">' +
+        (u.username ? '@' + esc(u.username) + ' • ' : '') +
+        'آیدی عددی: ' + faNum(u.user_id || t.user_id, 0) + '</small></span>' +
+        '<span class="pill ' + (t.status === 'open' ? 'green' : 'red') +
+        '">' + (t.status === 'open' ? 'باز' : 'بسته') + '</span></div>' +
         (msgs.length ? msgs.map(function (m) {
           var admin = m.sender_role === 'admin' || m.role === 'admin' || m.from_admin;
+          var q = m.reply_to_message_id && byId[m.reply_to_message_id];
           return '<div class="msg' + (admin ? ' mine' : '') + '">' +
+            (q ? '<div class="msg-quote">↩ ' +
+              esc((q.text || '📷 عکس').slice(0, 160)) + '</div>' : '') +
             esc(m.text || m.body || '') +
             (m.has_photo ? '<br><small>📷 عکس ضمیمه دارد</small>' : '') +
-            '<br><small>' + esc(admin ? 'ادمین' : 'کاربر') + '</small></div>';
+            '<br><small>' + esc(m.sender_name || (admin ? 'پشتیبانی' : 'کاربر')) +
+            (m.created_at ? ' • ' + esc(m.created_at) : '') + '</small>' +
+            (!admin && t.status === 'open'
+              ? '<br><button class="btn ghost small" type="button" ' +
+                'data-reply-to="' + esc(m.id) + '">↩ پاسخ به این پیام</button>'
+              : '') + '</div>';
         }).join('') : '<div class="empty">پیامی نیست.</div>') +
-        '<div class="field"><label>پاسخ ادمین</label><textarea class="input" id="atText"></textarea></div>' +
-        '<button class="btn primary block" type="button" id="atReply">ارسال پاسخ</button>' +
-        '<button class="btn danger block" type="button" id="atClose">بستن تیکت</button>';
+        (t.status === 'open'
+          ? '<div id="atQuote" class="hidden"></div>' +
+            '<div class="field"><label>پاسخ به ' + esc(u.name || 'کاربر') +
+            ' (آیدی ' + faNum(u.user_id || t.user_id, 0) + ')</label>' +
+            '<textarea class="input" id="atText"></textarea></div>' +
+            '<div class="admin-actions">' +
+            '<button class="btn primary" type="button" id="atReply">ارسال پاسخ</button>' +
+            '<button class="btn danger" type="button" id="atClose">بستن تیکت</button></div>'
+          : '<div class="empty">این تیکت بسته شده است.</div>');
       wireBack();
-      $('atReply').addEventListener('click', function () {
+      function paintQuote() {
+        var box = $('atQuote');
+        if (!box) return;
+        if (!replyTo) { box.className = 'hidden'; box.innerHTML = ''; return; }
+        var q = byId[replyTo] || {};
+        box.className = 'msg-quote replying';
+        box.innerHTML = '↩ در پاسخ به: ' + esc((q.text || '📷 عکس').slice(0, 160)) +
+          ' <button class="btn ghost small" type="button" id="atQuoteX">لغو</button>';
+        $('atQuoteX').addEventListener('click', function () {
+          replyTo = null; paintQuote();
+        });
+      }
+      Array.prototype.forEach.call(view.querySelectorAll('[data-reply-to]'),
+        function (b) {
+          b.addEventListener('click', function () {
+            replyTo = Number(b.dataset.replyTo); paintQuote();
+            $('atText').focus();
+          });
+        });
+      var replyBtn = $('atReply'), closeBtn = $('atClose');
+      if (replyBtn) replyBtn.addEventListener('click', function () {
         var text = $('atText').value.trim();
         if (!text) { toast('متن پاسخ را بنویس'); return; }
-        admPost('/api/miniapp/tickets/' + tid + '/reply', { text: text },
-          'پاسخ ارسال شد', function () { PAGES.adminTicket(); });
+        admPost('/api/miniapp/tickets/' + tid + '/reply',
+          { text: text, reply_to_message_id: replyTo },
+          'پاسخ به ' + (u.name || 'کاربر') + ' ارسال شد',
+          function () { PAGES.adminTicket(); });
       });
-      $('atClose').addEventListener('click', function () {
-        askConfirm('بستن تیکت', 'این تیکت بسته شود؟', function () {
-          admPost('/api/miniapp/tickets/' + tid + '/close', {}, 'تیکت بسته شد',
-            function () { back(); });
-        });
+      if (closeBtn) closeBtn.addEventListener('click', function () {
+        askConfirm('بستن تیکت', 'تیکت ' + (u.name || 'کاربر') + ' بسته شود؟',
+          function () {
+            admPost('/api/miniapp/tickets/' + tid + '/close', {},
+              'تیکت بسته شد', function () { back(); });
+          });
       });
     });
   };
 
-  /* ردیم: ساخت کامل + همه کنترل‌های هر کد */
+  /* ردیم: ساخت کامل + فعال/غیرفعال هر کد + فیلتر و جستجو */
   PAGES.adminRedeem = function () {
     if (!adminGuard()) return;
+    var filter = state.adminRedeemFilter || 'all';
     loading();
     apiSoft('/api/miniapp/admin/redeem', { codes: [] }).then(function (j) {
       var items = arr(j, ['codes', 'items']);
+      function chip(key, label) {
+        return '<button class="chip' + (filter === key ? ' active' : '') +
+          '" type="button" data-rf="' + key + '">' + label + '</button>';
+      }
       view.innerHTML = head('کدهای ردیم') +
+        '<div class="admin-form-grid">' +
         '<div class="field"><label>عنوان</label><input class="input" id="arTitle"></div>' +
         '<div class="field"><label>کد دلخواه (خالی = خودکار)</label><input class="input" id="arCode" dir="ltr"></div>' +
         '<div class="field"><label>مدت اشتراک (روز)</label><input class="input" id="arDays" inputmode="numeric" value="30"></div>' +
         '<div class="field"><label>سقف استفاده کل</label><input class="input" id="arMax" inputmode="numeric" value="100"></div>' +
         '<div class="field"><label>سقف هر کاربر</label><input class="input" id="arPer" inputmode="numeric" value="1"></div>' +
-        '<div class="field"><label>انقضای کد (روز، ۰ = بدون انقضا)</label><input class="input" id="arExp" inputmode="numeric" value="0"></div>' +
+        '<div class="field"><label>انقضای کد (روز، ۰ = بدون انقضا)</label><input class="input" id="arExp" inputmode="numeric" value="0"></div></div>' +
         '<button class="btn primary block" type="button" id="arMake">ساخت کد</button>' +
-        (items.length ? items.map(function (c) {
-          var on = c.is_active !== false && c.enabled !== false;
-          return '<div class="card"><span class="cmd" data-copy="' + esc(c.code) + '">' +
-            esc(c.code) + '</span><p class="muted">' + esc(c.title || '') + ' ' +
-            faNum(c.duration_days, 0) + ' روز • استفاده: ' + faNum(c.used_count || c.uses, 0) +
-            '/' + faNum(c.max_uses, 0) + ' • ' + (on ? 'فعال' : 'غیرفعال') +
-            (c.show_in_bell ? ' • 🔔 زنگوله' : '') + '</p>' +
-            '<button class="btn ghost small" type="button" data-rt="' + esc(c.id) + '">' +
-            (on ? 'غیرفعال کن' : 'فعال کن') + '</button> ' +
-            '<button class="btn ghost small" type="button" data-rb="' + esc(c.id) + '">زنگوله</button> ' +
-            '<button class="btn ghost small" type="button" data-ra="' + esc(c.id) + '">ارسال با ربات</button> ' +
-            '<button class="btn danger small" type="button" data-rd="' + esc(c.id) + '">حذف</button></div>';
-        }).join('') : '<div class="empty">کدی ساخته نشده.</div>');
-      wireBack(); wireCopy();
+        '<div class="chips">' + chip('all', 'همه') + chip('active', 'فعال') +
+        chip('inactive', 'غیرفعال') + '</div>' +
+        '<div class="field"><input class="input" id="arQ" placeholder="جستجوی کد یا عنوان…"></div>' +
+        '<div id="arList"></div>';
+      wireBack();
       function reload() { PAGES.adminRedeem(); }
+      Array.prototype.forEach.call(view.querySelectorAll('[data-rf]'),
+        function (b) {
+          b.addEventListener('click', function () {
+            state.adminRedeemFilter = b.dataset.rf; reload();
+          });
+        });
+      function paint(q) {
+        var list = items.filter(function (c) {
+          var on = c.is_active !== false && c.enabled !== false;
+          if (filter === 'active' && !on) return false;
+          if (filter === 'inactive' && on) return false;
+          if (!q) return true;
+          return ((c.code || '') + ' ' + (c.title || '')).toLowerCase()
+            .indexOf(q.toLowerCase()) >= 0;
+        });
+        $('arList').innerHTML = list.length ? list.map(function (c) {
+          var on = c.is_active !== false && c.enabled !== false;
+          return '<div class="card redeem-card"><div class="redeem-top">' +
+            '<span class="cmd" data-copy="' + esc(c.code) + '">' +
+            esc(c.code) + '</span>' +
+            '<span class="pill ' + (on ? 'green' : 'red') + '">' +
+            (on ? '🟢 فعال' : '⚫ غیرفعال') + '</span></div>' +
+            '<p class="muted">' + esc(c.title || '') + ' • ' +
+            faNum(c.duration_days, 0) + ' روز • استفاده: ' +
+            faNum(c.used_count || c.uses, 0) + '/' + faNum(c.max_uses, 0) +
+            ' • باقی: ' + faNum(c.remaining, 0) +
+            (c.expires_at ? ' • تا ' + esc(c.expires_at) : '') +
+            (c.expired ? ' • منقضی' : '') +
+            (c.show_in_bell ? ' • 🔔 زنگوله' : ' • 🔕 بدون زنگوله') + '</p>' +
+            '<div class="admin-actions">' +
+            '<button class="btn ' + (on ? 'danger' : 'green') +
+            ' small" type="button" data-rt="' + esc(c.id) + '">' +
+            (on ? 'غیرفعال کن' : 'فعال کن') + '</button>' +
+            '<button class="btn ghost small" type="button" data-rb="' +
+            esc(c.id) + '">' + (c.show_in_bell ? 'زنگوله خاموش' : 'زنگوله روشن') +
+            '</button>' +
+            '<button class="btn ghost small" type="button" data-ra="' +
+            esc(c.id) + '">ارسال با ربات</button>' +
+            '<button class="btn danger small" type="button" data-rd="' +
+            esc(c.id) + '">حذف</button></div></div>';
+        }).join('') : '<div class="empty">کدی نیست.</div>';
+        wireCopy();
+        [['data-rt', '/toggle', 'وضعیت کد عوض شد'],
+         ['data-rb', '/bell', 'زنگوله عوض شد'],
+         ['data-ra', '/announce', 'برای ارسال با ربات در صف رفت']]
+          .forEach(function (spec) {
+            Array.prototype.forEach.call(
+              $('arList').querySelectorAll('[' + spec[0] + ']'),
+              function (b) {
+                b.addEventListener('click', function () {
+                  admPost('/api/miniapp/admin/redeem/' +
+                    b.getAttribute(spec[0]) + spec[1], {}, spec[2], reload);
+                });
+              });
+          });
+        Array.prototype.forEach.call(
+          $('arList').querySelectorAll('[data-rd]'), function (b) {
+            b.addEventListener('click', function () {
+              askConfirm('حذف کد', 'این کد ردیم حذف شود؟', function () {
+                admPost('/api/miniapp/admin/redeem/' + b.dataset.rd +
+                  '/delete', {}, 'کد حذف شد', reload);
+              });
+            });
+          });
+      }
+      paint('');
+      $('arQ').addEventListener('input', function () {
+        paint($('arQ').value.trim());
+      });
       $('arMake').addEventListener('click', function () {
         admPost('/api/miniapp/admin/redeem', {
           title: $('arTitle').value.trim(), code: $('arCode').value.trim(),
@@ -2897,23 +3069,6 @@
           expires_in_days: Number($('arExp').value) || 0,
           show_in_bell: true, send_to_bot: true
         }, 'کد ساخته شد', reload);
-      });
-      [['data-rt', '/toggle', 'وضعیت کد عوض شد'], ['data-rb', '/bell', 'زنگوله عوض شد'],
-       ['data-ra', '/announce', 'برای ارسال با ربات در صف رفت']].forEach(function (spec) {
-        Array.prototype.forEach.call(view.querySelectorAll('[' + spec[0] + ']'), function (b) {
-          b.addEventListener('click', function () {
-            admPost('/api/miniapp/admin/redeem/' + b.getAttribute(spec[0]) + spec[1],
-              {}, spec[2], reload);
-          });
-        });
-      });
-      Array.prototype.forEach.call(view.querySelectorAll('[data-rd]'), function (b) {
-        b.addEventListener('click', function () {
-          askConfirm('حذف کد', 'این کد ردیم حذف شود؟', function () {
-            admPost('/api/miniapp/admin/redeem/' + b.dataset.rd + '/delete',
-              {}, 'کد حذف شد', reload);
-          });
-        });
       });
     });
   };
@@ -3135,6 +3290,9 @@
         '<div class="field"><label>روزهای آزمایشی</label><input class="input" id="stTrialDays" inputmode="numeric" value="' +
         esc(st.trial_days == null ? 3 : st.trial_days) + '"></div>' +
         switchRow('stGroup', 'اشتراک گروهی', '', !!st.group_sub_enabled) +
+        '<div class="field"><label>درصد تخفیف اشتراک دسته‌جمعی (۰ تا ۵۰)</label>' +
+        '<input class="input" id="stGroupDisc" inputmode="numeric" value="' +
+        esc(st.group_discount_percent == null ? 15 : st.group_discount_percent) + '"></div>' +
         '<button class="btn primary block" type="button" id="stSave">ذخیره تنظیمات</button>' +
         '<h2 class="sec">عضویت اجباری</h2>' +
         (arr(st, ['required_chats']).length ? arr(st, ['required_chats']).map(function (c) {
@@ -3195,7 +3353,8 @@
         admPost('/api/miniapp/admin/settings', {
           trial_enabled: $('stTrial').checked,
           trial_days: Number($('stTrialDays').value) || 3,
-          group_sub_enabled: $('stGroup').checked
+          group_sub_enabled: $('stGroup').checked,
+          group_discount_percent: Number($('stGroupDisc').value) || 0
         }, 'تنظیمات ذخیره شد', reload);
       });
       $('rcSave').addEventListener('click', function () {
@@ -3219,13 +3378,149 @@
     loading();
     apiSoft('/api/miniapp/admin/accounts', { accounts: [] }).then(function (j) {
       var items = arr(j, ['accounts', 'items']);
-      view.innerHTML = head('سلف‌ها / اکانت‌ها') + (items.length ? items.map(function (a) {
+      view.innerHTML = head('سلف‌ها / اکانت‌ها') + (items.length ? items.map(function (a, ai) {
+        var labels = a.feature_labels || [];
         return '<div class="card"><b>' + esc(a.tag || '') + '</b>' +
           '<p class="muted">کاربر: ' + faNum(a.user_id, 0) + ' • ' + esc(a.phone || '') +
           '</p><span class="pill ' + (a.status === 'ready' ? 'green' : 'red') + '">' +
-          esc(a.status || '') + '</span></div>';
+          esc(a.status || '') + '</span>' +
+          (a.orphan ? ' <span class="pill red">بدون مالک</span>' : '') +
+          '<button class="btn primary block" type="button" data-acc-open="' +
+          esc(a.tag) + '">مدیریت کامل این اکانت</button>' +
+          labels.map(function (fl) {
+            return switchRow('accF_' + ai + '_' + fl.key, fl.label, '',
+              !!(a.features && a.features[fl.key]));
+          }).join('') +
+          '<button class="btn ' + (a.disabled ? 'green' : 'danger') +
+          ' block" type="button" data-acc-dis="' + esc(a.tag) + '">' +
+          (a.disabled ? 'فعال‌سازی اکانت' : 'توقف کامل اکانت') + '</button></div>';
       }).join('') : '<div class="empty">اکانتی نیست.</div>');
       wireBack();
+      items.forEach(function (a, ai) {
+        (a.feature_labels || []).forEach(function (fl) {
+          var el = $('accF_' + ai + '_' + fl.key);
+          if (!el) return;
+          el.addEventListener('change', function (e) {
+            admPost('/api/miniapp/admin/accounts/' +
+              encodeURIComponent(a.tag) + '/action',
+              { action: 'toggle_feature', feature: fl.key,
+                value: e.target.checked },
+              'قابلیت اکانت عوض شد', null);
+          });
+        });
+      });
+      Array.prototype.forEach.call(view.querySelectorAll('[data-acc-open]'), function (b) {
+        b.addEventListener('click', function () {
+          state.adminAccountTag = b.dataset.accOpen; sub('adminAccount');
+        });
+      });
+      Array.prototype.forEach.call(view.querySelectorAll('[data-acc-dis]'), function (b) {
+        b.addEventListener('click', function () {
+          var tag = b.dataset.accDis;
+          var acc = items.filter(function (x) { return x.tag === tag; })[0] || {};
+          askConfirm('اکانت سلف',
+            acc.disabled ? 'این اکانت فعال شود؟' : 'این اکانت کامل متوقف شود؟',
+            function () {
+              admPost('/api/miniapp/admin/accounts/' +
+                encodeURIComponent(tag) + '/action',
+                { action: acc.disabled ? 'enable' : 'disable' },
+                'وضعیت اکانت عوض شد',
+                function () { PAGES.adminAccounts(); });
+            });
+        });
+      });
+    });
+  };
+
+  /* نقش‌ها و درخواست نمایندگی — فقط مالک، هم‌تراز پنل ربات */
+  PAGES.adminRoles = function () {
+    if (!ownerGuard()) return;
+    loading();
+    apiSoft('/api/miniapp/admin/roles',
+      { admins: [], resellers: [], applications: [] }).then(function (j) {
+      function roleRows(list, label) {
+        return '<h2 class="sec">' + label + '</h2>' + (list.length
+          ? list.map(function (e) {
+              return '<div class="card"><b>کاربر ' + faNum(e.user_id, 0) + '</b>' +
+                '<p class="muted">' + esc(e.role || '') +
+                (e.reseller_max_users ? ' • سقف ' + faNum(e.reseller_max_users, 0) + ' مشتری' : '') +
+                '</p><button class="btn danger small" type="button" data-role-del="' +
+                esc(e.user_id) + '">حذف نقش</button></div>';
+            }).join('')
+          : '<div class="empty">موردی نیست.</div>');
+      }
+      var apps = arr(j, ['applications']);
+      view.innerHTML = head('نقش‌ها و نمایندگی') +
+        roleRows(arr(j, ['admins']), 'ادمین‌ها') +
+        roleRows(arr(j, ['resellers']), 'نماینده‌ها') +
+        '<h2 class="sec">درخواست‌های نمایندگی</h2>' + (apps.length
+          ? apps.map(function (a) {
+              return '<div class="card"><b>' +
+                esc(a.first_name || 'کاربر') + '</b><p class="muted">' +
+                (a.username ? '@' + esc(a.username) + ' • ' : '') +
+                'آیدی: ' + faNum(a.user_id, 0) + '</p>' +
+                '<button class="btn green small" type="button" data-app-ok="' +
+                esc(a.user_id) + '">تأیید نمایندگی</button> ' +
+                '<button class="btn danger small" type="button" data-app-no="' +
+                esc(a.user_id) + '">رد</button></div>';
+            }).join('')
+          : '<div class="empty">درخواست در انتظاری نیست.</div>');
+      wireBack();
+      function reload() { PAGES.adminRoles(); }
+      Array.prototype.forEach.call(view.querySelectorAll('[data-role-del]'), function (b) {
+        b.addEventListener('click', function () {
+          askConfirm('حذف نقش', 'نقش این کاربر حذف شود؟', function () {
+            admPost('/api/miniapp/admin/roles',
+              { action: 'remove_role', user_id: Number(b.dataset.roleDel) },
+              'نقش حذف شد', reload);
+          });
+        });
+      });
+      Array.prototype.forEach.call(view.querySelectorAll('[data-app-ok]'), function (b) {
+        b.addEventListener('click', function () {
+          admPost('/api/miniapp/admin/roles',
+            { action: 'approve_reseller', user_id: Number(b.dataset.appOk) },
+            'نمایندگی تأیید شد', reload);
+        });
+      });
+      Array.prototype.forEach.call(view.querySelectorAll('[data-app-no]'), function (b) {
+        b.addEventListener('click', function () {
+          admPost('/api/miniapp/admin/roles',
+            { action: 'reject_reseller', user_id: Number(b.dataset.appNo) },
+            'درخواست رد شد', reload);
+        });
+      });
+    });
+  };
+
+  /* تنظیمات ریپورتر — فقط مالک، همان سوییچ‌های پنل ربات */
+  PAGES.adminReporter = function () {
+    if (!ownerGuard()) return;
+    loading();
+    apiSoft('/api/miniapp/admin/reporter', {}).then(function (j) {
+      var st = j.stats || {};
+      view.innerHTML = head('تنظیمات ریپورتر') +
+        switchRow('rpOn', 'ریپورتر روشن باشد', '', !!j.enabled) +
+        switchRow('rpMulti', 'چنداکانته همزمان', '', !!j.multi_account) +
+        '<div class="field"><label>سقف روزانه هر کاربر</label>' +
+        '<input class="input" id="rpCap" inputmode="numeric" value="' +
+        esc(j.daily_cap == null ? '' : j.daily_cap) + '"></div>' +
+        '<div class="field"><label>فاصله گزارش مجدد همان هدف (ساعت)</label>' +
+        '<input class="input" id="rpDup" inputmode="numeric" value="' +
+        esc(j.dup_hours == null ? '' : j.dup_hours) + '"></div>' +
+        '<button class="btn primary block" type="button" id="rpSave">ذخیره تنظیمات</button>' +
+        '<div class="card"><p class="muted">امروز: ' + faNum(st.today, 0) +
+        ' گزارش • مجموع: ' + faNum(st.total, 0) + ' (' + faNum(st.ok, 0) +
+        ' موفق) • کاربران: ' + faNum(st.users, 0) + '</p></div>';
+      wireBack();
+      $('rpSave').addEventListener('click', function () {
+        admPost('/api/miniapp/admin/reporter', {
+          enabled: $('rpOn').checked, multi_account: $('rpMulti').checked,
+          daily_cap: Number($('rpCap').value) || 0,
+          dup_hours: Number($('rpDup').value) || 0
+        }, 'تنظیمات ریپورتر ذخیره شد',
+        function () { PAGES.adminReporter(); });
+      });
     });
   };
 
@@ -3243,7 +3538,11 @@
         (licenses.length ? licenses.map(function (l) {
           return '<div class="card"><span class="cmd" data-copy="' + esc(l.code || l.license || '') +
             '">' + esc(l.code || l.license || l.id) + '</span><p class="muted">' +
-            faNum(l.duration_days, 0) + ' روز • ' + esc(l.status_fa || l.status || '') + '</p></div>';
+            faNum(l.duration_days, 0) + ' روز • ' + esc(l.status_fa || l.status || '') + '</p>' +
+            '<button class="btn ghost small" type="button" data-ldeact="' +
+            esc(l.code || l.license || '') + '">غیرفعال کن</button> ' +
+            '<button class="btn danger small" type="button" data-ldel="' +
+            esc(l.code || l.license || '') + '">حذف</button></div>';
         }).join('') : '<div class="empty">لایسنسی ساخته نشده.</div>') +
         '<h2 class="sec">کد تخفیف</h2>' +
         '<div class="field"><label>درصد تخفیف</label><input class="input" id="dcPct" inputmode="numeric" value="10"></div>' +
@@ -3270,6 +3569,22 @@
           percent: Number($('dcPct').value) || 0,
           max_uses: Number($('dcMax').value) || 1
         }, 'کد تخفیف ساخته شد', reload);
+      });
+      Array.prototype.forEach.call(view.querySelectorAll('[data-ldeact]'), function (b) {
+        b.addEventListener('click', function () {
+          admPost('/api/miniapp/admin/licenses/action',
+            { action: 'deactivate', code: b.dataset.ldeact },
+            'لایسنس غیرفعال شد', reload);
+        });
+      });
+      Array.prototype.forEach.call(view.querySelectorAll('[data-ldel]'), function (b) {
+        b.addEventListener('click', function () {
+          askConfirm('حذف لایسنس', 'این لایسنس کامل حذف شود؟', function () {
+            admPost('/api/miniapp/admin/licenses/action',
+              { action: 'delete', code: b.dataset.ldel },
+              'لایسنس حذف شد', reload);
+          });
+        });
       });
       Array.prototype.forEach.call(view.querySelectorAll('[data-dt]'), function (b) {
         b.addEventListener('click', function () {
@@ -3364,7 +3679,7 @@
     apiSoft('/api/miniapp/admin/update', {}).then(function (j) {
       var info = j.info || {};
       view.innerHTML = head('آپدیت و ورژن') +
-        '<div class="card"><b>' + esc(j.version || 'CiaNet Self 𝒗₁.₁') + '</b>' +
+        '<div class="card"><b>' + esc(j.version || 'CiaNet Self ᵥ₁.₂') + '</b>' +
         '<p class="muted">' + esc(info.update_source_configured
           ? 'منبع Git برای به‌روزرسانی تنظیم شده است.'
           : 'منبع Git تنظیم نشده؛ نسخه‌های بعدی با ZIP جدید نصب می‌شوند.') + '</p>' +
@@ -3375,14 +3690,31 @@
         '<button class="btn danger block" type="button" id="upApply">اعمال آپدیت از Git</button>' +
         '<h2 class="sec">نسخه‌های قابل بازگشت</h2>' +
         ((j.rollback_versions || []).length ? j.rollback_versions.map(function (v) {
-          return '<div class="kv"><span dir="ltr">' + esc(v.name) + '</span><b>' +
-            faNum(v.size, 0) + '</b></div>';
+          return '<div class="card"><b dir="ltr">' + esc(v.name) + '</b>' +
+            '<p class="muted">' + esc(v.kind || '') + ' • ' +
+            faNum(v.size, 0) + ' بایت</p>' +
+            '<button class="btn danger block" type="button" data-rollback="' +
+            esc(v.name) + '">بازگشت به این نسخه</button></div>';
         }).join('') : '<div class="empty">نسخه پشتیبانی موجود نیست.</div>');
       wireBack();
       $('upCheck').addEventListener('click', function () { PAGES.adminUpdate(); });
       $('upAuto').addEventListener('click', function () {
         admPost('/api/miniapp/admin/update', { action: 'auto_toggle' },
           'تنظیم آپدیت خودکار عوض شد', function () { PAGES.adminUpdate(); });
+      });
+      Array.prototype.forEach.call(view.querySelectorAll('[data-rollback]'), function (b) {
+        b.addEventListener('click', function () {
+          askConfirm('بازگشت به نسخه قبلی',
+            'نسخه فعلی اول بکاپ گرفته می‌شود، بعد این نسخه اعمال و سرویس‌ها ری‌استارت می‌شوند. ادامه می‌دهی؟',
+            function () {
+              api('/api/miniapp/admin/update', { method: 'POST', body: {
+                action: 'rollback', name: b.dataset.rollback, confirm: true
+              } }).then(function (r) {
+                toast(r.message || 'Rollback انجام شد');
+                PAGES.adminUpdate();
+              }).catch(function (e) { toast(e.message); });
+            });
+        });
       });
       $('upApply').addEventListener('click', function () {
         askConfirm('آپدیت و ورژن', 'آپدیت از Git اعمال شود؟ سرویس ممکن است ری‌استارت شود.', function () {
@@ -3468,14 +3800,708 @@
     });
   };
 
+
+  /* ══ Parity pass 2: ریپورتر، ادمین هر اکانت، بکاپ ساعتی، گروهی،
+     ربات اختصاصی خودم، داشبورد نمایندگی ══ */
+  function invoiceCard(inv) {
+    inv = inv || {};
+    return '<div class="card"><p class="muted">مبلغ دقیق را به این آدرس بفرست؛ ' +
+      'بعد از تایید شبکه فعال‌سازی خودکار انجام می‌شود.</p>' +
+      kvCard({ amount: (inv.amount_usdt || inv.amount || '') + ' USDT',
+        network: inv.network || '',
+        address: inv.wallet_address || inv.address || '',
+        expires: inv.expires_at || '' },
+        { amount: 'مبلغ دقیق', network: 'شبکه', address: 'آدرس کیف پول',
+          expires: 'انقضای فاکتور' }) +
+      '<button class="btn primary block" type="button" data-inv-check="' +
+      esc(inv.id || '') + '">پرداخت کردم، بررسی کن</button></div>';
+  }
+  function wireInvoiceCheck() {
+    Array.prototype.forEach.call(view.querySelectorAll('[data-inv-check]'), function (b) {
+      b.addEventListener('click', function () {
+        api('/api/miniapp/crypto/invoices/' + b.dataset.invCheck + '/check',
+          { method: 'POST', body: {} }).then(function (j) {
+            var inv = j.invoice || {};
+            toast(inv.status === 'paid' ? 'پرداخت تایید و فعال شد'
+              : 'هنوز پرداختی دیده نشده — چند لحظه بعد دوباره بررسی کن');
+          }).catch(function (e) { toast(e.message); });
+      });
+    });
+  }
+  function networkOptions(j) {
+    var labels = j.network_labels || {};
+    return (j.networks || []).map(function (n) {
+      return '<option value="' + esc(n) + '">' +
+        esc(labels[n] || n) + '</option>';
+    }).join('');
+  }
+
+  /* ── ریپورتر: گزارش جدید + تاریخچه ── */
+  PAGES.reporter = function () {
+    loading();
+    apiSoft('/api/miniapp/reporter', {}).then(function (j) {
+      var reqs = arr(j, ['requests']);
+      var hist = arr(j, ['history']);
+      var active = reqs.filter(function (r) {
+        return r.status === 'pending' || r.status === 'running';
+      })[0];
+      var statusFa = { pending: 'در صف اجرا', running: 'در حال اجرا',
+        done: 'انجام شد', failed: 'ناموفق', stopped: 'متوقف شد' };
+      view.innerHTML = head('ریپورتر') +
+        (j.enabled ? '' :
+          '<div class="card center"><b>ریپورتر غیرفعال است</b>' +
+          '<p class="muted">این بخش فعلا توسط مدیریت غیرفعال شده است.</p></div>') +
+        kvCard({ left: faNum(j.quota_left, 0) + ' از ' + faNum(j.daily_cap, 0),
+          dup: faNum(j.dup_hours, 0) + ' ساعت',
+          multi: j.multi_account ? 'روشن' : 'خاموش' },
+          { left: 'سهمیه امروز', dup: 'فاصله گزارش مجدد همان هدف',
+            multi: 'ارسال چنداکانته همزمان' }) +
+        (active ? '<div class="card"><b>گزارش ' +
+          esc(statusFa[active.status] || active.status) + '</b>' +
+          '<p class="muted" dir="ltr">' + esc(active.target || '') + '</p>' +
+          '<p class="muted">ارسال‌شده: ' + faNum(active.sent, 0) +
+          (active.total ? ' از ' + faNum(active.total, 0) : '') + '</p>' +
+          '<button class="btn danger block" type="button" id="repStop">توقف گزارش</button>' +
+          '<button class="btn ghost block" type="button" id="repRefresh">به‌روزرسانی وضعیت</button></div>' : '') +
+        '<h2 class="sec">گزارش جدید</h2>' +
+        '<div class="field"><label>نوع هدف</label><select class="input" id="repType">' +
+        '<option value="channel">کانال</option><option value="group">گروه</option>' +
+        '<option value="user">اکانت</option></select></div>' +
+        '<div class="field"><label>هدف (@یوزرنیم، لینک یا آیدی عددی)</label>' +
+        '<input class="input" id="repTarget" dir="ltr" placeholder="@username"></div>' +
+        '<div class="field"><label>دسته گزارش</label><select class="input" id="repCat">' +
+        '<option value="scam">کلاهبرداری</option><option value="fake">جعلی</option></select></div>' +
+        '<div class="field"><label>محدوده</label><select class="input" id="repScope">' +
+        '<option value="peer">فقط خود هدف</option>' +
+        '<option value="msgs">همراه با پیام‌های اخیر (شواهد)</option></select></div>' +
+        '<p class="muted">با یک تایید، کل سهمیه باقی‌مانده امروز پشت‌سرهم روی همین هدف شلیک می‌شود و همان هدف تا پایان فاصله گزارش مجدد قابل گزارش نیست. گزارش مکرر می‌تواند موجب محدودشدن اکانت شود — با مسئولیت خودت.</p>' +
+        '<button class="btn danger block" type="button" id="repGo">ارسال گزارش</button>' +
+        '<h2 class="sec">درخواست‌های اخیر</h2>' +
+        listCards(reqs, function (r) {
+          return '<div class="card"><b dir="ltr">' + esc(r.target || '') + '</b>' +
+            '<p class="muted">' + esc(statusFa[r.status] || r.status || '') +
+            ' • ارسال‌شده ' + faNum(r.sent, 0) +
+            (r.total ? ' از ' + faNum(r.total, 0) : '') + '</p>' +
+            (r.result ? '<p class="muted">' + esc(r.result) + '</p>' : '') + '</div>';
+        }, 'درخواستی ثبت نشده.') +
+        '<h2 class="sec">تاریخچه گزارش‌ها</h2>' +
+        listCards(hist, function (r) {
+          return '<div class="kv"><span dir="ltr">' + esc(r.target || '') +
+            '</span><b>' + esc(r.status || '') + ' ×' +
+            faNum(r.report_count || 1, 0) + '</b></div>';
+        }, 'هنوز گزارشی ثبت نشده است.');
+      wireBack();
+      var stop = $('repStop'), ref = $('repRefresh');
+      if (stop) stop.addEventListener('click', function () {
+        askConfirm('ریپورتر', 'گزارش در حال اجرا متوقف شود؟', function () {
+          postForm('/api/miniapp/reporter/stop', { id: active.id },
+            'درخواست توقف ثبت شد', function () { PAGES.reporter(); });
+        });
+      });
+      if (ref) ref.addEventListener('click', function () { PAGES.reporter(); });
+      $('repGo').addEventListener('click', function () {
+        var target = $('repTarget').value.trim();
+        if (!target) { toast('هدف گزارش را وارد کن'); return; }
+        askConfirm('تایید نهایی گزارش',
+          'کل سهمیه باقی‌مانده امروز روی همین هدف شلیک شود؟', function () {
+            postForm('/api/miniapp/reporter', {
+              target_type: $('repType').value, target: target,
+              category: $('repCat').value, scope: $('repScope').value,
+              confirm: true
+            }, 'درخواست گزارش ثبت شد', function () { PAGES.reporter(); });
+          });
+      });
+    }).catch(function (e) {
+      if (!state.authError) { view.innerHTML = head('ریپورتر') + errBox(e); wireBack(); }
+    });
+  };
+
+  /* ── اشتراک گروهی ── */
+  PAGES.groupSub = function () {
+    loading();
+    apiSoft('/api/miniapp/group-sub', {}).then(function (j) {
+      var plans = arr(j, ['plans']);
+      view.innerHTML = head('اشتراک گروهی') +
+        '<p class="muted">یک پرداخت برای چند نفر با تخفیف ' +
+        faNum(j.discount_percent, 0) + '٪ — بعد از پرداخت، اشتراک تو فعال و کد لایسنس بقیه اعضا صادر می‌شود.</p>' +
+        (j.eligible ? '' : '<div class="card center"><b>' +
+          esc(j.reason || 'خرید گروهی در دسترس نیست') + '</b></div>') +
+        '<div class="field"><label>پلن پایه</label><select class="input" id="gsPlan">' +
+        plans.map(function (p) {
+          return '<option value="' + esc(p.plan) + '">' + esc(p.plan) +
+            ' • ' + faNum(p.duration_days, 0) + ' روز</option>';
+        }).join('') + '</select></div>' +
+        '<div class="field"><label>تعداد نفرات (با خودت)</label><select class="input" id="gsSeats">' +
+        (j.seats || [2, 3, 5]).map(function (s) {
+          return '<option value="' + s + '">' + faNum(s, 0) + ' نفره</option>';
+        }).join('') + '</select></div>' +
+        '<div class="card"><div class="kv"><span>مبلغ کل با تخفیف</span>' +
+        '<b id="gsTotal">—</b></div></div>' +
+        '<div class="field"><label>شبکه تتر</label><select class="input" id="gsNet">' +
+        networkOptions(j) + '</select></div>' +
+        '<button class="btn primary block" type="button" id="gsGo">ساخت فاکتور تتر</button>' +
+        '<div id="gsOut"></div>';
+      wireBack();
+      function paintTotal() {
+        var p = plans.filter(function (x) {
+          return x.plan === $('gsPlan').value;
+        })[0];
+        var total = p && p.totals ? p.totals[$('gsSeats').value] : null;
+        $('gsTotal').textContent = total
+          ? faNum(total, 0) + ' تومان (معادل تتری در فاکتور)' : '—';
+      }
+      if (plans.length) {
+        $('gsPlan').addEventListener('change', paintTotal);
+        $('gsSeats').addEventListener('change', paintTotal);
+        paintTotal();
+      }
+      $('gsGo').addEventListener('click', function () {
+        if (!j.eligible) { toast(j.reason || 'خرید گروهی در دسترس نیست'); return; }
+        api('/api/miniapp/group-sub/invoice', { method: 'POST', body: {
+          base_plan: $('gsPlan').value, seats: Number($('gsSeats').value),
+          network: $('gsNet').value
+        } }).then(function (r) {
+          $('gsOut').innerHTML = invoiceCard(r.invoice);
+          wireInvoiceCheck();
+        }).catch(function (e) { toast(e.message); });
+      });
+    }).catch(function (e) {
+      if (!state.authError) { view.innerHTML = head('اشتراک گروهی') + errBox(e); wireBack(); }
+    });
+  };
+
+  /* ── ربات اختصاصی خودم ── */
+  PAGES.dedicatedBot = function () {
+    loading();
+    apiSoft('/api/miniapp/dedicated-bot', {}).then(function (j) {
+      var bots = arr(j, ['bots']);
+      view.innerHTML = head('ربات اختصاصی من') +
+        '<p class="muted">ربات اختصاصی با توکن خودت؛ هزینه ' +
+        faNum(j.price_toman, 0) + ' تومان برای ' + faNum(j.days, 0) +
+        ' روز، پرداخت فقط با تتر و فعال‌سازی خودکار بعد از پرداخت.</p>' +
+        listCards(bots, function (b) {
+          return '<div class="card"><b>ربات #' + faNum(b.id, 0) + '</b>' +
+            '<p class="muted">' + esc(b.status || '') +
+            (b.alive ? ' • در حال اجرا' : ' • متوقف') +
+            (b.expire_date ? ' • انقضا ' + esc(b.expire_date) : '') + '</p>' +
+            '<div class="flex"><button class="btn ghost" type="button" data-mybot="toggle:' +
+            b.id + '">اجرا / توقف</button>' +
+            '<button class="btn ghost" type="button" data-mybot="health:' +
+            b.id + '">بررسی سلامت</button></div></div>';
+        }, 'هنوز ربات اختصاصی نداری.') +
+        '<h2 class="sec">ساخت ربات اختصاصی</h2>' +
+        '<div class="field"><label>توکن ربات از BotFather</label>' +
+        '<input class="input" id="dbToken" type="password" dir="ltr" placeholder="123456789:AAF..."></div>' +
+        '<div class="field"><label>آیدی عددی مالک ربات (خالی = خودت)</label>' +
+        '<input class="input" id="dbOwner" dir="ltr" inputmode="numeric"></div>' +
+        '<div class="field"><label>شبکه تتر</label><select class="input" id="dbNet">' +
+        networkOptions(j) + '</select></div>' +
+        '<button class="btn primary block" type="button" id="dbGo">ثبت و ساخت فاکتور</button>' +
+        '<div id="dbOut"></div>';
+      wireBack();
+      Array.prototype.forEach.call(view.querySelectorAll('[data-mybot]'), function (b) {
+        b.addEventListener('click', function () {
+          var parts = b.dataset.mybot.split(':');
+          function go() {
+            postForm('/api/miniapp/dedicated-bot/' + parts[1] + '/action',
+              { action: parts[0], confirm: true }, 'انجام شد',
+              function () { PAGES.dedicatedBot(); });
+          }
+          if (parts[0] === 'toggle') {
+            askConfirm('ربات اختصاصی من', 'وضعیت اجرای این ربات عوض شود؟', go);
+          } else go();
+        });
+      });
+      $('dbGo').addEventListener('click', function () {
+        var token = $('dbToken').value.trim();
+        if (!token) { toast('توکن ربات را وارد کن'); return; }
+        askConfirm('ربات اختصاصی من',
+          'درخواست ربات با این توکن ثبت و فاکتور تتر ساخته شود؟', function () {
+            api('/api/miniapp/dedicated-bot', { method: 'POST', body: {
+              token: token,
+              owner_id: Number($('dbOwner').value) || 0,
+              network: $('dbNet').value
+            } }).then(function (r) {
+              $('dbToken').value = '';
+              $('dbOut').innerHTML =
+                (r.bot_username ? '<div class="card"><b dir="ltr">@' +
+                  esc(r.bot_username) + '</b></div>' : '') +
+                invoiceCard(r.invoice);
+              wireInvoiceCheck();
+            }).catch(function (e) { toast(e.message); });
+          });
+      });
+    }).catch(function (e) {
+      if (!state.authError) { view.innerHTML = head('ربات اختصاصی من') + errBox(e); wireBack(); }
+    });
+  };
+
+  /* ── داشبورد نمایندگی ── */
+  PAGES.resellerDash = function () {
+    loading();
+    api('/api/miniapp/reseller-dashboard').then(function (j) {
+      var customers = arr(j, ['customers']);
+      var licenses = arr(j, ['licenses']);
+      view.innerHTML = head('داشبورد نمایندگی') +
+        '<div class="stat-grid">' +
+        '<div class="stat"><b>' + faNum(j.customers_count, 0) +
+        '</b><small>مشتری‌های من</small></div>' +
+        '<div class="stat"><b>' + faNum(j.active_subscriptions, 0) +
+        '</b><small>اشتراک فعال</small></div></div>' +
+        '<h2 class="sec">ساخت لایسنس اکانت</h2>' +
+        '<div class="field"><label>مدت (روز)</label><input class="input" id="rdDays" inputmode="numeric" value="30"></div>' +
+        '<div class="field"><label>تعداد استفاده هر کد</label><input class="input" id="rdUses" inputmode="numeric" value="1"></div>' +
+        '<div class="field"><label>تعداد کد</label><input class="input" id="rdCount" inputmode="numeric" value="1"></div>' +
+        '<button class="btn primary block" type="button" id="rdGo">ساخت لایسنس</button>' +
+        '<div id="rdOut"></div>' +
+        '<h2 class="sec">لایسنس‌های من</h2>' +
+        listCards(licenses, function (l) {
+          return '<div class="kv"><span class="cmd" data-copy="' +
+            esc(l.code || '') + '" dir="ltr">' + esc(l.code || '') +
+            '</span><b>' + faNum(l.duration_days, 0) + ' روز • ' +
+            faNum(l.used_count, 0) + '/' + faNum(l.max_uses, 0) + '</b></div>';
+        }, 'لایسنسی ساخته نشده.') +
+        '<h2 class="sec">مشتری‌ها و وضعیت اشتراک</h2>' +
+        '<div class="field"><input class="input" id="rdQ" placeholder="جستجوی مشتری: نام، یوزرنیم یا آیدی…"></div>' +
+        '<div id="rdCustomers"></div>';
+      wireBack(); wireCopy();
+      function paint(q) {
+        var list = customers.filter(function (c) {
+          if (!q) return true;
+          return ((c.first_name || '') + ' ' + (c.username || '') + ' ' +
+            (c.user_id || '')).toLowerCase().indexOf(q.toLowerCase()) >= 0;
+        });
+        $('rdCustomers').innerHTML = list.length ? list.map(function (c) {
+          return '<div class="card"><b>' +
+            esc(c.first_name || 'کاربر') + '</b><p class="muted">' +
+            (c.username ? '@' + esc(c.username) + ' • ' : '') +
+            'آیدی: ' + faNum(c.user_id, 0) + '</p>' +
+            '<span class="pill ' + (c.subscription_active ? 'green' : 'red') +
+            '">' + (c.subscription_active
+              ? 'اشتراک فعال' + (c.expire_date ? ' تا ' + esc(c.expire_date) : '')
+              : 'بدون اشتراک فعال') + '</span></div>';
+        }).join('') : '<div class="empty">مشتری‌ای پیدا نشد.</div>';
+      }
+      paint('');
+      $('rdQ').addEventListener('input', function () { paint($('rdQ').value.trim()); });
+      $('rdGo').addEventListener('click', function () {
+        askConfirm('داشبورد نمایندگی', 'لایسنس اکانت با این مشخصات ساخته شود؟', function () {
+          api('/api/miniapp/reseller-dashboard/licenses',
+            { method: 'POST', body: {
+              duration_days: Number($('rdDays').value) || 0,
+              max_uses: Number($('rdUses').value) || 1,
+              count: Number($('rdCount').value) || 1, confirm: true
+            } }).then(function (r) {
+              $('rdOut').innerHTML = arr(r, ['created']).map(function (l) {
+                return '<div class="card"><b class="cmd" data-copy="' +
+                  esc(l.code || '') + '" dir="ltr">' + esc(l.code || '') +
+                  '</b><p class="muted">برای کپی روی کد بزن.</p></div>';
+              }).join('');
+              wireCopy();
+              toast('لایسنس ساخته شد');
+            }).catch(function (e) { toast(e.message); });
+        });
+      });
+    }).catch(function (e) {
+      if (state.authError) return;
+      view.innerHTML = head('داشبورد نمایندگی') +
+        '<div class="card center"><b>' + esc(e.message || 'دسترسی نداری') +
+        '</b><p class="muted">مشتری‌ها و ساخت لایسنس فقط برای نماینده‌هاست.</p></div>' +
+        row(ICON.users, 'gold', 'نمایندگی', 'سطح و زیردست‌های نمایندگی', 'reseller');
+      wireBack(); wireRows();
+    });
+  };
+
+  /* ── ادمین: جزئیات هر اکانت ── */
+  function pollAdminRequest(tag, id, outEl, done) {
+    var tries = 0;
+    function tick() {
+      api('/api/miniapp/admin/accounts/' + encodeURIComponent(tag) +
+        '/requests/' + id).then(function (j) {
+          var r = j.request || {};
+          if (r.status === 'pending' || r.status === 'running') {
+            if (outEl) outEl.innerHTML =
+              '<div class="card"><p class="muted">در حال اجرا با سلف همین اکانت…</p></div>';
+            if (++tries < 40) setTimeout(tick, 2000);
+            else if (outEl) outEl.innerHTML =
+              '<div class="card"><p class="muted">هنوز نتیجه نیامده — سلف شاید خاموش است؛ بعدا دوباره بررسی کن.</p></div>';
+            return;
+          }
+          if (done) done(r);
+        }).catch(function (e) { toast(e.message); });
+    }
+    tick();
+  }
+  PAGES.adminAccount = function () {
+    if (!adminGuard()) return;
+    var tag = state.adminAccountTag;
+    if (!tag) {
+      view.innerHTML = head('اکانت سلف') +
+        '<div class="empty">اکانتی انتخاب نشده.</div>';
+      wireBack(); return;
+    }
+    loading();
+    apiSoft('/api/miniapp/admin/accounts/' + encodeURIComponent(tag), {})
+      .then(function (j) {
+        var a = j.account || {};
+        var proxy = a.proxy || {};
+        view.innerHTML = head('اکانت: ' + tag) +
+          '<div class="card"><p class="muted">کاربر: ' +
+          faNum(a.user_id, 0) + ' • مالک: ' + faNum(a.owner_user_id, 0) +
+          ' • ' + esc(a.phone || '') + '</p>' +
+          '<span class="pill ' + (a.status === 'ready' ? 'green' : 'red') +
+          '">' + esc(a.status || '') + '</span>' +
+          (a.orphan ? ' <span class="pill red">بدون مالک</span>' : '') +
+          '<button class="btn ' + (a.disabled ? 'green' : 'danger') +
+          ' block" type="button" id="aaToggle">' +
+          (a.disabled ? 'فعال‌سازی اکانت' : 'توقف کامل اکانت') +
+          '</button></div>' +
+          '<h2 class="sec">قابلیت‌ها</h2>' +
+          (a.feature_labels || []).map(function (fl) {
+            return switchRow('aaF_' + fl.key, fl.label, '',
+              !!(a.features && a.features[fl.key]));
+          }).join('') +
+          '<h2 class="sec">ظاهر: اسم پایه و فونت ساعت</h2>' +
+          '<div class="field"><label>اسم پایه</label><input class="input" id="aaName" value="' +
+          esc(a.base_name || '') + '"></div>' +
+          '<button class="btn primary block" type="button" id="aaNameGo">ذخیره اسم پایه</button>' +
+          '<div class="field"><label>فونت ساعت</label><select class="input" id="aaFont">' +
+          (a.fonts || []).map(function (f) {
+            return '<option value="' + esc(f.value) + '"' +
+              (f.value === a.current_font ? ' selected' : '') + '>' +
+              esc(f.label) + ' • ' + esc(f.sample) + '</option>';
+          }).join('') + '</select></div>' +
+          '<button class="btn primary block" type="button" id="aaFontGo">ذخیره فونت</button>' +
+          '<h2 class="sec">پروکسی اتصال</h2>' +
+          (a.proxy ? '<div class="card"><p class="muted" dir="ltr">' +
+            esc(proxy.proxy_type || '') + '://' + esc(proxy.addr || '') +
+            ':' + esc(proxy.port || '') +
+            (proxy.has_auth ? ' • با نام کاربری/رمز' : '') + '</p></div>'
+            : '<div class="empty">پروکسی تنظیم نشده است.</div>') +
+          '<div class="field"><label>نوع پروکسی</label><select class="input" id="aaProxyType">' +
+          '<option value="socks5">SOCKS5</option><option value="socks4">SOCKS4</option>' +
+          '<option value="http">HTTP</option></select></div>' +
+          '<div class="field"><label>آدرس پروکسی</label><input class="input" id="aaProxyAddr" dir="ltr"></div>' +
+          '<div class="field"><label>پورت پروکسی</label><input class="input" id="aaProxyPort" dir="ltr" inputmode="numeric"></div>' +
+          '<div class="field"><label>نام کاربری پروکسی (اختیاری)</label><input class="input" id="aaProxyUser" dir="ltr"></div>' +
+          '<div class="field"><label>رمز پروکسی (اختیاری)</label><input class="input" id="aaProxyPass" type="password" dir="ltr"></div>' +
+          '<button class="btn primary block" type="button" id="aaProxyGo">ذخیره پروکسی و ری‌استارت اکانت</button>' +
+          (a.proxy ? '<button class="btn danger block" type="button" id="aaProxyDel">حذف پروکسی</button>' : '') +
+          '<h2 class="sec">ارسال پیام با این اکانت</h2>' +
+          '<div class="field"><label>مقصد (آیدی عددی، @یوزرنیم یا me برای پیام‌های ذخیره‌شده)</label>' +
+          '<input class="input" id="aaMsgTarget" dir="ltr"></div>' +
+          '<div class="field"><label>متن پیام</label><textarea class="input" id="aaMsgText"></textarea></div>' +
+          '<button class="btn primary block" type="button" id="aaMsgGo">ارسال پیام</button>' +
+          '<div id="aaMsgOut"></div>' +
+          '<h2 class="sec">نشست‌ها و رمز دو مرحله‌ای</h2>' +
+          '<p class="muted">فقط مالک سیستم یا کاربر دارای مجوز امنیت اکانت؛ نقش ادمین به‌تنهایی کافی نیست.</p>' +
+          '<button class="btn ghost block" type="button" id="aaSessGo">نمایش نشست‌های فعال</button>' +
+          '<div id="aaSessOut"></div>' +
+          '<button class="btn danger block" type="button" id="aaSessWipe">بستن همه نشست‌های دیگر</button>' +
+          '<button class="btn ghost block" type="button" id="aaTfaStatus">وضعیت رمز دو مرحله‌ای</button>' +
+          '<div id="aaTfaOut"></div>' +
+          '<div class="field"><label>رمز فعلی دو مرحله‌ای</label><input class="input" id="aaTfaOld" type="password"></div>' +
+          '<div class="field"><label>رمز جدید دو مرحله‌ای</label><input class="input" id="aaTfaNew" type="password"></div>' +
+          '<div class="field"><label>راهنمای رمز جدید (اختیاری)</label><input class="input" id="aaTfaHint"></div>' +
+          '<button class="btn primary block" type="button" id="aaTfaChange">تغییر رمز دو مرحله‌ای</button>' +
+          '<button class="btn danger block" type="button" id="aaTfaRemove">حذف رمز دو مرحله‌ای</button>' +
+          '<div class="field"><label>ایمیل بازیابی جدید</label><input class="input" id="aaTfaEmail" dir="ltr" type="email"></div>' +
+          '<button class="btn ghost block" type="button" id="aaTfaEmailGo">تغییر ایمیل بازیابی</button>' +
+          '<button class="btn danger block" type="button" id="aaTfaReset">درخواست بازنشانی رمز (بدون رمز فعلی)</button>' +
+          '<button class="btn ghost block" type="button" id="aaTfaResetCancel">لغو درخواست بازنشانی</button>' +
+          (a.orphan
+            ? '<h2 class="sec">تعیین مالک سلف بدون مالک</h2>' +
+              '<div class="field"><label>آیدی عددی یا @یوزرنیم مالک</label>' +
+              '<input class="input" id="aaOwner" dir="ltr"></div>' +
+              '<button class="btn green block" type="button" id="aaOwnerGo">تعیین مالک</button>'
+            : '') +
+          '<h2 class="sec">حذف اکانت</h2>' +
+          '<p class="muted">حذف کامل این سلف و فایل سشن؛ برگشت ندارد.</p>' +
+          '<button class="btn danger block" type="button" id="aaDelete">حذف کامل اکانت</button>';
+        wireBack();
+        function reload() { PAGES.adminAccount(); }
+        function op(body, okMsg, after) {
+          api('/api/miniapp/admin/accounts/' + encodeURIComponent(tag) + '/op',
+            { method: 'POST', body: body }).then(function (r) {
+              toast(r.message || okMsg);
+              if (after) after(r);
+            }).catch(function (e) {
+              if (e.status === 409) {
+                askConfirm('محافظت Anti-Ban',
+                  'این اکانت شماره غیرایرانی یا نامشخص دارد و این عملیات خطرناک است. با تایید اضافه ادامه می‌دهی؟',
+                  function () {
+                    body.antiban_confirm = true;
+                    op(body, okMsg, after);
+                  });
+              } else toast(e.message);
+            });
+        }
+        function queueOp(body, outEl, render) {
+          op(body, 'درخواست ثبت شد', function (r) {
+            if (r.request && r.request.id) {
+              pollAdminRequest(tag, r.request.id, outEl, function (req) {
+                var res = req.result || {};
+                if (render) render(req, res);
+                else if (outEl) outEl.innerHTML = '<div class="card"><p>' +
+                  esc(res.message || (req.status === 'done'
+                    ? 'انجام شد.' : 'ناموفق بود.')) + '</p></div>';
+                else toast(res.message || 'انجام شد');
+              });
+            }
+          });
+        }
+        $('aaToggle').addEventListener('click', function () {
+          askConfirm('اکانت سلف',
+            a.disabled ? 'این اکانت فعال شود؟' : 'این اکانت کامل متوقف شود؟',
+            function () {
+              admPost('/api/miniapp/admin/accounts/' +
+                encodeURIComponent(tag) + '/action',
+                { action: a.disabled ? 'enable' : 'disable' },
+                'وضعیت اکانت عوض شد', reload);
+            });
+        });
+        (a.feature_labels || []).forEach(function (fl) {
+          var el = $('aaF_' + fl.key);
+          if (el) el.addEventListener('change', function (e) {
+            admPost('/api/miniapp/admin/accounts/' +
+              encodeURIComponent(tag) + '/action',
+              { action: 'toggle_feature', feature: fl.key,
+                value: e.target.checked }, 'قابلیت اکانت عوض شد', null);
+          });
+        });
+        $('aaNameGo').addEventListener('click', function () {
+          op({ action: 'set_name', base_name: $('aaName').value },
+            'اسم پایه ذخیره شد', reload);
+        });
+        $('aaFontGo').addEventListener('click', function () {
+          op({ action: 'set_font', font: $('aaFont').value },
+            'فونت ذخیره شد', reload);
+        });
+        $('aaProxyGo').addEventListener('click', function () {
+          askConfirm('پروکسی اتصال',
+            'پروکسی ذخیره و اکانت با پروکسی جدید ری‌استارت شود؟', function () {
+              op({ action: 'set_proxy',
+                proxy_type: $('aaProxyType').value,
+                addr: $('aaProxyAddr').value.trim(),
+                port: Number($('aaProxyPort').value) || 0,
+                username: $('aaProxyUser').value.trim(),
+                password: $('aaProxyPass').value },
+                'پروکسی ذخیره شد', reload);
+            });
+        });
+        var proxyDel = $('aaProxyDel');
+        if (proxyDel) proxyDel.addEventListener('click', function () {
+          askConfirm('پروکسی اتصال', 'پروکسی حذف و اکانت بدون پروکسی ری‌استارت شود؟',
+            function () {
+              op({ action: 'remove_proxy', confirm: true },
+                'پروکسی حذف شد', reload);
+            });
+        });
+        $('aaMsgGo').addEventListener('click', function () {
+          var target = $('aaMsgTarget').value.trim();
+          var text = $('aaMsgText').value;
+          if (!target || !text.trim()) { toast('مقصد و متن پیام را وارد کن'); return; }
+          askConfirm('ارسال پیام با این اکانت',
+            'این پیام از طرف همین اکانت سلف ارسال شود؟', function () {
+              queueOp({ action: 'send_message', target: target, text: text },
+                $('aaMsgOut'));
+            });
+        });
+        $('aaSessGo').addEventListener('click', function () {
+          queueOp({ action: 'sessions_list' }, $('aaSessOut'),
+            function (req, res) {
+              var sessions = res.sessions || [];
+              $('aaSessOut').innerHTML = sessions.length
+                ? sessions.map(function (s) {
+                    return '<div class="card"><label>' +
+                      (s.current ? '' :
+                        '<input type="checkbox" data-sess="' +
+                        esc(s.hash) + '"> ') +
+                      '<b>' + esc(s.device || s.app || 'دستگاه') + '</b></label>' +
+                      '<p class="muted">' + esc(s.platform || '') + ' ' +
+                      esc(s.app || '') + ' ' + esc(s.country || '') +
+                      (s.current ? ' • نشست فعلی سلف' : '') + '</p></div>';
+                  }).join('') +
+                  '<button class="btn danger block" type="button" id="aaSessKill">بستن نشست‌های انتخاب‌شده</button>'
+                : '<div class="empty">' +
+                  esc(res.message || 'نشستی پیدا نشد.') + '</div>';
+              var kill = $('aaSessKill');
+              if (kill) kill.addEventListener('click', function () {
+                var hashes = Array.prototype.map.call(
+                  view.querySelectorAll('[data-sess]:checked'),
+                  function (c) { return c.dataset.sess; });
+                if (!hashes.length) { toast('نشستی انتخاب نشده است'); return; }
+                askConfirm('نشست‌ها', 'نشست‌های انتخاب‌شده بسته شوند؟', function () {
+                  queueOp({ action: 'sessions_kill', hashes: hashes,
+                    confirm: true }, $('aaSessOut'));
+                });
+              });
+            });
+        });
+        $('aaSessWipe').addEventListener('click', function () {
+          askConfirm('نشست‌ها',
+            'همه نشست‌های دیگر این اکانت بسته شوند؟ نشست فعلی سلف می‌ماند.',
+            function () {
+              queueOp({ action: 'sessions_wipe', confirm: true },
+                $('aaSessOut'));
+            });
+        });
+        $('aaTfaStatus').addEventListener('click', function () {
+          queueOp({ action: 'tfa_status' }, $('aaTfaOut'),
+            function (req, res) {
+              $('aaTfaOut').innerHTML = '<div class="card">' +
+                (res.message ? '<p>' + esc(res.message) + '</p>' : '') +
+                kvCard({
+                  pw: res.has_password ? 'فعال' : 'غیرفعال',
+                  hint: res.hint || '—',
+                  rec: res.has_recovery ? 'دارد' : 'ندارد',
+                  email: res.email_pattern || res.login_email_pattern || '—',
+                  reset: res.pending_reset_date_local || '—'
+                }, { pw: 'رمز دو مرحله‌ای', hint: 'راهنمای رمز',
+                  rec: 'ایمیل بازیابی', email: 'الگوی ایمیل',
+                  reset: 'پایان انتظار بازنشانی' }) + '</div>';
+            });
+        });
+        $('aaTfaChange').addEventListener('click', function () {
+          askConfirm('رمز دو مرحله‌ای', 'رمز دو مرحله‌ای این اکانت عوض شود؟',
+            function () {
+              queueOp({ action: 'tfa_change', confirm: true,
+                old_password: $('aaTfaOld').value,
+                new_password: $('aaTfaNew').value,
+                hint: $('aaTfaHint').value }, $('aaTfaOut'));
+              $('aaTfaOld').value = ''; $('aaTfaNew').value = '';
+            });
+        });
+        $('aaTfaRemove').addEventListener('click', function () {
+          askConfirm('رمز دو مرحله‌ای',
+            'رمز دو مرحله‌ای این اکانت حذف شود؟ امنیت اکانت کمتر می‌شود.',
+            function () {
+              queueOp({ action: 'tfa_remove', confirm: true,
+                old_password: $('aaTfaOld').value }, $('aaTfaOut'));
+              $('aaTfaOld').value = '';
+            });
+        });
+        $('aaTfaEmailGo').addEventListener('click', function () {
+          askConfirm('ایمیل بازیابی', 'ایمیل بازیابی این اکانت عوض شود؟',
+            function () {
+              queueOp({ action: 'tfa_email',
+                old_password: $('aaTfaOld').value,
+                email: $('aaTfaEmail').value.trim() }, $('aaTfaOut'));
+              $('aaTfaOld').value = '';
+            });
+        });
+        $('aaTfaReset').addEventListener('click', function () {
+          askConfirm('بازنشانی رمز',
+            'درخواست بازنشانی رمز ثبت شود؟ بعد از دوره انتظار تلگرام رمز حذف می‌شود.',
+            function () {
+              queueOp({ action: 'tfa_reset', confirm: true }, $('aaTfaOut'));
+            });
+        });
+        $('aaTfaResetCancel').addEventListener('click', function () {
+          queueOp({ action: 'tfa_reset_cancel' }, $('aaTfaOut'));
+        });
+        var ownerGo = $('aaOwnerGo');
+        if (ownerGo) ownerGo.addEventListener('click', function () {
+          var owner = $('aaOwner').value.trim();
+          if (!owner) { toast('آیدی عددی یا یوزرنیم مالک را وارد کن'); return; }
+          askConfirm('تعیین مالک', 'این سلف به این کاربر وصل شود؟', function () {
+            op({ action: 'assign_owner', owner: owner },
+              'مالک تعیین شد', reload);
+          });
+        });
+        $('aaDelete').addEventListener('click', function () {
+          askConfirm('حذف کامل اکانت',
+            'این سلف و فایل سشنش کامل حذف شود؟ برگشت ندارد.', function () {
+              op({ action: 'delete_account', confirm: true },
+                'حذف اکانت ثبت شد', function () { back(); });
+            });
+        });
+      }).catch(function (e) {
+        if (!state.authError) {
+          view.innerHTML = head('اکانت سلف') + errBox(e); wireBack();
+        }
+      });
+  };
+
+  /* ── ادمین مالک: گروه بکاپ ساعتی سشن‌ها ── */
+  PAGES.adminSelfBackup = function () {
+    if (!ownerGuard()) return;
+    loading();
+    apiSoft('/api/miniapp/admin/self-backup', {}).then(function (j) {
+      view.innerHTML = head('بکاپ ساعتی سلف') +
+        '<p class="muted">هر ساعت سر ساعت، فایل فقط-سشن رمزگذاری‌شده سلف‌ها به این گروه ارسال می‌شود. ربات باید عضو گروه باشد.</p>' +
+        kvCard({ group: j.group_id ? String(j.group_id) : 'تنظیم نشده',
+          on: j.enabled ? 'روشن' : 'خاموش' },
+          { group: 'گروه مقصد', on: 'وضعیت بکاپ ساعتی' }) +
+        '<div class="field"><label>آیدی عددی گروه</label>' +
+        '<input class="input" id="sbGroup" dir="ltr" placeholder="-1001234567890"></div>' +
+        '<p class="muted">در مینی‌اپ فوروارد از گروه ممکن نیست؛ آیدی عددی گروه را وارد کن تا با تلگرام بررسی و ذخیره شود.</p>' +
+        '<button class="btn primary block" type="button" id="sbSet">بررسی و ذخیره گروه</button>' +
+        switchRow('sbToggle', 'بکاپ ساعتی روشن باشد', '', !!j.enabled) +
+        (j.group_id
+          ? '<button class="btn danger block" type="button" id="sbClear">حذف گروه بکاپ</button>'
+          : '');
+      wireBack();
+      function reload() { PAGES.adminSelfBackup(); }
+      $('sbSet').addEventListener('click', function () {
+        var gid = $('sbGroup').value.trim();
+        if (!gid) { toast('آیدی عددی گروه را وارد کن'); return; }
+        api('/api/miniapp/admin/self-backup', { method: 'POST', body: {
+          action: 'check', group_id: gid
+        } }).then(function (r) {
+          askConfirm('بکاپ ساعتی سلف',
+            'گروه «' + (r.title || gid) + '» مقصد بکاپ ساعتی شود؟',
+            function () {
+              admPost('/api/miniapp/admin/self-backup',
+                { action: 'set', group_id: gid, confirm: true },
+                'گروه بکاپ ساعتی ذخیره شد', reload);
+            });
+        }).catch(function (e) { toast(e.message); });
+      });
+      $('sbToggle').addEventListener('change', function (e) {
+        admPost('/api/miniapp/admin/self-backup',
+          { action: 'toggle', enabled: e.target.checked },
+          'وضعیت بکاپ ساعتی عوض شد', reload);
+      });
+      var clear = $('sbClear');
+      if (clear) clear.addEventListener('click', function () {
+        askConfirm('بکاپ ساعتی سلف', 'گروه بکاپ حذف و بکاپ ساعتی خاموش شود؟',
+          function () {
+            admPost('/api/miniapp/admin/self-backup',
+              { action: 'clear', confirm: true },
+              'گروه بکاپ حذف شد', reload);
+          });
+      });
+    });
+  };
+
   /* ── شروع ── */
+  /* دکمه «پنل ادمین» کنار دکمه روشن/تاریک: فقط وقتی سرور is_admin بدهد
+     ساخته می‌شود؛ برای کاربر عادی اصلاً در DOM نیست. با زدن، پنل کامل
+     ادمین باز می‌شود — چه سلف ادمین فعال باشد چه نباشد. */
+  function paintAdminCtl() {
+    var slot = $('adminCtlSlot');
+    if (!slot) return;
+    if (!(state.me && state.me._verified && state.me.is_admin)) {
+      slot.innerHTML = ''; return;
+    }
+    if ($('adminCtlBtn')) return;
+    var en = window.CiaUI && window.CiaUI.lang === 'en';
+    slot.innerHTML = '<button id="adminCtlBtn" type="button" aria-label="' +
+      (en ? 'Admin panel' : 'پنل ادمین') + '">' +
+      ICON.crown + '<span>' + (en ? 'Admin panel' : 'پنل ادمین') + '</span></button>';
+    $('adminCtlBtn').addEventListener('click', function () { sub('admin'); });
+  }
   function paintHeader() {
+    paintAdminCtl();
     var me = state.me || provisionalMe();
     var name = [me.first_name, me.last_name].filter(Boolean).join(' ') || 'CiaNet Self';
     $('hdrName').textContent = name;
-    $('hdrSub').innerHTML = me.self_logged_in
-      ? '<span class="on">● سلف فعال است</span>'
-      : '<span class="off">● سلف فعال نیست</span>';
+    $('hdrSub').innerHTML = (me.is_admin
+      ? '<span class="on">● ادمین — دسترسی کامل</span>'
+      : me.self_logged_in
+        ? '<span class="on">● سلف فعال است</span>'
+        : '<span class="off">● سلف فعال نیست</span>');
     $('hdrAvatar').innerHTML = avatarInner(me, name);
   }
   $('bell').addEventListener('click', function () { sub('notifications'); });

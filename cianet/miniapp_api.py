@@ -28,8 +28,10 @@ Contents:
 No secrets are logged or returned by anything in this module.
 """
 
+import base64
 import hashlib
 import hmac
+import os
 import ipaddress
 import json
 import sqlite3
@@ -630,6 +632,50 @@ def wrap_format_html(text, mode):
     return body
 
 
+def markdown_to_blockquote_html(text, expandable=True):
+    """Bot message -> Telegram expandable blockquote (blue quote block).
+
+    Converts the project's markdown-ish bot text (**bold**, `code`,
+    [label](url)) to safe HTML and wraps the WHOLE message in
+    <blockquote expandable> so edit/delete logs and other bot
+    deliveries render as the highlighted quoted block. User text is
+    escaped first, so a logged message can never inject entities.
+    """
+    import html as _html
+    import re as _re
+    body = _html.escape(str(text or ""))
+    body = _re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
+                   r'<a href="\2">\1</a>', body)
+    body = _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", body, flags=_re.S)
+    body = _re.sub(r"`([^`]+)`", r"<code>\1</code>", body)
+    tag = "blockquote expandable" if expandable else "blockquote"
+    return "<{0}>{1}</blockquote>".format(tag, body)
+
+
+def info_card_text(name, user_id, username=None, phone=None, bio=None,
+                   photo_count=None, status=None, is_premium=False):
+    """Premium .اطلاعات card text (username WITHOUT @, phone hidden
+    unless Telegram/DB actually provided it)."""
+    uname = str(username or "").lstrip("@").strip()
+    lines = [
+        "🪪 **اطلاعات کاربر**",
+        "━━━━━━━━━━━━━━",
+        f"👤 **نام:** {name or '—'}",
+        f"🆔 **آیدی عددی:** `{user_id}`",
+        f"🔖 **یوزرنیم:** {uname if uname else 'ندارد'}",
+        f"📱 **شماره:** {phone if phone else 'مخفی 🔒'}",
+    ]
+    if photo_count is not None:
+        lines.append(f"🖼️ **عکس پروفایل:** {photo_count} عکس")
+    if status:
+        lines.append(f"🟢 **وضعیت:** {status}")
+    if is_premium:
+        lines.append("⭐ **تلگرام پرمیوم:** دارد")
+    lines.append(f"📝 **بیو:**\n{bio if bio else '—'}")
+    lines.append("━━━━━━━━━━━━━━")
+    return "\n".join(lines)
+
+
 # ─── ترجمه خودکار خروجی + ترجمه ریپلای (2026-12-11) ────────────────
 # یک state مشترک و ماندگار برای هر سه جا (مینی‌اپ، دکمه پنل، دستور):
 # enabled = ترجمه خودکار پیام‌های ارسالی در همه چت‌ها، out_lang =
@@ -774,9 +820,19 @@ def ensure_copy_tracker_tables(db_path):
             "  old_text TEXT,"
             "  new_text TEXT,"
             "  media_type TEXT,"
-            "  created_at TEXT"
+            "  created_at TEXT,"
+            "  sender_username TEXT,"
+            "  chat_title TEXT,"
+            "  chat_username TEXT"
             ")"
         )
+        # مهاجرت جدول‌های قدیمی tracker_log (ستون‌های تازه .پیام حذف کرده)
+        _cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(tracker_log)")}
+        for _c in ("sender_username", "chat_title", "chat_username"):
+            if _c not in _cols:
+                conn.execute(
+                    f"ALTER TABLE tracker_log ADD COLUMN {_c} TEXT")
 
 
 def _copy_row(row):
@@ -1432,7 +1488,8 @@ TRACKER_LOG_MAX_PER_USER = 200
 
 def add_tracker_log(db_path, user_id, kind, chat_id=None, sender_id=None,
                     sender_name="", old_text="", new_text="",
-                    media_type=None):
+                    media_type=None, sender_username="", chat_title="",
+                    chat_username=""):
     """Store one deleted/edited previous-version entry for the Mini App
     log view. Keeps only the newest TRACKER_LOG_MAX_PER_USER rows."""
     if kind not in ("deleted", "edited"):
@@ -1441,14 +1498,17 @@ def add_tracker_log(db_path, user_id, kind, chat_id=None, sender_id=None,
     with _connect(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO tracker_log (user_id, kind, chat_id, sender_id,"
-            " sender_name, old_text, new_text, media_type, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+            " sender_name, old_text, new_text, media_type, created_at,"
+            " sender_username, chat_title, chat_username)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)",
             (int(user_id), kind,
              int(chat_id) if chat_id is not None else None,
              int(sender_id) if sender_id is not None else None,
              str(sender_name or "")[:200],
              str(old_text or "")[:4000], str(new_text or "")[:4000],
-             media_type))
+             media_type, str(sender_username or "").lstrip("@")[:100],
+             str(chat_title or "")[:200],
+             str(chat_username or "").lstrip("@")[:100]))
         conn.execute(
             "DELETE FROM tracker_log WHERE user_id = ? AND id NOT IN"
             " (SELECT id FROM tracker_log WHERE user_id = ?"
@@ -1469,7 +1529,66 @@ def list_tracker_log(db_path, user_id, limit=50):
         "sender_id": r["sender_id"], "sender_name": r["sender_name"],
         "old_text": r["old_text"], "new_text": r["new_text"],
         "media_type": r["media_type"], "created_at": r["created_at"],
+        "sender_username": r["sender_username"],
+        "chat_title": r["chat_title"],
+        "chat_username": r["chat_username"],
     } for r in rows]
+
+
+def deleted_messages_for_sender(db_path, user_id, sender_id, limit=10):
+    """Deleted messages of ONE sender from the anti-delete log
+    (newest first) — backs the reply command `.پیام حذف کرده`."""
+    ensure_copy_tracker_tables(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM tracker_log WHERE user_id = ?"
+            " AND kind = 'deleted' AND sender_id = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (int(user_id), int(sender_id),
+             max(1, min(int(limit), 50)))).fetchall()
+    return [{
+        "id": r["id"], "chat_id": r["chat_id"],
+        "sender_id": r["sender_id"], "sender_name": r["sender_name"],
+        "sender_username": r["sender_username"],
+        "chat_title": r["chat_title"],
+        "chat_username": r["chat_username"],
+        "old_text": r["old_text"], "media_type": r["media_type"],
+        "created_at": r["created_at"],
+    } for r in rows]
+
+
+def deleted_messages_text(rows, sender_name="", sender_id=None,
+                          sender_username=""):
+    """Premium quote text for `.پیام حذف کرده` (empty rows -> '')."""
+    if not rows:
+        return ""
+    name = sender_name or rows[0].get("sender_name") or "—"
+    uname = (sender_username
+             or rows[0].get("sender_username") or "").lstrip("@")
+    lines = [
+        "🗑️ **پیام‌های حذف‌شده کاربر**",
+        "━━━━━━━━━━━━━━",
+        f"👤 **نام:** {name}",
+        f"🔖 **یوزرنیم:** {uname if uname else 'ندارد'}",
+        f"🆔 **آیدی عددی:** `{sender_id or rows[0].get('sender_id')}`",
+        f"📨 **تعداد:** {len(rows)} پیام حذف‌شده",
+        "",
+    ]
+    for i, r in enumerate(rows, 1):
+        where = r.get("chat_title") or (
+            "چت خصوصی (پیوی)" if r.get("chat_id") == r.get("sender_id")
+            else "گروه")
+        if r.get("chat_username"):
+            where += f" | یوزرنیم گروه: {r['chat_username'].lstrip('@')}"
+        lines.append(f"**{i}.** 📍 {where}")
+        if r.get("created_at"):
+            lines.append(f"🕒 {r['created_at']}")
+        txt = (r.get("old_text") or "").strip()
+        media = r.get("media_type")
+        lines.append(txt or (f"[{media or 'رسانه'} حذف‌شده]"))
+        lines.append("")
+    lines.append("━━━━━━━━━━━━━━")
+    return "\n".join(lines).strip()
 
 
 def clear_tracker_log(db_path, user_id):
@@ -1542,6 +1661,35 @@ def set_presence_mode(db_path, user_id, mode):
             " updated_at = excluded.updated_at",
             (int(user_id), canonical))
     return canonical
+
+
+def get_presence_mode_for_ids(db_path, user_ids):
+    """Latest presence mode among all ids of one self account.
+
+    Mini App/helper write keyed by the sender id, while the selfbot
+    owner may be a different id (owner vs Telegram account id) —
+    reading only the first owner id made the toggle do nothing.
+    """
+    ids = []
+    for v in (user_ids or []):
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            continue
+        if v and v not in ids:
+            ids.append(v)
+    if not ids:
+        return None
+    try:
+        ensure_presence_table(db_path)
+        with _connect(db_path) as conn:
+            rows = conn.execute(
+                "SELECT mode, updated_at FROM user_presence_settings"
+                " WHERE user_id IN (%s) ORDER BY updated_at DESC, rowid DESC"
+                % ",".join("?" * len(ids)), ids).fetchall()
+        return normalize_presence_mode(rows[0]["mode"]) if rows else None
+    except Exception:
+        return None
 
 
 # ─── User-editable enemy/friend reply texts ─────────────────────────
@@ -2758,64 +2906,476 @@ def fetch_ip_info(ip=None):
     return info
 
 
-# ─── Internet speed test (server side, for panel / dot command) ─────
-# Mini App measures the *user's* connection against this server via
-# /api/miniapp/speedtest/* ; panel & .تست سرعت measure the *server's*
-# connection against Cloudflare's public speed endpoints and label it
-# honestly as server speed. Never raises.
-def run_server_speed_test(download_bytes=10_000_000,
-                          upload_bytes=5_000_000):
-    import urllib.request as _rq
-    out = {"ok": False, "ping_ms": None, "jitter_ms": None,
-           "download_mbps": None, "upload_mbps": None,
-           "server": "Cloudflare", "updated_at": int(time.time())}
-    # ping: several tiny requests, min + jitter
-    _times = []
-    for _ in range(5):
+# ─── Internet speed test: Mini App only ─────────────────────
+# Speed is measured client-side in the Mini App (the user's own
+# phone/connection) via /api/miniapp/speedtest/* in web_panel.py.
+# There is deliberately no server-side speed test: the bot panel
+# has no speed button and `.تست سرعت` only redirects to the
+# Mini App.
+
+
+# ─── Reporter + admin per-account queues (parity pass 2, 2026-12-12) ──
+# The Mini App backend normally runs in its own service, separate from
+# the selfbot process that owns the Telethon clients. Live-account
+# actions therefore go through shared-DB queues (same pattern as the
+# copy/delete queues above) and are claimed/executed by the account's
+# own SelfBot; the Mini App polls the row for the real result and
+# never claims success on enqueue alone.
+#
+# Secret payloads (2FA passwords) are NEVER stored plaintext: they are
+# Fernet-encrypted with a key derived from a server secret both
+# services already share via env (CIANET_BACKUP_PASS, else a bot
+# token), wiped from the row the moment the selfbot claims it, and
+# the row expires. Without any shared secret the enqueue fails closed.
+
+REPORTER_TARGET_TYPES = ("channel", "group", "user")
+REPORTER_CATEGORIES = ("scam", "fake")
+REPORTER_SCOPES = ("peer", "msgs")
+
+ADMIN_ACCOUNT_ACTIONS = (
+    "send_message", "sessions_list", "sessions_kill", "sessions_wipe",
+    "tfa_status", "tfa_change", "tfa_remove", "tfa_email",
+    "tfa_reset", "tfa_reset_cancel",
+)
+# Actions whose payload carries a secret (2FA password) — encrypted.
+ADMIN_ACCOUNT_SECRET_ACTIONS = ("tfa_change", "tfa_remove", "tfa_email")
+
+
+def _queue_secret_key():
+    for name in ("CIANET_BACKUP_PASS", "ADMIN_BOT_TOKEN",
+                 "HELPER_BOT_TOKEN"):
+        v = os.environ.get(name, "").strip()
+        if v:
+            return base64.urlsafe_b64encode(
+                hashlib.sha256(("cianet-miniapp-queue:" + v).encode())
+                .digest())
+    return None
+
+
+def _queue_secret_raw_key():
+    for name in ("CIANET_BACKUP_PASS", "ADMIN_BOT_TOKEN",
+                 "HELPER_BOT_TOKEN"):
+        v = os.environ.get(name, "").strip()
+        if v:
+            return hashlib.sha256(
+                ("cianet-miniapp-queue:" + v).encode()).digest()
+    return None
+
+
+def _hmac_ctr_crypt(enc_key, nonce, data):
+    out = bytearray()
+    counter = 0
+    while len(out) < len(data):
+        out += hmac.new(enc_key, nonce + counter.to_bytes(8, "big"),
+                        hashlib.sha256).digest()
+        counter += 1
+    return bytes(a ^ b for a, b in zip(data, out))
+
+
+def encrypt_queue_secret(payload):
+    """Encrypt a dict for a queue row. Raises ValueError when no shared
+    server secret is configured (fail closed, never plaintext).
+    Fernet when the cryptography package is present; otherwise a
+    stdlib HMAC-CTR + encrypt-then-MAC construction (same code both
+    sides, random nonce, constant-time tag check, 15-minute TTL)."""
+    raw_key = _queue_secret_raw_key()
+    if raw_key is None:
+        raise ValueError(
+            "رمزنگاری صف در دسترس نیست (CIANET_BACKUP_PASS یا توکن ربات "
+            "در محیط سرویس پنل تنظیم نشده) — این کار را از ربات انجام بده.")
+    body = json.dumps({"ts": int(time.time()),
+                       "data": payload or {}}).encode("utf-8")
+    try:
+        from cryptography.fernet import Fernet
+        return Fernet(base64.urlsafe_b64encode(raw_key)).encrypt(
+            body).decode("ascii")
+    except ImportError:
+        pass
+    enc_key = hmac.new(raw_key, b"enc", hashlib.sha256).digest()
+    mac_key = hmac.new(raw_key, b"mac", hashlib.sha256).digest()
+    nonce = os.urandom(16)
+    cipher = _hmac_ctr_crypt(enc_key, nonce, body)
+    tag = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
+    return "v1." + base64.urlsafe_b64encode(
+        nonce + tag + cipher).decode("ascii")
+
+
+def decrypt_queue_secret(token):
+    raw_key = _queue_secret_raw_key()
+    if raw_key is None or not token:
+        return None
+    token = str(token)
+    try:
+        if token.startswith("v1."):
+            blob = base64.urlsafe_b64decode(token[3:].encode("ascii"))
+            nonce, tag, cipher = blob[:16], blob[16:48], blob[48:]
+            mac_key = hmac.new(raw_key, b"mac", hashlib.sha256).digest()
+            expect = hmac.new(mac_key, nonce + cipher,
+                              hashlib.sha256).digest()
+            if not hmac.compare_digest(tag, expect):
+                return None
+            enc_key = hmac.new(raw_key, b"enc", hashlib.sha256).digest()
+            raw = _hmac_ctr_crypt(enc_key, nonce, cipher)
+        else:
+            from cryptography.fernet import Fernet
+            raw = Fernet(base64.urlsafe_b64encode(raw_key)).decrypt(
+                token.encode("ascii"), ttl=900)
+        wrapped = json.loads(raw.decode("utf-8"))
+        if not isinstance(wrapped, dict):
+            return None
+        if abs(int(time.time()) - int(wrapped.get("ts") or 0)) > 900:
+            return None
+        data = wrapped.get("data")
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def ensure_parity2_queue_tables(db_path):
+    with _connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS reporter_requests ("
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "  user_id INTEGER NOT NULL,"
+            "  target_type TEXT NOT NULL,"
+            "  target TEXT NOT NULL,"
+            "  category TEXT NOT NULL,"
+            "  scope TEXT NOT NULL DEFAULT 'peer',"
+            "  status TEXT NOT NULL DEFAULT 'pending',"
+            "  stop_requested INTEGER NOT NULL DEFAULT 0,"
+            "  sent INTEGER NOT NULL DEFAULT 0,"
+            "  failed INTEGER NOT NULL DEFAULT 0,"
+            "  total INTEGER NOT NULL DEFAULT 0,"
+            "  result TEXT,"
+            "  created_at TEXT, updated_at TEXT"
+            ")")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS admin_account_requests ("
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "  tag TEXT NOT NULL,"
+            "  actor_id INTEGER NOT NULL,"
+            "  action TEXT NOT NULL,"
+            "  payload TEXT,"
+            "  secret_enc TEXT,"
+            "  antiban_confirmed INTEGER NOT NULL DEFAULT 0,"
+            "  status TEXT NOT NULL DEFAULT 'pending',"
+            "  result TEXT,"
+            "  created_at TEXT, updated_at TEXT"
+            ")")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_admin_acct_req_tag"
+            " ON admin_account_requests(tag, status, id)")
+
+
+def _reporter_row(row):
+    return {
+        "id": row["id"], "user_id": row["user_id"],
+        "target_type": row["target_type"], "target": row["target"],
+        "category": row["category"], "scope": row["scope"],
+        "status": row["status"],
+        "stop_requested": bool(row["stop_requested"]),
+        "sent": row["sent"], "failed": row["failed"],
+        "total": row["total"], "result": row["result"],
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+
+
+def enqueue_reporter_request(db_path, user_id, target_type, target,
+                             category, scope="peer"):
+    """Queue one reporter burst. Busy guard: one active burst per user
+    (same as the bot). Raises ValueError with a Persian reason."""
+    tt = str(target_type or "").strip().lower()
+    cat = str(category or "").strip().lower()
+    sc = str(scope or "peer").strip().lower()
+    tgt = str(target or "").strip()
+    if tt not in REPORTER_TARGET_TYPES:
+        raise ValueError("نوع هدف نامعتبر است (کانال/گروه/اکانت)")
+    if cat not in REPORTER_CATEGORIES:
+        raise ValueError("دسته گزارش نامعتبر است (کلاهبرداری/جعلی)")
+    if sc not in REPORTER_SCOPES:
+        raise ValueError("محدوده گزارش نامعتبر است")
+    if tt == "user":
+        sc = "peer"
+    if not tgt or len(tgt) > 200:
+        raise ValueError("هدف گزارش را وارد کن (@یوزرنیم، لینک یا آیدی عددی)")
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         try:
-            _t0 = time.perf_counter()
-            with _rq.urlopen(
-                    "https://speed.cloudflare.com/__down?bytes=0",
-                    timeout=10) as _r:
-                _r.read()
-            _times.append((time.perf_counter() - _t0) * 1000)
+            busy = conn.execute(
+                "SELECT id FROM reporter_requests WHERE user_id = ? AND"
+                " status IN ('pending','running') LIMIT 1",
+                (int(user_id),)).fetchone()
+            if busy:
+                conn.execute("ROLLBACK")
+                raise ValueError(
+                    "یک گزارش در حال اجراست — صبر کن تمام شود یا متوقفش کن.")
+            cur = conn.execute(
+                "INSERT INTO reporter_requests (user_id, target_type,"
+                " target, category, scope, status, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 'pending', datetime('now'),"
+                " datetime('now'))",
+                (int(user_id), tt, tgt, cat, sc))
+            row = conn.execute(
+                "SELECT * FROM reporter_requests WHERE id = ?",
+                (cur.lastrowid,)).fetchone()
+            conn.execute("COMMIT")
+        except ValueError:
+            raise
         except Exception:
-            pass
-    if _times:
-        out["ping_ms"] = round(min(_times), 1)
-        out["jitter_ms"] = round(max(_times) - min(_times), 1)
-    # download
+            conn.execute("ROLLBACK")
+            raise
+    return _reporter_row(row)
+
+
+def list_reporter_requests(db_path, user_id, limit=10):
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM reporter_requests WHERE user_id = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (int(user_id), max(1, min(int(limit), 50)))).fetchall()
+    return [_reporter_row(r) for r in rows]
+
+
+def claim_next_reporter_request(db_path, user_ids):
+    ids = [int(u) for u in (user_ids or []) if u]
+    if not ids:
+        return None
+    ensure_parity2_queue_tables(db_path)
+    marks = ",".join("?" * len(ids))
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT * FROM reporter_requests WHERE user_id IN (%s)"
+                " AND status = 'pending' ORDER BY id ASC LIMIT 1" % marks,
+                ids).fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            conn.execute(
+                "UPDATE reporter_requests SET status = 'running',"
+                " updated_at = datetime('now') WHERE id = ?", (row["id"],))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    claimed = _reporter_row(row)
+    claimed["status"] = "running"
+    return claimed
+
+
+def reporter_stop_requested(db_path, request_id):
     try:
-        _t0 = time.perf_counter(); _got = 0
-        with _rq.urlopen(
-                "https://speed.cloudflare.com/__down?bytes="
-                + str(int(download_bytes)), timeout=30) as _r:
-            while True:
-                _chunk = _r.read(262144)
-                if not _chunk:
-                    break
-                _got += len(_chunk)
-        _dt = max(time.perf_counter() - _t0, 0.001)
-        if _got:
-            out["download_mbps"] = round(_got * 8 / _dt / 1e6, 2)
-            out["download_bytes"] = _got
+        ensure_parity2_queue_tables(db_path)
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT stop_requested, status FROM reporter_requests"
+                " WHERE id = ?", (int(request_id),)).fetchone()
+        return bool(row and (row["stop_requested"]
+                             or row["status"] == "stopped"))
+    except Exception:
+        return False
+
+
+def request_reporter_stop(db_path, user_id, request_id=None):
+    """Cancel a pending burst or flag a running one to stop.
+    Returns the updated row dict or None."""
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if request_id:
+                row = conn.execute(
+                    "SELECT * FROM reporter_requests WHERE id = ? AND"
+                    " user_id = ?", (int(request_id),
+                                      int(user_id))).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM reporter_requests WHERE user_id = ?"
+                    " AND status IN ('pending','running')"
+                    " ORDER BY id DESC LIMIT 1",
+                    (int(user_id),)).fetchone()
+            if row is None or row["status"] not in ("pending", "running"):
+                conn.execute("ROLLBACK")
+                return None
+            if row["status"] == "pending":
+                conn.execute(
+                    "UPDATE reporter_requests SET status = 'stopped',"
+                    " stop_requested = 1, result = ?,"
+                    " updated_at = datetime('now') WHERE id = ?",
+                    ("قبل از شروع متوقف شد.", row["id"]))
+            else:
+                conn.execute(
+                    "UPDATE reporter_requests SET stop_requested = 1,"
+                    " updated_at = datetime('now') WHERE id = ?",
+                    (row["id"],))
+            row = conn.execute(
+                "SELECT * FROM reporter_requests WHERE id = ?",
+                (row["id"],)).fetchone()
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    return _reporter_row(row)
+
+
+def update_reporter_progress(db_path, request_id, sent, failed, total):
+    try:
+        ensure_parity2_queue_tables(db_path)
+        with _connect(db_path) as conn:
+            conn.execute(
+                "UPDATE reporter_requests SET sent = ?, failed = ?,"
+                " total = ?, updated_at = datetime('now') WHERE id = ?",
+                (int(sent), int(failed), int(total), int(request_id)))
     except Exception:
         pass
-    # upload
+
+
+def finish_reporter_request(db_path, request_id, status, result="",
+                            sent=0, failed=0, total=0):
+    if status not in ("done", "failed", "stopped"):
+        status = "failed"
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE reporter_requests SET status = ?, result = ?,"
+            " sent = ?, failed = ?, total = ?,"
+            " updated_at = datetime('now') WHERE id = ?",
+            (status, str(result or "")[:1000], int(sent), int(failed),
+             int(total), int(request_id)))
+
+
+def _admin_acct_row(row, include_secret=False):
     try:
-        _payload = b"\0" * int(upload_bytes)
-        _req = _rq.Request("https://speed.cloudflare.com/__up",
-                           data=_payload, method="POST",
-                           headers={"Content-Type":
-                                    "application/octet-stream"})
-        _t0 = time.perf_counter()
-        with _rq.urlopen(_req, timeout=30) as _r:
-            _r.read()
-        _dt = max(time.perf_counter() - _t0, 0.001)
-        out["upload_mbps"] = round(len(_payload) * 8 / _dt / 1e6, 2)
-        out["upload_bytes"] = len(_payload)
-    except Exception:
-        pass
-    out["ok"] = any(out.get(k) is not None for k in
-                    ("ping_ms", "download_mbps", "upload_mbps"))
+        payload = json.loads(row["payload"] or "{}")
+    except (TypeError, ValueError):
+        payload = {}
+    try:
+        result = json.loads(row["result"] or "null")
+    except (TypeError, ValueError):
+        result = row["result"]
+    out = {
+        "id": row["id"], "tag": row["tag"], "actor_id": row["actor_id"],
+        "action": row["action"], "payload": payload,
+        "antiban_confirmed": bool(row["antiban_confirmed"]),
+        "status": row["status"], "result": result,
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+    if include_secret:
+        out["secret_enc"] = row["secret_enc"]
     return out
+
+
+def enqueue_admin_account_request(db_path, tag, actor_id, action,
+                                  payload=None, secret=None,
+                                  antiban_confirmed=False):
+    """Queue a live-account admin action for that tag's SelfBot.
+    ``secret`` (2FA passwords) is Fernet-encrypted, never plaintext."""
+    act = str(action or "").strip().lower()
+    if act not in ADMIN_ACCOUNT_ACTIONS:
+        raise ValueError("عملیات نامعتبر است")
+    secret_enc = None
+    if secret:
+        secret_enc = encrypt_queue_secret(secret)
+    elif act in ADMIN_ACCOUNT_SECRET_ACTIONS:
+        raise ValueError("اطلاعات لازم برای این عملیات کامل نیست")
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO admin_account_requests (tag, actor_id, action,"
+            " payload, secret_enc, antiban_confirmed, status,"
+            " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?,"
+            " 'pending', datetime('now'), datetime('now'))",
+            (str(tag), int(actor_id), act,
+             json.dumps(payload or {}, ensure_ascii=False), secret_enc,
+             1 if antiban_confirmed else 0))
+        row = conn.execute(
+            "SELECT * FROM admin_account_requests WHERE id = ?",
+            (cur.lastrowid,)).fetchone()
+    return _admin_acct_row(row)
+
+
+def get_admin_account_request(db_path, request_id):
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM admin_account_requests WHERE id = ?",
+            (int(request_id),)).fetchone()
+    return _admin_acct_row(row) if row else None
+
+
+def claim_next_admin_account_request(db_path, tag):
+    """Claim oldest pending request for this tag; the encrypted secret
+    is wiped from the row at claim time and returned only to the
+    claiming selfbot. Stale running rows (>15m) fail closed."""
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                "UPDATE admin_account_requests SET status = 'failed',"
+                " secret_enc = NULL, result = ?,"
+                " updated_at = datetime('now') WHERE tag = ? AND"
+                " status = 'running' AND"
+                " updated_at < datetime('now', '-15 minutes')",
+                (json.dumps({"ok": False, "error":
+                             "عملیات نیمه‌کاره ماند (ری‌استارت سرویس) — "
+                             "دوباره تلاش کن."}, ensure_ascii=False),
+                 str(tag)))
+            row = conn.execute(
+                "SELECT * FROM admin_account_requests WHERE tag = ? AND"
+                " status = 'pending' ORDER BY id ASC LIMIT 1",
+                (str(tag),)).fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            conn.execute(
+                "UPDATE admin_account_requests SET status = 'running',"
+                " secret_enc = NULL, updated_at = datetime('now')"
+                " WHERE id = ?", (row["id"],))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    return _admin_acct_row(row, include_secret=True)
+
+
+def finish_admin_account_request(db_path, request_id, ok, result=None):
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE admin_account_requests SET status = ?, result = ?,"
+            " secret_enc = NULL, updated_at = datetime('now')"
+            " WHERE id = ?",
+            ("done" if ok else "failed",
+             json.dumps(result or {}, ensure_ascii=False)[:8000],
+             int(request_id)))
+
+
+def claim_any_reporter_request(db_path):
+    """Claim oldest pending reporter burst regardless of owner — used
+    only when the owner's multi-account switch is on (bot parity: the
+    burst fires from running system accounts even if the requester's
+    own self is off). Atomic, so exactly one selfbot wins."""
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT * FROM reporter_requests WHERE status = 'pending'"
+                " ORDER BY id ASC LIMIT 1").fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            conn.execute(
+                "UPDATE reporter_requests SET status = 'running',"
+                " updated_at = datetime('now') WHERE id = ?", (row["id"],))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    claimed = _reporter_row(row)
+    claimed["status"] = "running"
+    return claimed

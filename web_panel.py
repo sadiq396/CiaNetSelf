@@ -2,7 +2,7 @@
 web_panel.py — CiaNet Self Mini App Backend (FastAPI)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-بک‌اند مینی‌اپ CiaNet Self 𝒗₁.₁: فقط APIهای /api/miniapp/* (ورود با
+بک‌اند مینی‌اپ CiaNet Self ᵥ₁.₂: فقط APIهای /api/miniapp/* (ورود با
 هویت تلگرام، بدون رمز) و /api/health. مدیریت کامل داخل مینی‌اپ
 (بخش ادمین) و ربات ادمین است. ریشه‌ی دامنه و مسیرهای قدیمی به
 /miniapp/ ریدایرکت می‌شوند.
@@ -101,7 +101,7 @@ SAAS_DB = _main().DB_PATH if hasattr(_main(), 'DB_PATH') else (DATA_DIR / "saas.
 app = FastAPI(
     title="CiaNet Self Mini App API",
     description="Backend API for the CiaNet Self Mini App",
-    version="1.1.0",
+    version="1.2.0",
     # v2.14.2 (T4 deviation / §13.8): کنترلِ مستندِ PANEL_DOCS_ENABLED که
     # در v2.14.0 ادعا شده بود ولی پیاده نشده بود — حالا با 0 شدنِ env،
     # docs/redoc/openapi همه غیرفعال می‌شوند.
@@ -372,6 +372,7 @@ _MINIAPP_SELF_CONTROL_PREFIXES = (
     "/api/miniapp/presence", "/api/miniapp/reply-texts",
     "/api/miniapp/kw-reply", "/api/miniapp/scheduled",
     "/api/miniapp/story-save", "/api/miniapp/group-stats",
+    "/api/miniapp/group-admins",
     "/api/miniapp/settings-backup", "/api/miniapp/offline-reply",
     "/api/miniapp/keyword-alerts", "/api/miniapp/self-toggle",
     "/api/miniapp/profile", "/api/miniapp/connection-mode",
@@ -385,6 +386,19 @@ _MINIAPP_SELF_CONTROL_PREFIXES = (
     "/api/miniapp/p2/enemies", "/api/miniapp/p2/enemy-reply",
     "/api/miniapp/p2/stats", "/api/miniapp/p2/tags",
     "/api/miniapp/p2/keyword-alerts",
+    # Panel-locked account features (helper panel + main-bot menu lock
+    # these until activation; Mini App must lock the same set — wallet,
+    # tickets, market, help, redeem, license activation and self-login
+    # stay open so an inactive user can subscribe/support/activate).
+    "/api/miniapp/tabchi",
+    "/api/miniapp/p2/giveaway", "/api/miniapp/p2/wheel",
+    "/api/miniapp/p2/reseller", "/api/miniapp/p2/weekly-report",
+    "/api/miniapp/p2/xp", "/api/miniapp/p2/leaderboard",
+    # Parity pass 2: reporter + own dedicated bot + reseller dashboard
+    # are panel-locked account features. Group-subscription purchase
+    # stays OPEN (like wallet) — its buyers have no subscription yet.
+    "/api/miniapp/reporter", "/api/miniapp/dedicated-bot",
+    "/api/miniapp/reseller-dashboard",
 )
 
 
@@ -395,6 +409,49 @@ def _miniapp_path_needs_activation(path: str, method: str = "GET") -> bool:
         return (method or "GET").upper() != "GET"
     return any(path == p or path.startswith(p + "/")
                for p in _MINIAPP_SELF_CONTROL_PREFIXES)
+
+
+def _miniapp_admin_ids(m) -> set:
+    """Admin/owner Telegram IDs for the Mini App, read LIVE.
+
+    ADMIN_ID (env) is the admin: when that user enters the Mini App
+    they get the full «پنل ادمین»; everyone else sees no trace of it.
+    Read dynamically (os.environ first, then the module value captured
+    at import, then the project/.env files) because the panel service
+    may start before/without EnvironmentFile — a stale import-time
+    ADMIN_ID=0 silently hid the admin panel from the real admin.
+    Only the two ID keys are read from env files, never secrets.
+    """
+    ids = set()
+    def _add(raw):
+        for part in str(raw or "").replace(";", ",").split(","):
+            part = part.strip().strip('"').strip("'")
+            if part.isdigit() and int(part) > 0:
+                ids.add(int(part))
+    import os as _os
+    _add(_os.environ.get("ADMIN_ID"))
+    _add(_os.environ.get("OWNER_IDS"))
+    _add(getattr(m, "ADMIN_ID", 0))
+    _add(getattr(m, "OWNER_ID", 0))
+    for _oid in (getattr(m, "OWNER_IDS", set()) or set()):
+        _add(_oid)
+    # Always merge the env files too: a non-empty OWNER_IDS (env or
+    # module) must not hide an ADMIN_ID that only exists in .env —
+    # that hid «پنل ادمین» from the real admin while other owners
+    # were recognised. Only the two ID keys are read, never secrets.
+    for cand in (_PROJECT_DIR / ".env", Path("/etc/cianet.env"),
+                 Path("/etc/selfbot.env")):
+        try:
+            if not cand.is_file():
+                continue
+            for line in cand.read_text(encoding="utf-8",
+                                       errors="ignore").splitlines():
+                line = line.strip()
+                if line.startswith(("ADMIN_ID=", "OWNER_IDS=")):
+                    _add(line.split("=", 1)[1])
+        except Exception:
+            pass
+    return ids
 
 
 def _miniapp_auth(request: Request) -> dict:
@@ -431,10 +488,13 @@ def _miniapp_auth(request: Request) -> dict:
         except Exception:
             pass
         role = m.get_role(uid, m.OWNER_ID)
-        admin_id = getattr(m, "ADMIN_ID", 0) or 0
-        is_owner = str(role).lower() == "owner" or bool(admin_id and uid == admin_id) \
-            or uid in (getattr(m, "OWNER_IDS", set()) or set())
-        is_admin = role in ("admin", "owner", "OWNER", "ADMIN") or (admin_id and uid == admin_id)
+        # ADMIN_ID env = admin/owner of the Mini App (full panel);
+        # DB ADMIN role also counts. Normal users: is_admin False and
+        # the UI renders no admin option at all.
+        admin_ids = _miniapp_admin_ids(m)
+        is_owner = str(role).lower() == "owner" or uid in admin_ids
+        is_admin = bool(is_owner
+                        or str(role).lower() in ("admin", "owner"))
         # Activation gate (server-side, admin exempt): self-control
         # endpoints stay locked until the self is activated, even if
         # a stale/forged client calls them directly. Wallet, tickets,
@@ -518,7 +578,7 @@ def _miniapp_self_state(uid: int) -> dict:
     reports a live runtime when this process can see one.
     """
     state = {"self_has_account": False, "self_logged_in": False,
-             "self_running": False}
+             "self_running": False, "self_enabled": False}
     try:
         m = _main()
         cfg = m.load_config()
@@ -526,33 +586,43 @@ def _miniapp_self_state(uid: int) -> dict:
         for tag, acc in mine.items():
             if not isinstance(acc, dict):
                 continue
-            try:
-                if not m.account_belongs_to(acc, tag, uid):
-                    continue
-            except Exception:
-                continue
             state["self_has_account"] = True
-            state["self_logged_in"] = True
+            # Shared on/off truth is bot_states["enabled"] — the exact
+            # key the dot command (.سلف روشن/خاموش), the bot panel
+            # toggle and the Mini App self-toggle all write. The live
+            # registry is empty in the panel service, so deriving the
+            # Mini App switch from self_running showed OFF after a
+            # dot/panel turn-on.
+            _enabled_known = False
+            try:
+                _st = m.get_all_state(tag) or {}
+                if _st.get("enabled") is not None:
+                    state["self_enabled"] = bool(_st.get("enabled"))
+                    _enabled_known = True
+            except Exception:
+                pass
             entry = getattr(m, "ACCOUNTS", {}).get(tag)
             bot = getattr(entry, "bot", None) if entry is not None else None
             if bot is not None and getattr(bot, "my_id", None):
                 state["self_running"] = True
+                if not _enabled_known and \
+                        getattr(bot, "enabled", None) is not None:
+                    state["self_enabled"] = bool(bot.enabled)
+        # Fail-closed on official mode (inside self_is_activated).
+        # ONE shared truth with the bot (config ownership incl. legacy
+        # user_id/string ids + durable DB activation record + official
+        # mode lock). Previously this re-implemented ownership strictly,
+        # so a bot-activated user showed "سلف فعال نیست" in Mini App.
+        from cianet.self_login import self_is_activated
+        state["self_logged_in"] = self_is_activated(
+            cfg, uid, _miniapp_db_path())
+        if state["self_logged_in"]:
+            state["self_has_account"] = True
+        else:
+            state["self_running"] = False
+            state["self_enabled"] = False
     except Exception:
         pass
-    # Official mode terminates the Telethon session: the config entry
-    # remains (so re-login is recognised) but the self is NOT logged
-    # in and self control stays locked until a fresh login.
-    try:
-        if state["self_has_account"] and _miniapp_api().get_connection_mode(
-                _miniapp_db_path(), uid) == "official":
-            state["self_logged_in"] = False
-            state["self_running"] = False
-    except Exception:
-        # Fail-closed: unreadable connection mode must not unlock
-        # self-control for an official-mode (session-terminated) user.
-        if state["self_has_account"]:
-            state["self_logged_in"] = False
-            state["self_running"] = False
     return state
 
 
@@ -640,6 +710,8 @@ class MiniappTicketReplyRequest(BaseModel):
     text: str = ""
     photo_base64: str = ""
     photo_name: str = ""
+    # پاسخ روی همان پیام مشخص کاربر در همین تیکت (نخ گفتگو)
+    reply_to_message_id: Optional[int] = None
 
 
 class MiniappRedeemRequest(BaseModel):
@@ -929,7 +1001,30 @@ async def miniapp_clock_get(request: Request):
                            "sample": m.apply_font("12:34", k)}
                           for k in m.FONT_CHOICES],
                 "separators": list(m.CLOCK_SEPARATORS)}
-    return _clock_payload(bot)
+    # bot_states is the shared truth (dot command / bot panel write
+    # it directly; the live bot syncs from it within seconds). Overlay
+    # it on the live payload so a just-flipped panel/dot toggle is
+    # not shown stale in the Mini App.
+    payload = _clock_payload(bot)
+    try:
+        _m = _main()
+        _raw = _m.get_all_state(_tag) or {}
+        _shared = _clock_state_payload(uid)
+        for _raw_key, _k in (("time_enabled", "clock_on"),
+                             ("bio_enabled", "bio_clock_on"),
+                             ("clock_base", "base"),
+                             ("clock_hour12", "hour12"),
+                             ("current_font", "font"),
+                             ("clock_separator", "separator"),
+                             ("clock_show_date", "show_date")):
+            if _raw.get(_raw_key) is not None and _k in _shared:
+                payload[_k] = _shared[_k]
+        if _raw.get("clock_base") is not None:
+            payload["base_label"] = _shared["base_label"]
+            payload["timezone"] = _shared["timezone"]
+    except Exception:
+        pass
+    return payload
 
 
 @app.post("/api/miniapp/clock")
@@ -1612,6 +1707,7 @@ class MiniappAdminSettingsRequest(BaseModel):
     trial_enabled: Optional[bool] = None
     trial_days: Optional[int] = None
     group_sub_enabled: Optional[bool] = None
+    group_discount_percent: Optional[int] = None
     required_chat_add: Optional[str] = None
     required_chat_remove: Optional[str] = None
 
@@ -1634,6 +1730,11 @@ async def miniapp_admin_settings_set(req: MiniappAdminSettingsRequest,
     if req.group_sub_enabled is not None:
         m.set_setting(m.GROUP_SUB_SETTING_KEY,
                       "1" if req.group_sub_enabled else "0", actor_id=actor)
+    if req.group_discount_percent is not None:
+        if not (0 <= int(req.group_discount_percent) <= 50):
+            raise HTTPException(400, "درصد تخفیف دسته‌جمعی باید ۰ تا ۵۰ باشد.")
+        m.set_setting(m.GROUP_DISCOUNT_SETTING_KEY,
+                      str(int(req.group_discount_percent)), actor_id=actor)
     if req.required_chat_add:
         uname = req.required_chat_add.strip().lstrip("@")
         chats = m.get_required_chats()
@@ -2108,14 +2209,19 @@ def _self_features_payload(uid: int) -> dict:
             st = m.get_all_state(tag) or {}
         except Exception:
             st = {}
-    # اگر نمونه‌ی زنده در همین پروسه هست، مقدار واقعی خودش ملاک است.
+    # bot_states ملاک مشترک است (دکمه پنل/دستور نقطه‌دار مستقیم
+    # همان را می‌نویسند و سلف زنده ظرف چند ثانیه همگام می‌شود)؛
+    # مقدار نمونه‌ی زنده فقط وقتی کلید در state نیست خوانده می‌شود،
+    # وگرنه تاگل تازه‌ی پنل در مینی‌اپ کهنه دیده می‌شد.
     try:
         _t, _a, bot = _miniapp_live_bot(uid)
         for k in _SELF_FEATURE_KEYS:
-            st[k] = bool(getattr(bot, k, False))
+            if st.get(k) is None:
+                st[k] = bool(getattr(bot, k, False))
     except Exception:
         pass
     return {"ok": True, "self_logged_in": bool(tag),
+            "enabled": bool(st.get("enabled", False)),
             **{k: bool(st.get(k, False)) for k in _SELF_FEATURE_KEYS}}
 
 
@@ -2464,8 +2570,34 @@ async def miniapp_group_stats_enqueue(req: MiniappGroupStatsRequest,
                        "می‌شمارد و نتیجه این‌جا می‌آید."}
 
 
+class MiniappGroupAdminsRequest(BaseModel):
+    chat_ref: str
+
+
+@app.get("/api/miniapp/group-admins")
+async def miniapp_group_admins_list(request: Request):
+    ctx = _miniapp_auth(request)
+    return {"ok": True, "items": _user_features().gadm_list(
+        _miniapp_db_path(), ctx["user_id"])}
+
+
+@app.post("/api/miniapp/group-admins")
+async def miniapp_group_admins_enqueue(req: MiniappGroupAdminsRequest,
+                                       request: Request):
+    ctx = _miniapp_auth(request)
+    uf = _user_features()
+    item = _uf_call(uf.gadm_enqueue, ctx["user_id"], req.chat_ref)
+    return {"ok": True, "item": item,
+            "note_fa": "درخواست ثبت شد؛ مالک اول و بعد ادمین‌های گروه "
+                       "داخل پیوی ربات ارسال می‌شود و نتیجه این‌جا هم "
+                       "می‌آید."}
+
+
 class MiniappBackupSettingsRequest(BaseModel):
     enabled: Optional[bool] = None
+    # Legacy Mini App key for the same toggle; accepted as an alias
+    # so an older cached frontend cannot silently no-op the switch.
+    auto: Optional[bool] = None
     interval_hours: Optional[int] = None
 
 
@@ -2473,9 +2605,11 @@ class MiniappBackupSettingsRequest(BaseModel):
 async def miniapp_settings_backup_list(request: Request):
     ctx = _miniapp_auth(request)
     uf = _user_features()
-    return {"ok": True,
-            "settings": uf.backup_get_settings(
-                _miniapp_db_path(), ctx["user_id"]),
+    _settings = uf.backup_get_settings(
+        _miniapp_db_path(), ctx["user_id"])
+    return {"ok": True, "settings": _settings,
+            "enabled": _settings["enabled"],
+            "auto": _settings["enabled"],
             "items": uf.list_settings_backups(
                 _miniapp_db_path(), ctx["user_id"])}
 
@@ -2497,9 +2631,12 @@ async def miniapp_settings_backup_settings(
         req: MiniappBackupSettingsRequest, request: Request):
     ctx = _miniapp_auth(request)
     uf = _user_features()
+    _enabled = req.enabled if req.enabled is not None else req.auto
     settings = _uf_call(uf.backup_set_settings, ctx["user_id"],
-                        req.enabled, req.interval_hours)
-    return {"ok": True, "settings": settings}
+                        _enabled, req.interval_hours)
+    return {"ok": True, "settings": settings,
+            "enabled": settings["enabled"],
+            "auto": settings["enabled"]}
 
 
 @app.post("/api/miniapp/settings-backup/restore")
@@ -3127,6 +3264,15 @@ def _register_miniapp_phase2_routes():
                     _body = {}
                 if not isinstance(_body, dict):
                     _body = {}
+                # GET handlers (e.g. group-settings?chat_id=-100…)
+                # receive their parameters as query string; without
+                # this the Mini App could never load the saved
+                # anti-spam/anti-link state a dot command wrote.
+                try:
+                    for _qk, _qv in request.query_params.items():
+                        _body.setdefault(_qk, _qv)
+                except Exception:
+                    pass
                 try:
                     return _route["handler"](_miniapp_db_path(), int(ctx["user_id"]), _body)
                 except ValueError as _ve:
@@ -3276,20 +3422,11 @@ async def miniapp_admin_update(request: Request):
         info = await asyncio.to_thread(_upd.get_version_info)
     except Exception as e:
         info = {"error": f"{type(e).__name__}: {e}"}
-    versions = []
     try:
-        vdir = _PROJECT_DIR / "versions"
-        if vdir.is_dir():
-            for f in sorted(vdir.glob("main.py.pre-*"), reverse=True)[:20]:
-                versions.append({"name": f.name, "size": f.stat().st_size})
-            stable = vdir / "stable"
-            if stable.is_dir():
-                for f in sorted(stable.glob("*.py"), reverse=True)[:20]:
-                    versions.append({"name": "stable/" + f.name,
-                                     "size": f.stat().st_size})
+        _install, _vdir, versions = _miniapp_rollback_candidates()
     except Exception:
-        pass
-    return {"ok": True, "version": "CiaNet Self 𝒗₁.₁", "info": info,
+        versions = []
+    return {"ok": True, "version": "CiaNet Self ᵥ₁.₂", "info": info,
             "auto_update": os.environ.get("CIANET_AUTO_UPDATE", "0") == "1",
             "rollback_versions": versions}
 
@@ -3321,6 +3458,11 @@ async def miniapp_admin_update_action(req: MiniappAdminActionRequest,
                     pass
                 break
         return {"ok": True, "auto_update": new == "1"}
+    if action == "rollback":
+        if not req.confirm:
+            raise HTTPException(400, "برای rollback تایید لازم است")
+        return await _miniapp_rollback_apply(
+            (req.name or "").strip(), int(ctx["user_id"]))
     if action == "apply":
         if not req.confirm:
             raise HTTPException(400, "برای اعمال آپدیت تایید لازم است")
@@ -3486,20 +3628,207 @@ async def miniapp_admin_accounts(request: Request):
     _miniapp_require_admin(ctx)
     m = _main()
     cfg = m.load_config()
-    items = []
-    for tag, acc in cfg.items():
-        if not isinstance(acc, dict):
-            continue
-        entry = getattr(m, "ACCOUNTS", {}).get(tag)
-        status = "ready" if entry is not None and getattr(getattr(entry, "bot", None), "my_id", None) else (
-            "stopped" if acc.get("disabled") else "pending")
-        items.append({
-            "tag": tag,
-            "user_id": acc.get("tg_user_id"),
-            "phone": (acc.get("phone") or "")[:6] + "…",
-            "status": status,
-        })
+    items = [_miniapp_admin_account_item(m, tag, acc)
+             for tag, acc in cfg.items() if isinstance(acc, dict)]
     return {"accounts": items, "count": len(items)}
+
+
+class MiniappAdminAccountActionRequest(BaseModel):
+    action: str = ""          # toggle_feature | enable | disable
+    feature: str = ""
+    value: Optional[bool] = None
+
+
+@app.post("/api/miniapp/admin/accounts/{tag}/action")
+async def miniapp_admin_account_action(
+        tag: str, req: MiniappAdminAccountActionRequest,
+        request: Request):
+    """Bot account-panel parity: per-account feature toggles and
+    enable/disable. Writes the SAME bot_states keys the dot commands,
+    helper panel and selfbot sync use; presence/tracker also mirror
+    into their shared per-user tables so Mini App/panel/dot agree."""
+    ctx = _miniapp_auth(request)
+    _miniapp_require_admin(ctx)
+    m = _main()
+    cfg = m.load_config()
+    acc = cfg.get(tag)
+    if not isinstance(acc, dict):
+        raise HTTPException(404, "اکانت پیدا نشد")
+    action = (req.action or "").strip().lower()
+    actor = int(ctx["user_id"])
+    if action in ("enable", "disable"):
+        acc["disabled"] = action == "disable"
+        m.save_config(cfg)
+        if action == "disable":
+            m.set_state(tag, "enabled", False)
+        m.log_action(actor, f"admin_account_{action}",
+                     f"tag={tag} miniapp")
+        return {"ok": True, "tag": tag, "disabled": bool(acc["disabled"])}
+    if action != "toggle_feature":
+        raise HTTPException(400, "اقدام نامعتبر است")
+    feature = (req.feature or "").strip()
+    if feature not in {k for k, _l in m.FEATURE_LABELS}:
+        raise HTTPException(400, "قابلیت نامعتبر است")
+    try:
+        st = m.get_all_state(tag) or {}
+    except Exception:
+        st = {}
+    value = (not bool(st.get(feature, False))) if req.value is None \
+        else bool(req.value)
+    m.set_state(tag, feature, value)
+    ids = {int(x) for x in (acc.get("owner_user_id"),
+                            acc.get("tg_user_id")) if x}
+    api = _miniapp_api()
+    if feature == "online_enabled":
+        mode = "online" if value else "normal"
+        m.set_state(tag, "presence_mode", mode)
+        for _id in ids:
+            try:
+                api.set_presence_mode(_miniapp_db_path(), _id, mode)
+            except Exception:
+                pass
+    if feature == "tracker_enabled":
+        for _id in ids:
+            try:
+                api.set_tracker_enabled(_miniapp_db_path(), _id, value)
+            except Exception:
+                pass
+    entry = getattr(m, "ACCOUNTS", {}).get(tag)
+    bot = getattr(entry, "bot", None) if entry is not None else None
+    if bot is not None and hasattr(bot, feature):
+        try:
+            setattr(bot, feature, value)
+        except Exception:
+            pass
+    m.log_action(actor, "admin_account_toggle",
+                 f"tag={tag} {feature}={value} miniapp")
+    return {"ok": True, "tag": tag, "feature": feature, "value": value}
+
+
+@app.get("/api/miniapp/admin/roles")
+async def miniapp_admin_roles(request: Request):
+    """Roles + reseller applications — OWNER only (bot parity:
+    owner_manage_roles / license_access_admins|resellers /
+    reseller_applications are OWNER-gated in the bot)."""
+    ctx = _miniapp_auth(request)
+    _miniapp_require_owner(ctx)
+    m = _main()
+    entries = m.list_admins_and_resellers()
+    return {"ok": True,
+            "admins": [e for e in entries if e.get("role") == m.ROLE_ADMIN],
+            "resellers": [e for e in entries
+                          if e.get("role") == m.ROLE_RESELLER],
+            "applications": m.list_pending_reseller_applications()}
+
+
+class MiniappAdminRoleActionRequest(BaseModel):
+    action: str = ""  # remove_role | approve_reseller | reject_reseller
+    user_id: int = 0
+
+
+@app.post("/api/miniapp/admin/roles")
+async def miniapp_admin_role_action(req: MiniappAdminRoleActionRequest,
+                                    request: Request):
+    ctx = _miniapp_auth(request)
+    _miniapp_require_owner(ctx)
+    m = _main()
+    actor = int(ctx["user_id"])
+    uid = int(req.user_id or 0)
+    if uid <= 0:
+        raise HTTPException(400, "آیدی عددی کاربر را وارد کن")
+    action = (req.action or "").strip().lower()
+    if action == "remove_role":
+        if uid == actor:
+            raise HTTPException(400, "نقش خودت را نمی‌توانی حذف کنی")
+        m.remove_admin_or_reseller(uid, removed_by=actor)
+    elif action == "approve_reseller":
+        m.add_admin_or_reseller(uid, m.ROLE_RESELLER, added_by=actor)
+        m._update_reseller_application(uid, "approved", decided_by=actor)
+        m.log_action(actor, "reseller_approve",
+                     f"applicant={uid} miniapp")
+    elif action == "reject_reseller":
+        m._update_reseller_application(uid, "rejected", decided_by=actor)
+        m.log_action(actor, "reseller_reject",
+                     f"applicant={uid} miniapp")
+    else:
+        raise HTTPException(400, "اقدام نامعتبر است")
+    return await miniapp_admin_roles(request)
+
+
+@app.get("/api/miniapp/admin/reporter")
+async def miniapp_admin_reporter(request: Request):
+    """Reporter owner settings/stats — OWNER only, same settings rows
+    the bot owner page flips (kill-switch, multi-account, caps)."""
+    ctx = _miniapp_auth(request)
+    _miniapp_require_owner(ctx)
+    m = _main()
+    return {"ok": True, "enabled": bool(m.reporter_enabled()),
+            "multi_account": bool(m.reporter_multi_account()),
+            "daily_cap": int(m.reporter_daily_cap()),
+            "dup_hours": int(m.reporter_dup_hours()),
+            "stats": m.reporter_stats()}
+
+
+class MiniappAdminReporterRequest(BaseModel):
+    enabled: Optional[bool] = None
+    multi_account: Optional[bool] = None
+    daily_cap: Optional[int] = None
+    dup_hours: Optional[int] = None
+
+
+@app.post("/api/miniapp/admin/reporter")
+async def miniapp_admin_reporter_set(req: MiniappAdminReporterRequest,
+                                     request: Request):
+    ctx = _miniapp_auth(request)
+    _miniapp_require_owner(ctx)
+    m = _main()
+    actor = int(ctx["user_id"])
+    if req.enabled is not None:
+        m.set_setting(m.REPORTER_ENABLED_SETTING,
+                      "1" if req.enabled else "0", actor_id=actor)
+    if req.multi_account is not None:
+        m.set_setting(m.REPORTER_MULTI_SETTING,
+                      "1" if req.multi_account else "0", actor_id=actor)
+    if req.daily_cap is not None:
+        if not (m.REPORTER_CAP_MIN <= int(req.daily_cap)
+                <= m.REPORTER_CAP_MAX):
+            raise HTTPException(400, "سقف روزانه خارج از بازه مجاز است")
+        m.set_setting(m.REPORTER_CAP_SETTING, str(int(req.daily_cap)),
+                      actor_id=actor)
+    if req.dup_hours is not None:
+        if not (m.REPORTER_DUP_MIN <= int(req.dup_hours)
+                <= m.REPORTER_DUP_MAX):
+            raise HTTPException(400, "فاصله گزارش مجدد خارج از بازه مجاز است")
+        m.set_setting(m.REPORTER_DUP_SETTING, str(int(req.dup_hours)),
+                      actor_id=actor)
+    return await miniapp_admin_reporter(request)
+
+
+class MiniappAdminLicenseActionRequest(BaseModel):
+    action: str = ""  # deactivate | delete
+    code: str = ""
+
+
+@app.post("/api/miniapp/admin/licenses/action")
+async def miniapp_admin_license_action(
+        req: MiniappAdminLicenseActionRequest, request: Request):
+    """License deactivate/delete — bot lic_deactivate:/lic_delete_go:
+    parity (admin+owner, same core functions)."""
+    ctx = _miniapp_auth(request)
+    _miniapp_require_admin(ctx)
+    m = _main()
+    code = (req.code or "").strip()
+    if not code or not m.get_license(code):
+        raise HTTPException(404, "لایسنس پیدا نشد")
+    action = (req.action or "").strip().lower()
+    if action == "deactivate":
+        changed = m.deactivate_license(code, actor_id=int(ctx["user_id"]))
+    elif action == "delete":
+        changed = m.delete_license(code, actor_id=int(ctx["user_id"]))
+    else:
+        raise HTTPException(400, "اقدام نامعتبر است")
+    return {"ok": True, "changed": bool(changed),
+            "licenses": m.list_licenses(50)}
 
 
 @app.get("/api/miniapp/admin/finance")
@@ -3519,23 +3848,126 @@ async def miniapp_admin_finance(request: Request):
     return {"revenue": rev, "transactions": cnt}
 
 
+def _ticket_identity(uid) -> dict:
+    """نام/یوزرنیم/عکس صاحب تیکت از users + tg_user_profiles.
+
+    آیدی عددی همیشه هست؛ نام از پروفایل تلگرام یا رکورد کاربر، و اگر
+    هیچ‌کدام نبود «کاربر» — هرگز نام نمونه ساخته نمی‌شود."""
+    uid = int(uid or 0)
+    info = {"user_id": uid, "name": "کاربر", "username": "",
+            "photo_url": ""}
+    try:
+        _miniapp_api().ensure_tg_user_profiles_table(_miniapp_db_path())
+    except Exception:
+        pass
+    try:
+        with _main()._conn() as c:
+            u = c.execute(
+                "SELECT username, first_name FROM users WHERE user_id = ?",
+                (uid,)).fetchone()
+            prof = None
+            try:
+                prof = c.execute(
+                    "SELECT first_name, last_name, username, photo_url "
+                    "FROM tg_user_profiles WHERE user_id = ?",
+                    (uid,)).fetchone()
+            except Exception:
+                prof = None
+    except Exception:
+        return info
+    def _g(row, key):
+        try:
+            return (row[key] or "") if row else ""
+        except Exception:
+            return ""
+    name = " ".join(x for x in (_g(prof, "first_name"),
+                                _g(prof, "last_name")) if x).strip()
+    info["name"] = name or _g(u, "first_name") or "کاربر"
+    info["username"] = _g(prof, "username") or _g(u, "username")
+    info["photo_url"] = _g(prof, "photo_url")
+    return info
+
+
+def _queue_bot_dm(recipient_id, text, role="user") -> bool:
+    """پیام ربات به یک کاربر مشخص از صف مشترک؛ پروسه ربات تحویل می‌دهد.
+
+    برای پاسخ تیکت ادمین از مینی‌اپ: پاسخ فقط به صاحب همان تیکت
+    می‌رسد، نه همگانی و نه کاربر دیگر."""
+    if not recipient_id or not (text or "").strip():
+        return False
+    try:
+        from cianet import crypto_payments as _cp
+        _cp.ensure_crypto_tables(_miniapp_db_path())
+        from datetime import datetime as _dt, timezone as _tz
+        now = _dt.now(_tz.utc).strftime("%Y-%m-%d %H:%M:%S")
+        with sqlite3.connect(_miniapp_db_path()) as conn:
+            conn.execute(
+                "INSERT INTO crypto_notifications (invoice_id, "
+                "recipient_role, recipient_id, text, status, created_at) "
+                "VALUES (NULL, ?, ?, ?, 'queued', ?)",
+                (role, int(recipient_id), text[:4000], now))
+            conn.commit()
+        return True
+    except Exception:
+        return False
+
+
+def _admin_notify_ids() -> list:
+    ids = []
+    try:
+        _m = _main()
+        for row in _m.list_admins_and_resellers():
+            if row.get("role") == getattr(_m, "ROLE_ADMIN", "admin"):
+                ids.append(int(row["user_id"]))
+    except Exception:
+        pass
+    for cand in (_miniapp_admin_ids(_main()) or []):
+        if int(cand) not in ids:
+            ids.append(int(cand))
+    return ids
+
+
 @app.get("/api/miniapp/admin/tickets")
-async def miniapp_admin_tickets(request: Request):
-    """Admin open-ticket list (flat shape for the Mini App)."""
+async def miniapp_admin_tickets(request: Request, status: str = "open"):
+    """Admin ticket list: each ticket with its user's name + numeric ID,
+    username, last message and who spoke last — admin picks any user
+    and replies to that exact user. status=open|closed|all."""
     ctx = _miniapp_auth(request)
     _miniapp_require_admin(ctx)
+    status = status if status in ("open", "closed", "all") else "open"
+    where = "" if status == "all" else "WHERE t.status = ?"
+    args = () if status == "all" else (status,)
     m = _main()
     try:
         with m._conn() as c:
             rows = c.execute(
-                "SELECT id, user_id, status, unit FROM tickets "
-                "WHERE status='open' ORDER BY created_at DESC LIMIT 50").fetchall()
+                "SELECT t.id, t.user_id, t.status, t.unit, t.created_at, "
+                "(SELECT text FROM ticket_messages WHERE ticket_id = t.id "
+                " ORDER BY id DESC LIMIT 1) AS last_msg, "
+                "(SELECT sender_role FROM ticket_messages "
+                " WHERE ticket_id = t.id ORDER BY id DESC LIMIT 1) "
+                " AS last_role, "
+                "(SELECT COUNT(*) FROM ticket_messages "
+                " WHERE ticket_id = t.id) AS msg_count "
+                f"FROM tickets t {where} "
+                "ORDER BY t.id DESC LIMIT 100", args).fetchall()
     except Exception:
         rows = []
-    return {"tickets": [
-        {"id": r["id"], "user": r["user_id"],
-         "title": r["unit"] or f"تیکت #{r['id']}", "status": r["status"]}
-        for r in rows]}
+    out = []
+    for r in rows:
+        ident = _ticket_identity(r["user_id"])
+        out.append({
+            "id": r["id"], "user": r["user_id"], "user_id": r["user_id"],
+            "name": ident["name"], "username": ident["username"],
+            "photo_url": ident["photo_url"],
+            "title": r["unit"] or f"تیکت #{r['id']}",
+            "status": r["status"], "created_at": r["created_at"],
+            "last": r["last_msg"] or "", "last_role": r["last_role"] or "",
+            "msg_count": r["msg_count"] or 0,
+            "needs_reply": (r["status"] == "open"
+                            and r["last_role"] == "user"),
+        })
+    return {"tickets": out}
 
 
 # ─── Mini App tickets (plan §24) ─────────────────────────────────────
@@ -3584,6 +4016,18 @@ async def miniapp_tickets_create(req: MiniappTicketCreateRequest, request: Reque
         pass
     photo = _save_ticket_photo(tid, req.photo_base64, req.photo_name)
     core.add_ticket_message(tid, "user", uid, message, **photo)
+    ident = _ticket_identity(uid)
+    _uname = f" (@{ident['username']})" if ident["username"] else ""
+    for _aid in _admin_notify_ids():
+        _queue_bot_dm(
+            _aid,
+            f"📨 **تیکت جدید #{tid}**\n"
+            f"👤 {ident['name']}{_uname}\n"
+            f"🆔 آیدی عددی: `{uid}`\n"
+            f"📌 موضوع: {subject}\n\n{message or '📷 عکس'}"
+            "\n\n↩️ روی همین پیام ریپلای بزن تا جوابت به همین کاربر بره، "
+            "یا از پنل ادمین مینی‌اپ تیکتش رو انتخاب کن.",
+            role="admin")
     return {"ok": True, "id": tid}
 
 
@@ -3599,15 +4043,23 @@ async def miniapp_ticket_detail(ticket_id: int, request: Request):
     if not ctx.get("is_admin") and int(t["user_id"]) != uid:
         raise HTTPException(403, "این تیکت مال شما نیست")
     msgs = core.list_ticket_messages(ticket_id)
+    ident = _ticket_identity(t["user_id"])
     for _m in msgs:
         _m["has_photo"] = bool(_m.get("photo_path"))
         _m.pop("photo_path", None)
-    return {"ticket": t, "messages": msgs}
+        _m["sender_name"] = ("پشتیبانی" if _m.get("sender_role") == "admin"
+                             else ident["name"])
+    return {"ticket": t, "messages": msgs, "user": ident}
 
 
 @app.post("/api/miniapp/tickets/{ticket_id}/reply")
 async def miniapp_ticket_reply(ticket_id: int, req: MiniappTicketReplyRequest, request: Request):
-    """Reply in a ticket thread (user as 'user', admin as 'admin')."""
+    """Reply in a ticket thread (user as 'user', admin as 'admin').
+
+    Admin reply goes to that exact ticket's user only: stored in the
+    thread (optionally replying to one specific user message) and
+    delivered by the bot to the same user with the quoted message.
+    User reply notifies admins with the user's name + numeric ID."""
     ctx = _miniapp_auth(request)
     uid = ctx["user_id"]
     text = (req.text or "").strip()
@@ -3622,9 +4074,40 @@ async def miniapp_ticket_reply(ticket_id: int, req: MiniappTicketReplyRequest, r
     if t.get("status") != "open":
         raise HTTPException(400, "این تیکت بسته شده است")
     role = "admin" if ctx.get("is_admin") else "user"
+    quoted = ""
+    if req.reply_to_message_id:
+        for _m in core.list_ticket_messages(ticket_id):
+            if int(_m["id"]) == int(req.reply_to_message_id):
+                quoted = (_m.get("text") or "📷 عکس")[:300]
+                break
+        if not quoted:
+            raise HTTPException(400, "پیام موردنظر در این تیکت نیست")
     photo = _save_ticket_photo(ticket_id, req.photo_base64, req.photo_name)
-    core.add_ticket_message(ticket_id, role, uid, text, **photo)
-    return {"ok": True}
+    mid = core.add_ticket_message(
+        ticket_id, role, uid, text,
+        reply_to_message_id=req.reply_to_message_id, **photo)
+    ident = _ticket_identity(t["user_id"])
+    notified = None
+    if role == "admin":
+        body = f"📨 **پاسخ پشتیبانی — تیکت #{ticket_id}**\n"
+        if quoted:
+            body += f"\n> {quoted}\n"
+        body += f"\n{text or '📷 عکس در مینی‌اپ'}"
+        if _queue_bot_dm(int(t["user_id"]), body, role="user"):
+            notified = int(t["user_id"])
+    else:
+        _uname = f" (@{ident['username']})" if ident["username"] else ""
+        for _aid in _admin_notify_ids():
+            _queue_bot_dm(
+                _aid,
+                f"📨 **پیام جدید در تیکت #{ticket_id}**\n"
+                f"👤 {ident['name']}{_uname}\n"
+                f"🆔 آیدی عددی: `{t['user_id']}`\n\n{text or '📷 عکس'}"
+                "\n\n↩️ روی همین پیام ریپلای بزن تا جوابت به همین "
+                "کاربر بره.",
+                role="admin")
+    return {"ok": True, "message_id": mid, "notified_user_id": notified,
+            "user": ident}
 
 
 @app.post("/api/miniapp/tickets/{ticket_id}/close")
@@ -3637,10 +4120,15 @@ async def miniapp_ticket_close(ticket_id: int, request: Request):
     if not t:
         raise HTTPException(404, "تیکت پیدا نشد")
     core.close_ticket(ticket_id)
+    _queue_bot_dm(
+        int(t["user_id"]),
+        f"✅ تیکت #{ticket_id} توسط پشتیبانی بسته شد.\n\n"
+        "اگر باز هم سوالی داشتی، از مینی‌اپ یا ربات تیکت جدیدی باز کن.",
+        role="user")
     return {"ok": True}
 
 
-# ─── عکس تیکت + کد ردیم + زنگوله‌ی اعلان (𝒗₁.₁) ─────────────────────
+# ─── عکس تیکت + کد ردیم + زنگوله‌ی اعلان (ᵥ₁.₂) ─────────────────────
 _TICKET_PHOTO_MAX = 8 * 1024 * 1024
 _TICKET_PHOTO_TYPES = (
     (b"\xff\xd8\xff", "jpg", "image/jpeg"),
@@ -3829,6 +4317,91 @@ async def miniapp_redeem_use(req: MiniappRedeemRequest, request: Request):
     if not res.get("ok"):
         raise HTTPException(400, res.get("message") or "کد معتبر نیست")
     return res
+
+
+class MiniappLicenseActivateRequest(BaseModel):
+    code: str = ""
+
+
+@app.post("/api/miniapp/license/activate")
+async def miniapp_license_activate(req: MiniappLicenseActivateRequest,
+                                   request: Request):
+    """User license activation — main-bot «فعال‌سازی با لایسنس» parity.
+    Deliberately NOT activation-gated (like redeem): an inactive user
+    activates a license first, then logs the self in. Same core
+    transaction the bot wizard uses, so state is one shared truth."""
+    ctx = _miniapp_auth(request)
+    code = (req.code or "").strip()
+    if not code:
+        raise HTTPException(400, "کد لایسنس را وارد کن")
+    user = ctx.get("user") or {}
+    res = _main().activate_license(code, int(ctx["user_id"]),
+                                   username=user.get("username"))
+    if not res.get("ok"):
+        msgs = {"invalid": "لایسنس پیدا نشد",
+                "inactive": "این لایسنس غیرفعال است",
+                "used": "این لایسنس قبلاً استفاده شده",
+                "owner": "مالک سیستم به لایسنس نیاز ندارد",
+                "self_link": "لایسنس خودت را نمی‌توانی روی خودت فعال کنی",
+                "reseller_limit": "سقف مشتری نماینده پر است"}
+        raise HTTPException(400, msgs.get(res.get("error"),
+                                          "فعال‌سازی لایسنس نشد"))
+    return {"ok": True, "license": res}
+
+
+class MiniappTabchiRequest(BaseModel):
+    enabled: Optional[bool] = None
+    interval: Optional[int] = None
+
+
+def _tabchi_payload(uid: int) -> dict:
+    m = _main()
+    tag, _acc = _miniapp_account_tag(uid)
+    st = {}
+    if tag:
+        try:
+            st = m.get_all_state(tag) or {}
+        except Exception:
+            st = {}
+    return {"ok": True, "self_logged_in": bool(tag),
+            "enabled": bool(st.get("tabchi_running", False)),
+            "interval": int(st.get("tabchi_interval") or 5),
+            "has_message": bool(st.get("tabchi_chat")
+                                and (st.get("tabchi_text")
+                                     or st.get("tabchi_media")))}
+
+
+@app.get("/api/miniapp/tabchi")
+async def miniapp_tabchi_get(request: Request):
+    """Tabchi state from shared bot_states (dot/panel/Mini App one)."""
+    ctx = _miniapp_auth(request)
+    return _tabchi_payload(int(ctx["user_id"]))
+
+
+@app.post("/api/miniapp/tabchi")
+async def miniapp_tabchi_set(req: MiniappTabchiRequest,
+                             request: Request):
+    """Tabchi on/off + interval — same tabchi_running/tabchi_interval
+    keys the dot commands persist; the running selfbot syncs them
+    within seconds. Turning on needs a message already selected by
+    reply (`.انتخاب تبچی`) — never faked."""
+    ctx = _miniapp_auth(request)
+    uid = int(ctx["user_id"])
+    m = _main()
+    tag, _acc = _miniapp_account_tag(uid)
+    if not tag:
+        raise HTTPException(
+            503, "سلفی برای شما فعال نشده است — اول شماره را بفرست و فعالش کن")
+    if req.interval is not None:
+        if not (5 <= int(req.interval) <= 1440):
+            raise HTTPException(400, "فاصله تبچی باید ۵ تا ۱۴۴۰ دقیقه باشد")
+        m.set_state(tag, "tabchi_interval", int(req.interval))
+    if req.enabled is not None:
+        if req.enabled and not _tabchi_payload(uid)["has_message"]:
+            raise HTTPException(
+                409, "اول روی پیام موردنظر ریپلای بزن و «.انتخاب تبچی 10» را بفرست")
+        m.set_state(tag, "tabchi_running", bool(req.enabled))
+    return _tabchi_payload(uid)
 
 
 @app.get("/api/miniapp/admin/redeem")
@@ -4102,7 +4675,8 @@ async def _miniapp_finish_login(uid: int, pend: dict) -> dict:
         if old_tag != final_tag:
             _miniapp_remove_session_files(old_tag)
     _sl.mark_activated(_miniapp_db_path(), uid, final_tag,
-                       set_state=getattr(m, "set_state", None))
+                       set_state=getattr(m, "set_state", None),
+                       tg_user_id=me.id)
     return {
         "ok": True,
         "tag": final_tag,
@@ -4455,6 +5029,996 @@ async def _old_api_blocker(request: Request, call_next):
 
 if _MINIAPP_STATIC_DIR.exists() and _MINIAPP_STATIC_DIR.is_dir():
     app.mount("/miniapp", StaticFiles(directory=str(_MINIAPP_STATIC_DIR), html=True), name="miniapp_static")
+
+
+
+# ══════════════════════════════════════════════════════════════════
+# Parity pass 2 (2026-12-12): reporter user flow, admin per-account
+# (proxy / name-font / send-message / sessions-2FA / delete / orphan
+# owner), rollback apply, hourly self-backup group, group-subscription
+# purchase, own dedicated-bot management, reseller dashboard.
+# Live-account work goes through shared-DB queues executed by the
+# account's own SelfBot (cianet/miniapp_api.py) — never fake success.
+# ══════════════════════════════════════════════════════════════════
+
+class MiniappReporterRequest(BaseModel):
+    target_type: str = "channel"
+    target: str = ""
+    category: str = "scam"
+    scope: str = "peer"
+    confirm: bool = False
+
+
+def _reporter_enabled(m) -> bool:
+    try:
+        from cianet.bots.reporter import REPORTER_ENABLED
+        return bool(REPORTER_ENABLED) and bool(m.reporter_enabled())
+    except Exception:
+        return bool(m.reporter_enabled())
+
+
+@app.get("/api/miniapp/reporter")
+async def miniapp_reporter(request: Request):
+    """Reporter home: quota, history, queued bursts (bot parity)."""
+    ctx = _miniapp_auth(request)
+    m = _main(); uid = int(ctx["user_id"])
+    api = _miniapp_api()
+    return {"ok": True, "enabled": _reporter_enabled(m),
+            "multi_account": bool(m.reporter_multi_account()),
+            "daily_cap": int(m.reporter_daily_cap()),
+            "quota_left": int(m.reporter_quota_left(uid)),
+            "dup_hours": int(m.reporter_dup_hours()),
+            "history": m.list_reporter_logs(uid, limit=10),
+            "requests": api.list_reporter_requests(
+                _miniapp_db_path(), uid, limit=10)}
+
+
+@app.post("/api/miniapp/reporter")
+async def miniapp_reporter_create(req: MiniappReporterRequest,
+                                  request: Request):
+    """Queue one reporter burst — same gates as the bot confirm page:
+    enabled, quota left, exactly one valid target, explicit confirm.
+    The burst fires the whole remaining daily quota (bot semantics)."""
+    ctx = _miniapp_auth(request)
+    m = _main(); uid = int(ctx["user_id"])
+    if not req.confirm:
+        raise HTTPException(400, "برای ارسال گزارش تایید لازم است")
+    if not _reporter_enabled(m):
+        raise HTTPException(403, "ریپورتر توسط مدیریت غیرفعال شده است")
+    if int(m.reporter_quota_left(uid)) <= 0:
+        raise HTTPException(400, "سهمیه گزارش امروز تمام شده است")
+    raw = (req.target or "").strip()
+    if re.search(r"(?:t|telegram)\.me/(?:joinchat|\+)", raw, re.I):
+        raise HTTPException(
+            400, "لینک دعوت پشتیبانی نمی‌شود — یوزرنیم عمومی یا "
+                 "آیدی عددی هدف را بفرست")
+    try:
+        from cianet.bots.reporter import (extract_reporter_targets,
+                                          _TARGET_OK_RE)
+        targets = extract_reporter_targets(raw)
+        if len(targets) != 1 or not _TARGET_OK_RE.fullmatch(targets[0]):
+            raise HTTPException(
+                400, "هدف معتبر نیست — فقط یک @یوزرنیم، لینک یا "
+                     "آیدی عددی بفرست")
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+    try:
+        row = _miniapp_api().enqueue_reporter_request(
+            _miniapp_db_path(), uid, req.target_type, raw,
+            req.category, req.scope)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    m.log_action(uid, "reporter_miniapp_queued",
+                 f"target={raw[:80]} cat={req.category}")
+    return {"ok": True, "request": row,
+            "message": "درخواست گزارش ثبت شد — سلف آن را اجرا می‌کند؛ "
+                       "نتیجه همین‌جا نمایش داده می‌شود."}
+
+
+class MiniappReporterStopRequest(BaseModel):
+    id: int = 0
+
+
+@app.post("/api/miniapp/reporter/stop")
+async def miniapp_reporter_stop(req: MiniappReporterStopRequest,
+                                request: Request):
+    ctx = _miniapp_auth(request)
+    row = _miniapp_api().request_reporter_stop(
+        _miniapp_db_path(), int(ctx["user_id"]), req.id or None)
+    if not row:
+        raise HTTPException(404, "گزارش در حال اجرایی پیدا نشد")
+    return {"ok": True, "request": row}
+
+
+# ─── Admin per-account ────────────────────────────────────────────
+
+def _miniapp_admin_account_item(m, tag, acc):
+    entry = getattr(m, "ACCOUNTS", {}).get(tag)
+    bot = getattr(entry, "bot", None) if entry is not None else None
+    status = "ready" if bot is not None and getattr(bot, "my_id", None) \
+        else ("stopped" if acc.get("disabled") else "pending")
+    try:
+        st = m.get_all_state(tag) or {}
+    except Exception:
+        st = {}
+    proxy = acc.get("proxy") if isinstance(acc.get("proxy"), dict) else None
+    fonts = []
+    try:
+        for f in m.FONT_CHOICES:
+            fonts.append({"value": f,
+                          "label": (getattr(m, "FONT_FA", {}) or {}).get(f, f),
+                          "sample": m.apply_font("12:34", f)})
+    except Exception:
+        fonts = []
+    return {
+        "tag": tag,
+        "user_id": acc.get("tg_user_id"),
+        "owner_user_id": acc.get("owner_user_id"),
+        "orphan": bool(m.account_is_orphan(acc, tag)),
+        "phone": (acc.get("phone") or "")[:6] + "…",
+        "status": status,
+        "disabled": bool(acc.get("disabled")),
+        "features": {k: bool(st.get(k, False))
+                     for k, _label in m.FEATURE_LABELS},
+        "feature_labels": [{"key": k, "label": label}
+                           for k, label in m.FEATURE_LABELS],
+        # Proxy password/username never leave the server.
+        "proxy": ({"proxy_type": proxy.get("proxy_type"),
+                   "addr": proxy.get("addr"),
+                   "port": proxy.get("port"),
+                   "has_auth": bool(proxy.get("username"))}
+                  if proxy else None),
+        "base_name": (getattr(bot, "base_name", None)
+                      or st.get("base_name") or ""),
+        "current_font": (getattr(bot, "current_font", None)
+                         or st.get("current_font") or "bold"),
+        "fonts": fonts,
+    }
+
+
+@app.get("/api/miniapp/admin/accounts/{tag}")
+async def miniapp_admin_account_detail(tag: str, request: Request):
+    ctx = _miniapp_auth(request); _miniapp_require_admin(ctx)
+    m = _main(); cfg = m.load_config(); acc = cfg.get(tag)
+    if not isinstance(acc, dict):
+        raise HTTPException(404, "اکانت پیدا نشد")
+    return {"ok": True, "account": _miniapp_admin_account_item(m, tag, acc)}
+
+
+class MiniappAdminAccountOpRequest(BaseModel):
+    action: str = ""
+    confirm: bool = False
+    antiban_confirm: bool = False
+    # proxy
+    proxy_type: str = ""
+    addr: str = ""
+    port: int = 0
+    username: str = ""
+    password: str = ""
+    # appearance
+    base_name: str = ""
+    font: str = ""
+    # send-message
+    target: str = ""
+    text: str = ""
+    # sessions
+    hashes: List[str] = []
+    # 2FA (never logged / never stored plaintext)
+    old_password: str = ""
+    new_password: str = ""
+    hint: str = ""
+    email: str = ""
+    # orphan assign
+    owner: str = ""
+
+
+_ADMIN_QUEUE_ACTIONS = (
+    "send_message", "sessions_list", "sessions_kill", "sessions_wipe",
+    "tfa_status", "tfa_change", "tfa_remove", "tfa_email",
+    "tfa_reset", "tfa_reset_cancel")
+_ADMIN_SENSITIVE_ACTIONS = tuple(
+    a for a in _ADMIN_QUEUE_ACTIONS if a != "send_message")
+_ADMIN_ANTIBAN_ACTIONS = ("sessions_kill", "sessions_wipe", "tfa_reset")
+
+
+@app.post("/api/miniapp/admin/accounts/{tag}/op")
+async def miniapp_admin_account_op(tag: str,
+                                   req: MiniappAdminAccountOpRequest,
+                                   request: Request):
+    """Admin per-account operations (bot account-panel parity).
+
+    Direct shared-state writes: proxy (config; watcher restarts the
+    running account), name/font (bot_states; selfbot syncs live),
+    orphan owner (config), delete-account (journal + config removal;
+    watcher/startup recovery finishes). Live-account actions
+    (send-message, sessions, 2FA) are queued for that tag's SelfBot
+    and polled via /requests/{id}. Sessions/2FA keep the bot's
+    central capability gate — ADMIN role alone is not enough.
+    """
+    ctx = _miniapp_auth(request); _miniapp_require_admin(ctx)
+    m = _main(); actor = int(ctx["user_id"])
+    cfg = m.load_config(); acc = cfg.get(tag)
+    if not isinstance(acc, dict):
+        raise HTTPException(404, "اکانت پیدا نشد")
+    action = (req.action or "").strip().lower()
+    api = _miniapp_api()
+
+    if action == "set_proxy":
+        ptype = (req.proxy_type or "").strip().lower()
+        addr = (req.addr or "").strip()
+        port = int(req.port or 0)
+        if ptype not in ("socks5", "socks4", "http"):
+            raise HTTPException(400, "نوع پروکسی نامعتبر است")
+        if not addr or not (1 <= port <= 65535):
+            raise HTTPException(400, "آدرس و پورت پروکسی را درست وارد کن")
+        if not m._is_safe_proxy_host(addr):
+            raise HTTPException(
+                400, "آدرس پروکسی امن نیست (لوکال/خصوصی مسدود است)")
+        proxy = {"proxy_type": ptype, "addr": addr, "port": port,
+                 "rdns": True}
+        if (req.username or "").strip():
+            proxy["username"] = req.username.strip()
+            proxy["password"] = req.password or ""
+        acc["proxy"] = proxy
+        m.save_config(cfg)
+        m.log_action(actor, "admin_account_proxy_set",
+                     f"tag={tag} {ptype}://{addr}:{port} miniapp")
+        return {"ok": True,
+                "message": "پروکسی ذخیره شد — اکانت در حال اجرا با "
+                           "پروکسی جدید ری‌استارت می‌شود؛ اگر خاموش "
+                           "است در استارت بعدی اعمال می‌شود.",
+                "account": _miniapp_admin_account_item(m, tag, acc)}
+
+    if action == "remove_proxy":
+        if not req.confirm:
+            raise HTTPException(400, "برای حذف پروکسی تایید لازم است")
+        acc.pop("proxy", None)
+        m.save_config(cfg)
+        m.log_action(actor, "admin_account_proxy_removed",
+                     f"tag={tag} miniapp")
+        return {"ok": True,
+                "message": "پروکسی حذف شد — اکانت در حال اجرا بدون "
+                           "پروکسی ری‌استارت می‌شود.",
+                "account": _miniapp_admin_account_item(m, tag, acc)}
+
+    if action == "set_name":
+        name = re.sub(r"^(\[\d{2}:\d{2}\]\s*|\d{2}:\d{2}\s*)+", "",
+                      req.base_name or "")
+        name = name.replace("[", "").replace("]", "").strip()
+        if not name:
+            raise HTTPException(400, "اسم پایه را وارد کن")
+        name = name[:int(getattr(m, "MAX_BASE_NAME_LEN", 64))]
+        m.set_state(tag, "base_name", name)
+        entry = getattr(m, "ACCOUNTS", {}).get(tag)
+        bot = getattr(entry, "bot", None) if entry is not None else None
+        if bot is not None:
+            try:
+                bot.base_name = name
+            except Exception:
+                pass
+        m.log_action(actor, "admin_account_name_set",
+                     f"tag={tag} miniapp")
+        return {"ok": True, "base_name": name,
+                "message": "اسم پایه ذخیره شد — سلف آن را زنده اعمال "
+                           "می‌کند (با تایم/بیو روشن روی پروفایل می‌نشیند)."}
+
+    if action == "set_font":
+        font = (req.font or "").strip()
+        if font not in list(m.FONT_CHOICES):
+            raise HTTPException(400, "فونت نامعتبر است")
+        m.set_state(tag, "current_font", font)
+        entry = getattr(m, "ACCOUNTS", {}).get(tag)
+        bot = getattr(entry, "bot", None) if entry is not None else None
+        if bot is not None:
+            try:
+                bot.current_font = font
+            except Exception:
+                pass
+        m.log_action(actor, "admin_account_font_set",
+                     f"tag={tag} font={font} miniapp")
+        return {"ok": True, "current_font": font,
+                "message": "فونت ساعت ذخیره شد — سلف آن را زنده اعمال می‌کند."}
+
+    if action == "assign_owner":
+        if not m.account_is_orphan(acc, tag):
+            raise HTTPException(400, "این سلف بدون مالک نیست")
+        q = (req.owner or "").strip().lstrip("@")
+        if not q:
+            raise HTTPException(400, "آیدی عددی یا یوزرنیم مالک را وارد کن")
+        if q.isdigit():
+            target = int(q); user = m.get_user(target)
+        else:
+            matches = m.search_users(q) or []
+            if not matches:
+                raise HTTPException(
+                    404, "کاربری با این یوزرنیم پیدا نشد — آیدی عددی "
+                         "را بفرست یا اول از او بخواه ربات را استارت کند")
+            if len(matches) > 1:
+                raise HTTPException(
+                    400, "چند کاربر با این یوزرنیم هست — آیدی عددی دقیق "
+                         "را وارد کن: " + "، ".join(
+                             str(x.get("user_id")) for x in matches[:8]))
+            user = matches[0]; target = int(user["user_id"])
+        if not user:
+            m.upsert_user(target)
+        acc["owner_user_id"] = target
+        m.save_config(cfg)
+        m.log_action(actor, "orphan_assign",
+                     f"tag={tag} → user={target} miniapp")
+        return {"ok": True, "owner_user_id": target,
+                "message": "مالک تعیین شد — همه قابلیت‌های سلف برای "
+                           "آن کاربر فعال است.",
+                "account": _miniapp_admin_account_item(m, tag, acc)}
+
+    if action == "delete_account":
+        if not req.confirm:
+            raise HTTPException(400, "برای حذف اکانت تایید لازم است")
+        journal = m._load_account_delete_journal()
+        journal[tag] = "DELETE_PENDING"
+        m._save_account_delete_journal(journal)
+        cfg.pop(tag, None)
+        m.save_config(cfg)
+        # If the runtime lives in this process, finish inline exactly
+        # like the bot; otherwise the selfbot watcher stops it and
+        # completes the journal (session files + state), and startup
+        # recovery is the backstop. Report honestly which happened.
+        completed = False
+        entry = getattr(m, "ACCOUNTS", {}).get(tag)
+        if entry is None:
+            try:
+                if m._remove_session_files(tag):
+                    m.clear_state(tag)
+                    journal = m._load_account_delete_journal()
+                    journal.pop(tag, None)
+                    m._save_account_delete_journal(journal)
+                    completed = True
+            except Exception:
+                completed = False
+        m.log_action(actor, "admin_account_delete",
+                     f"tag={tag} completed={completed} miniapp")
+        return {"ok": True, "completed": completed,
+                "message": ("اکانت کامل حذف شد." if completed else
+                            "حذف ثبت شد — سلف در حال توقف است و حذف "
+                            "فایل سشن توسط سرویس سلف‌بات کامل می‌شود.")}
+
+    if action in _ADMIN_QUEUE_ACTIONS:
+        if action in _ADMIN_SENSITIVE_ACTIONS:
+            allowed, _reason = m.authorize_sensitive_account_action(
+                actor, tag)
+            if not allowed:
+                raise HTTPException(
+                    403, "نشست‌ها و رمز دو مرحله‌ای فقط برای مالک "
+                         "سیستم یا کاربر دارای مجوز امنیت اکانت است — "
+                         "نقش ادمین به‌تنهایی کافی نیست.")
+        if action in ("sessions_kill", "sessions_wipe", "tfa_change",
+                      "tfa_remove", "tfa_reset") and not req.confirm:
+            raise HTTPException(400, "برای این عملیات تایید لازم است")
+        if action in _ADMIN_ANTIBAN_ACTIONS \
+                and not req.antiban_confirm \
+                and not m.is_owner_bypass(actor) \
+                and m.is_dangerous_account(dict(acc, tag=tag)):
+            raise HTTPException(
+                409, "این اکانت محافظت Anti-Ban دارد (شماره غیرایرانی "
+                     "یا نامشخص) — تایید اضافه لازم است.")
+        payload, secret = {}, None
+        if action == "send_message":
+            target = (req.target or "").strip()
+            text = req.text or ""
+            if not target or not text.strip():
+                raise HTTPException(400, "مقصد و متن پیام را وارد کن")
+            if len(text) > 4096:
+                raise HTTPException(400, "متن پیام خیلی بلند است")
+            payload = {"target": target, "text": text}
+        elif action == "sessions_kill":
+            hashes = [str(h) for h in (req.hashes or []) if str(h).strip()]
+            if not hashes:
+                raise HTTPException(400, "نشستی انتخاب نشده است")
+            payload = {"hashes": hashes[:50]}
+        elif action == "tfa_change":
+            if not req.old_password or not req.new_password:
+                raise HTTPException(
+                    400, "رمز فعلی و رمز جدید را وارد کن")
+            secret = {"old_password": req.old_password,
+                      "new_password": req.new_password,
+                      "hint": (req.hint or "")[:64]}
+        elif action == "tfa_remove":
+            if not req.old_password:
+                raise HTTPException(400, "رمز فعلی را وارد کن")
+            secret = {"old_password": req.old_password}
+        elif action == "tfa_email":
+            if not req.old_password or "@" not in (req.email or ""):
+                raise HTTPException(
+                    400, "رمز فعلی و ایمیل جدید معتبر را وارد کن")
+            secret = {"old_password": req.old_password,
+                      "email": req.email.strip()}
+        try:
+            row = api.enqueue_admin_account_request(
+                _miniapp_db_path(), tag, actor, action, payload=payload,
+                secret=secret,
+                antiban_confirmed=bool(req.antiban_confirm))
+        except ValueError as e:
+            raise HTTPException(503, str(e))
+        m.log_action(actor, f"admin_account_{action}",
+                     f"tag={tag} req={row['id']} miniapp")
+        return {"ok": True, "request": row,
+                "message": "درخواست ثبت شد — سلف همین اکانت آن را "
+                           "اجرا می‌کند."}
+    raise HTTPException(400, "اقدام نامعتبر است")
+
+
+@app.get("/api/miniapp/admin/accounts/{tag}/requests/{request_id}")
+async def miniapp_admin_account_request(tag: str, request_id: int,
+                                        request: Request):
+    ctx = _miniapp_auth(request); _miniapp_require_admin(ctx)
+    row = _miniapp_api().get_admin_account_request(
+        _miniapp_db_path(), request_id)
+    if not row or row.get("tag") != tag:
+        raise HTTPException(404, "درخواست پیدا نشد")
+    if row.get("actor_id") != int(ctx["user_id"]) \
+            and not ctx.get("is_owner"):
+        raise HTTPException(403, "این درخواست برای کاربر دیگری است")
+    return {"ok": True, "request": row}
+
+
+# ─── Hourly self-backup group (owner only) ────────────────────────
+
+class MiniappSelfBackupRequest(BaseModel):
+    action: str = ""          # check | set | toggle | clear
+    group_id: str = ""
+    enabled: Optional[bool] = None
+    confirm: bool = False
+
+
+def _bot_api_call(token: str, method: str, params: dict):
+    """Telegram Bot API call; token only ever goes to api.telegram.org
+    and is never logged/returned. Returns result dict or None."""
+    import urllib.request as _ur
+    try:
+        body = json.dumps(params).encode("utf-8")
+        req = _ur.Request(
+            "https://api.telegram.org/bot%s/%s" % (token, method),
+            data=body, headers={"Content-Type": "application/json"})
+        with _ur.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data.get("result") if data.get("ok") else None
+    except Exception:
+        return None
+
+
+def _admin_bot_token(m) -> str:
+    for val in (getattr(m, "ADMIN_BOT_TOKEN", ""),
+                os.environ.get("ADMIN_BOT_TOKEN", ""),
+                getattr(m, "HELPER_BOT_TOKEN", ""),
+                os.environ.get("HELPER_BOT_TOKEN", "")):
+        val = (val or "").strip()
+        if val:
+            return val
+    return ""
+
+
+@app.get("/api/miniapp/admin/self-backup")
+async def miniapp_admin_self_backup(request: Request):
+    ctx = _miniapp_auth(request); _miniapp_require_owner(ctx)
+    m = _main()
+    group = m.self_backup_group()
+    return {"ok": True, "group_id": group,
+            "enabled": bool(group) and bool(m.self_backup_enabled()),
+            "on": bool(m.self_backup_enabled())}
+
+
+@app.post("/api/miniapp/admin/self-backup")
+async def miniapp_admin_self_backup_set(req: MiniappSelfBackupRequest,
+                                        request: Request):
+    """Hourly encrypted session-backup group — same settings keys and
+    live-resolve-before-save rule as the bot wizard. Forward-from-group
+    is impossible in a Mini App, so the numeric group ID is entered
+    and verified with getChat (bot must be a member)."""
+    ctx = _miniapp_auth(request); _miniapp_require_owner(ctx)
+    m = _main(); actor = int(ctx["user_id"])
+    action = (req.action or "").strip().lower()
+    if action in ("check", "set"):
+        raw = (req.group_id or "").replace(" ", "").strip()
+        if not re.fullmatch(r"-\d{5,19}", raw):
+            raise HTTPException(
+                400, "آیدی عددی گروه را وارد کن (مثل -1001234567890)")
+        token = _admin_bot_token(m)
+        if not token:
+            raise HTTPException(
+                503, "توکن ربات در سرویس پنل در دسترس نیست — گروه "
+                     "را از ربات تنظیم کن")
+        chat = await asyncio.to_thread(
+            _bot_api_call, token, "getChat", {"chat_id": int(raw)})
+        if not chat:
+            raise HTTPException(
+                400, "گروه پیدا نشد — ربات باید عضو گروه باشد؛ ربات "
+                     "را اضافه کن، یک پیام در گروه بفرست و دوباره تلاش کن")
+        title = chat.get("title") or raw
+        if action == "check":
+            return {"ok": True, "group_id": int(raw), "title": title}
+        if not req.confirm:
+            raise HTTPException(400, "برای ذخیره گروه تایید لازم است")
+        m.set_setting(m.SELF_BACKUP_GROUP_SETTING, raw, actor_id=actor)
+        m.set_setting(m.SELF_BACKUP_ENABLED_SETTING, "1", actor_id=actor)
+        m.log_action(actor, "self_backup_group_set",
+                     f"group={raw} miniapp")
+        return {"ok": True, "group_id": int(raw), "title": title,
+                "enabled": True,
+                "message": "گروه بکاپ ساعتی ذخیره و روشن شد."}
+    if action == "toggle":
+        if not m.self_backup_group():
+            raise HTTPException(400, "اول گروه بکاپ را تنظیم کن")
+        new = bool(req.enabled) if req.enabled is not None \
+            else not m.self_backup_enabled()
+        m.set_setting(m.SELF_BACKUP_ENABLED_SETTING,
+                      "1" if new else "0", actor_id=actor)
+        m.log_action(actor, "self_backup_toggled",
+                     f"enabled={new} miniapp")
+        return await miniapp_admin_self_backup(request)
+    if action == "clear":
+        if not req.confirm:
+            raise HTTPException(400, "برای حذف گروه بکاپ تایید لازم است")
+        m.set_setting(m.SELF_BACKUP_GROUP_SETTING, "", actor_id=actor)
+        m.set_setting(m.SELF_BACKUP_ENABLED_SETTING, "0", actor_id=actor)
+        m.log_action(actor, "self_backup_cleared", "miniapp")
+        return await miniapp_admin_self_backup(request)
+    raise HTTPException(400, "اقدام نامعتبر است")
+
+
+# ─── Rollback apply (owner only, inside admin/update) ─────────────
+
+def _miniapp_rollback_candidates():
+    install = Path(os.environ.get("CIANET_INSTALL_DIR") or _PROJECT_DIR)
+    vdir = install / "versions"
+    out = []
+    if vdir.is_dir():
+        for pat, kind in (("main.py.pre-*", "بکاپ"),
+                          ("v*.py", "نسخه قدیمی")):
+            for f in sorted(vdir.glob(pat), reverse=True):
+                if f.is_file() and not f.name.endswith(".commit"):
+                    out.append({"name": f.name, "kind": kind,
+                                "size": f.stat().st_size})
+        stable = vdir / "stable"
+        if stable.is_dir():
+            for f in sorted(stable.glob("*.py"), reverse=True):
+                if f.is_file():
+                    out.append({"name": "stable/" + f.name,
+                                "kind": "stable",
+                                "size": f.stat().st_size})
+    return install, vdir, out[:40]
+
+
+async def _miniapp_rollback_apply(name: str, actor: int):
+    """Bot _owner_rollback_go parity: traversal guard, .commit sidecar
+    git checkout of the whole tree, legacy AST-checked main.py copy,
+    pre-rollback backup, mark_rolled_back, honest restart report."""
+    import ast as _ast
+    import subprocess as _sp
+    install, vdir, _cands = _miniapp_rollback_candidates()
+    main_py = install / "main.py"
+    stable_ok = False
+    if name.startswith("stable/") and name.count("/") == 1:
+        sub = name[len("stable/"):]
+        stable_ok = bool(sub) and "\\" not in sub \
+            and sub not in (".", "..")
+    if not name or name in (".", "..") or name.endswith(".commit") \
+            or (("/" in name or "\\" in name) and not stable_ok):
+        raise HTTPException(400, "نام نسخه نامعتبر است")
+    src = vdir / name
+    if not src.is_file():
+        src = vdir / "stable" / name
+    try:
+        resolved, vres = src.resolve(), vdir.resolve()
+        inside = resolved != vres and vres in resolved.parents
+    except Exception:
+        inside = False
+    if not src.is_file() or not inside:
+        raise HTTPException(404, "نسخه پیدا نشد")
+    if not main_py.is_file():
+        raise HTTPException(400, "main.py در مسیر نصب پیدا نشد")
+    vdir.mkdir(parents=True, exist_ok=True)
+    backup_name = "main.py.pre-rollback.%d" % int(time.time())
+    backup_path = vdir / backup_name
+    sidecar = vdir / (name + ".commit")
+    used_git = False
+    if sidecar.is_file():
+        commit = sidecar.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"[0-9a-f]{7,40}", commit or ""):
+            raise HTTPException(
+                400, "سایدکار کامیت این نسخه خراب است — rollback ممکن نیست")
+        shutil.copy2(main_py, backup_path)
+        cur = await asyncio.to_thread(
+            _sp.run, ["git", "rev-parse", "HEAD"], cwd=str(install),
+            capture_output=True, text=True, timeout=5)
+        if cur.returncode == 0 and cur.stdout.strip():
+            try:
+                (vdir / (backup_name + ".commit")).write_text(
+                    cur.stdout.strip(), encoding="utf-8")
+            except Exception:
+                pass
+        co = await asyncio.to_thread(
+            _sp.run, ["git", "checkout", commit, "--", "."],
+            cwd=str(install), capture_output=True, text=True, timeout=30)
+        if co.returncode != 0:
+            raise HTTPException(
+                400, "بازیابی نسخه با گیت ناموفق بود: "
+                     + (co.stderr or "")[:200])
+        used_git = True
+        for root, dirs, _files in os.walk(install):
+            if "__pycache__" in dirs:
+                dirs.remove("__pycache__")
+                shutil.rmtree(os.path.join(root, "__pycache__"),
+                              ignore_errors=True)
+    else:
+        try:
+            _ast.parse(src.read_text(encoding="utf-8"))
+        except Exception as e:
+            raise HTTPException(
+                400, "فایل نسخه انتخابی معتبر نیست: %s" % e)
+        shutil.copy2(main_py, backup_path)
+        try:
+            shutil.copy2(src, main_py)
+        except Exception as e:
+            try:
+                shutil.copy2(backup_path, main_py)
+            except Exception:
+                pass
+            raise HTTPException(
+                400, "جایگزینی ناموفق بود و main.py برگردانده شد: %s" % e)
+    try:
+        import cianet_updater as _upd
+        _upd.mark_rolled_back()
+    except Exception:
+        pass
+    # Restart: selfbot + panel services. Report honestly — the file
+    # rollback already happened even if systemctl is unavailable.
+    restart = {"attempted": True, "ok": False, "message": ""}
+    services = []
+    env_svc = os.environ.get("CIANET_SERVICE_NAME", "").strip()
+    if env_svc:
+        services.append(env_svc)
+    for cand in ("selfbot", "cianet-panel", "cianet"):
+        if cand not in services:
+            services.append(cand)
+    restarted = []
+    for svc in services:
+        done = False
+        for cmd in (["sudo", "-n", "systemctl", "restart", svc],
+                    ["systemctl", "restart", svc]):
+            try:
+                r = await asyncio.to_thread(
+                    _sp.run, cmd, capture_output=True, text=True,
+                    timeout=20)
+                if r.returncode == 0:
+                    done = True
+                    break
+            except Exception:
+                continue
+        if done:
+            restarted.append(svc)
+            if svc in ("selfbot", "cianet") and env_svc:
+                break
+    restart["ok"] = bool(restarted)
+    restart["services"] = restarted
+    restart["message"] = (
+        "سرویس‌ها ری‌استارت شدند: " + "، ".join(restarted)
+        if restarted else
+        "فایل‌ها برگشتند ولی ری‌استارت خودکار انجام نشد — دستی اجرا کن: "
+        "sudo systemctl restart selfbot cianet-panel")
+    _main().log_action(actor, "version_rollback",
+                       f"name={name} git={used_git} miniapp")
+    return {"ok": True, "backup_name": backup_name,
+            "used_git": used_git, "restart": restart,
+            "message": "Rollback انجام شد. " + restart["message"]}
+
+
+# ─── Group-subscription purchase ──────────────────────────────────
+
+def _group_sub_gate(m, ctx, uid):
+    """Same gate as bot _group_sub_gate_ok."""
+    if not m.group_sub_enabled():
+        return "خرید اشتراک گروهی توسط مدیریت غیرفعال شده است"
+    role = str(ctx.get("role") or "").upper()
+    if role in (m.ROLE_OWNER, m.ROLE_ADMIN) or ctx.get("is_admin"):
+        return "اشتراک گروهی برای مالک/ادمین نیست"
+    sub = m.get_active_subscription(uid)
+    if sub and sub.get("status") == "active":
+        return "اشتراک فعال داری — اشتراک گروهی برای کاربر بدون اشتراک است"
+    return ""
+
+
+@app.get("/api/miniapp/group-sub")
+async def miniapp_group_sub(request: Request):
+    ctx = _miniapp_auth(request)
+    m = _main(); uid = int(ctx["user_id"]); cp = _crypto()
+    discount = int(m.group_sub_discount_percent())
+    plans = []
+    for row in m.list_pricing():
+        name = row.get("plan") or ""
+        if m.is_group_plan(name) or name == m.DEDICATED_BOT_PLAN:
+            continue
+        totals = {}
+        for seats in m.GROUP_SEATS_CHOICES:
+            total = int(round(int(row["price_toman"]) * seats
+                              * (100 - discount) / 100 / 1000.0)) * 1000
+            totals[str(seats)] = max(1000, total)
+        plans.append({"plan": name,
+                      "price_toman": int(row["price_toman"]),
+                      "duration_days": int(row["duration_days"]),
+                      "totals": totals})
+    reason = _group_sub_gate(m, ctx, uid)
+    return {"ok": True, "enabled": bool(m.group_sub_enabled()),
+            "eligible": not reason, "reason": reason,
+            "discount_percent": discount,
+            "seats": list(m.GROUP_SEATS_CHOICES), "plans": plans,
+            "wallets": cp.list_wallets(_miniapp_db_path(),
+                                       only_enabled=True),
+            "networks": list(cp.NETWORKS),
+            "network_labels": cp.NETWORK_LABELS_FA}
+
+
+class MiniappGroupSubInvoiceRequest(BaseModel):
+    base_plan: str = ""
+    seats: int = 2
+    network: str = ""
+
+
+@app.post("/api/miniapp/group-sub/invoice")
+async def miniapp_group_sub_invoice(req: MiniappGroupSubInvoiceRequest,
+                                    request: Request):
+    """Group plan registration + order + crypto invoice (bot parity).
+    After payment maybe_fulfill_group_order issues member licenses."""
+    ctx = _miniapp_auth(request)
+    m = _main(); uid = int(ctx["user_id"]); cp = _crypto()
+    reason = _group_sub_gate(m, ctx, uid)
+    if reason:
+        raise HTTPException(403, reason)
+    if int(req.seats) not in tuple(m.GROUP_SEATS_CHOICES):
+        raise HTTPException(400, "تعداد نفرات نامعتبر است")
+    base = None
+    for row in m.list_pricing():
+        if row.get("plan") == req.base_plan \
+                and not m.is_group_plan(row["plan"]) \
+                and row["plan"] != m.DEDICATED_BOT_PLAN:
+            base = row
+            break
+    if not base:
+        raise HTTPException(400, "پلن پایه نامعتبر است")
+    group = m.register_group_plan(base, int(req.seats))
+    base_usdt = await _miniapp_plan_base_usdt(
+        group["plan"], int(group["price_toman"]))
+    order = m.create_order(uid, group["plan"],
+                           int(group["price_toman"]), base_usdt)
+    if not isinstance(order, dict) or "id" not in order:
+        raise HTTPException(400, "ساخت سفارش انجام نشد")
+    try:
+        salt = float(order.get("amount_salt") or 0)
+    except (TypeError, ValueError):
+        salt = 0.0
+    order_base = max(0.0, float(order.get("amount_usdt") or base_usdt)
+                     - salt)
+    try:
+        inv = cp.create_invoice(
+            _miniapp_db_path(), uid, group["plan"], req.network,
+            order_base, duration_days=int(group["duration_days"]),
+            order_id=order["id"])
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "invoice": inv, "group_plan": group,
+            "order_no": order.get("order_no")}
+
+
+# ─── User's own dedicated bot ─────────────────────────────────────
+
+def _my_dedicated_bots(m, uid):
+    return [b for b in m.list_dedicated_bots(limit=200)
+            if int(b.get("owner_id") or 0) == uid
+            or int(b.get("reseller_id") or 0) == uid]
+
+
+@app.get("/api/miniapp/dedicated-bot")
+async def miniapp_dedicated_bot(request: Request):
+    ctx = _miniapp_auth(request)
+    m = _main(); uid = int(ctx["user_id"]); cp = _crypto()
+    try:
+        m.reap_dedicated_children()
+    except Exception:
+        pass
+    bots = [_miniapp_bot_public(b) for b in _my_dedicated_bots(m, uid)]
+    return {"ok": True, "bots": bots,
+            "price_toman": int(m.dedicated_bot_price()),
+            "days": int(m.get_setting("dedicated_bot_days", "30") or 30),
+            "wallets": cp.list_wallets(_miniapp_db_path(),
+                                       only_enabled=True),
+            "networks": list(cp.NETWORKS),
+            "network_labels": cp.NETWORK_LABELS_FA}
+
+
+class MiniappDedicatedCreateRequest(BaseModel):
+    token: str = ""
+    owner_id: int = 0
+    network: str = ""
+
+
+@app.post("/api/miniapp/dedicated-bot")
+async def miniapp_dedicated_bot_create(req: MiniappDedicatedCreateRequest,
+                                       request: Request):
+    """Create own dedicated-bot request + crypto invoice (bot wizard
+    parity). Token is live-validated with Telegram getMe, stored only
+    in the dedicated_bots row (as the bot does), never returned/logged.
+    Activation happens on payment via the existing post-paid flow."""
+    ctx = _miniapp_auth(request)
+    m = _main(); uid = int(ctx["user_id"]); cp = _crypto()
+    token = (req.token or "").strip()
+    if not re.fullmatch(r"\d+:[A-Za-z0-9_-]{30,}", token):
+        raise HTTPException(
+            400, "قالب توکن ربات درست نیست — توکن BotFather را بفرست")
+    owner_id = int(req.owner_id or 0) or uid
+    me = await asyncio.to_thread(_bot_api_call, token, "getMe", {})
+    if not me:
+        raise HTTPException(
+            400, "توکن ربات معتبر نیست یا تلگرام آن را تایید نکرد")
+    bot_id = m.create_dedicated_bot(uid, owner_id, token)
+    price = int(m.dedicated_bot_price())
+    base_usdt = await _miniapp_plan_base_usdt(m.DEDICATED_BOT_PLAN, price)
+    order = m.create_order(uid, m.DEDICATED_BOT_PLAN, price, base_usdt)
+    if not isinstance(order, dict) or "id" not in order:
+        raise HTTPException(
+            400, "درخواست ربات ثبت شد ولی ساخت سفارش انجام نشد — "
+                 "با پشتیبانی در تماس باش")
+    try:
+        salt = float(order.get("amount_salt") or 0)
+    except (TypeError, ValueError):
+        salt = 0.0
+    order_base = max(0.0, float(order.get("amount_usdt") or base_usdt)
+                     - salt)
+    try:
+        inv = cp.create_invoice(
+            _miniapp_db_path(), uid, m.DEDICATED_BOT_PLAN, req.network,
+            order_base,
+            duration_days=int(m.get_setting("dedicated_bot_days", "30")
+                              or 30),
+            order_id=order["id"])
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    m.log_action(uid, "dedicated_bot_requested",
+                 f"bot#{bot_id} owner={owner_id} miniapp")
+    return {"ok": True,
+            "bot": _miniapp_bot_public(m.get_dedicated_bot(bot_id)),
+            "bot_username": me.get("username"),
+            "invoice": inv, "order_no": order.get("order_no")}
+
+
+class MiniappDedicatedActionRequest(BaseModel):
+    action: str = ""          # toggle | health
+    confirm: bool = False
+
+
+@app.post("/api/miniapp/dedicated-bot/{bot_id}/action")
+async def miniapp_dedicated_bot_action(
+        bot_id: int, req: MiniappDedicatedActionRequest,
+        request: Request):
+    """Own-bot toggle/health only. Extend/revoke/delete stay admin
+    (bot parity — no free renewal path exists in the bot either)."""
+    ctx = _miniapp_auth(request)
+    m = _main(); uid = int(ctx["user_id"])
+    b = m.get_dedicated_bot(bot_id)
+    if not b or (int(b.get("owner_id") or 0) != uid
+                 and int(b.get("reseller_id") or 0) != uid):
+        raise HTTPException(404, "ربات اختصاصی تو پیدا نشد")
+    action = (req.action or "").strip().lower()
+    if action == "health":
+        return {"ok": True, "bot": _miniapp_bot_public(b)}
+    if action != "toggle":
+        raise HTTPException(400, "اقدام نامعتبر است")
+    if not req.confirm:
+        raise HTTPException(400, "برای روشن/خاموش کردن تایید لازم است")
+    pid = b.get("pid") or 0
+    try:
+        alive = bool(m._dedicated_bot_process_alive(pid)) if pid else False
+    except Exception:
+        alive = False
+    if b["status"] == "active" and alive:
+        await m._stop_process_by_pid(pid)
+        m.update_dedicated_bot_status(bot_id, "stopped")
+    elif b["status"] in ("stopped", "active"):
+        bot_dir = await asyncio.to_thread(
+            m._spawn_dedicated_bot, bot_id, b["owner_id"], b["token"])
+        new_pid = m._read_pidfile(bot_dir)
+        m.update_dedicated_bot_status(bot_id, "active",
+                                      bot_dir=bot_dir, pid=new_pid)
+    else:
+        raise HTTPException(
+            400, "این ربات در وضعیت «%s» است و روشن نمی‌شود — "
+                 "اول پرداخت/فعال‌سازی را کامل کن" % b["status"])
+    m.log_action(uid, "dedicated_bot_toggle_own",
+                 f"bot#{bot_id} miniapp")
+    return {"ok": True,
+            "bot": _miniapp_bot_public(m.get_dedicated_bot(bot_id))}
+
+
+# ─── Reseller dashboard ───────────────────────────────────────────
+
+def _reseller_gate(m, ctx):
+    role = str(ctx.get("role") or "").upper()
+    if role in (m.ROLE_RESELLER, m.ROLE_OWNER, m.ROLE_ADMIN) \
+            or ctx.get("is_admin"):
+        return role
+    raise HTTPException(403, "داشبورد نمایندگی فقط برای نماینده‌هاست")
+
+
+@app.get("/api/miniapp/reseller-dashboard")
+async def miniapp_reseller_dashboard(request: Request):
+    """Customers + subscription status + own licenses (bot dashboard
+    parity). Customers are strictly list_users_for_reseller(uid)."""
+    ctx = _miniapp_auth(request)
+    m = _main(); uid = int(ctx["user_id"])
+    role = _reseller_gate(m, ctx)
+    customers = []
+    active = 0
+    for u in m.list_users_for_reseller(uid):
+        cuid = int(u["user_id"])
+        sub = m.get_active_subscription(cuid)
+        is_active = bool(sub and sub.get("status") == "active")
+        active += 1 if is_active else 0
+        customers.append({
+            "user_id": cuid, "username": u.get("username"),
+            "first_name": u.get("first_name"),
+            "created_at": u.get("created_at"),
+            "subscription_active": is_active,
+            "expire_date": (sub or {}).get("expire_date"),
+            "plan": (sub or {}).get("plan")})
+    licenses = m.list_licenses(50, created_by=uid)
+    return {"ok": True, "role": role, "customers": customers,
+            "customers_count": len(customers),
+            "active_subscriptions": active,
+            "licenses": licenses}
+
+
+class MiniappResellerLicenseRequest(BaseModel):
+    duration_days: int = 30
+    max_uses: int = 1
+    count: int = 1
+    confirm: bool = False
+
+
+@app.post("/api/miniapp/reseller-dashboard/licenses")
+async def miniapp_reseller_license_create(
+        req: MiniappResellerLicenseRequest, request: Request):
+    """License creation through the core matrix — reseller gets
+    account licenses only (forced here and re-checked in core)."""
+    ctx = _miniapp_auth(request)
+    m = _main(); uid = int(ctx["user_id"])
+    _reseller_gate(m, ctx)
+    if not req.confirm:
+        raise HTTPException(400, "برای ساخت لایسنس تایید لازم است")
+    days = int(req.duration_days or 0)
+    uses = int(req.max_uses or 1)
+    count = max(1, min(50, int(req.count or 1)))
+    if days <= 0 or days > 3650:
+        raise HTTPException(400, "مدت لایسنس (روز) نامعتبر است")
+    if uses < 1 or uses > 1000:
+        raise HTTPException(400, "تعداد استفاده نامعتبر است")
+    if count == 1:
+        out = m.create_license(m.LICENSE_TYPE_ACCOUNT, days, uid,
+                               max_uses=uses)
+        if not out or out.get("error"):
+            raise HTTPException(
+                403, "ساخت لایسنس مجاز نیست (%s)"
+                     % (out or {}).get("error", "نامشخص"))
+        created = [out]
+    else:
+        out = m.create_license_batch(m.LICENSE_TYPE_ACCOUNT, days, uid,
+                                     count, max_uses=uses)
+        if not out or out.get("error"):
+            raise HTTPException(
+                403, "ساخت لایسنس مجاز نیست (%s)"
+                     % (out or {}).get("error", "نامشخص"))
+        created = out.get("licenses") or []
+    return {"ok": True, "created": created,
+            "licenses": m.list_licenses(50, created_by=uid)}
+
 
 
 @app.get("/{_path:path}")

@@ -8,6 +8,7 @@
 from telethon import TelegramClient
 import asyncio
 from telethon import events
+import copy
 import os
 import re
 import tempfile
@@ -107,6 +108,142 @@ class HelperBot:
         except Exception:
             return False
 
+    # ── مالکیت پنل: دکمه‌ها فقط برای کسی که پنل را باز کرده ──────
+    # آیدی عددی مالک داخل callback data هر دکمه‌ی پنل رمزگذاری
+    # می‌شود (o<owner_id>|<route>) و در هر کالبک با sender مقایسه
+    # می‌شود. کاربر دیگر (مثلاً عضو گروهی که پنل اینلاین در آن
+    # فرستاده شده) فقط هشدار می‌گیرد و هیچ عملی انجام نمی‌شود؛
+    # شامل صفحه‌ها، ابزارها، زبان، راهنما و بستن پنل. کالبک قدیمی
+    # بدون مالک هم رد می‌شود تا پنل‌های قبلی قابل سوءاستفاده نباشند
+    # (مالک با `.پنل` پنل تازه می‌گیرد).
+    PANEL_NOT_YOURS = "🚫 این پنل مال تو نیست، برو برای خودت فعال بکن"
+    _OWNER_CB_RE = re.compile(r"^o(\d+)\|(.*)$", re.DOTALL)
+
+    @staticmethod
+    def _encode_owner_callback(data: str, owner_id) -> str:
+        _owner, inner = HelperBot._decode_owner_callback(data)
+        return f"o{int(owner_id)}|{inner}"
+
+    @staticmethod
+    def _decode_owner_callback(data: str):
+        m = HelperBot._OWNER_CB_RE.match(data or "")
+        if not m:
+            return None, data or ""
+        return int(m.group(1)), m.group(2)
+
+    @staticmethod
+    def _linked_panel_ids(owner, sender_id) -> bool:
+        """پنل با آیدی اکانت سلف مهر خورده ولی مالک ربات (owner_user_id)
+        رویش می‌زند، یا برعکس — هر دو یک نفرند و باید مجاز باشند.
+        همین ناهماهنگی آیدی‌ها باعث «این پنل مال تو نیست» برای خود
+        مالک می‌شد."""
+        try:
+            from cianet.self_login import account_owner_ids
+            pair = {int(owner), int(sender_id)}
+            for acc in (load_config() or {}).values():
+                ids = account_owner_ids(acc)
+                if pair <= ids:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    @staticmethod
+    def _check_panel_owner(data: str, sender_id, chat_id=None,
+                           is_private=False):
+        """(مجاز؟, route داخلی) — مالک پنل همیشه مجاز است.
+
+        مجاز: خود مالک، مالکِ اکانت سلفِ مهرخورده (آیدی‌های لینک‌شده
+        در config)، ادمین، و پنلِ پیویِ خود کاربر (chat_id == sender).
+        بقیه — مخصوصاً عضو گروه روی پنل اینلاین دیگری — مسدودند.
+        کالبک قدیمی بدون مالک فقط در پیوی خود کاربر/ادمین مجاز است.
+        """
+        owner, inner = HelperBot._decode_owner_callback(data)
+        try:
+            sender_id = int(sender_id)
+        except (TypeError, ValueError):
+            return False, inner
+        if owner is not None and sender_id == owner:
+            return True, inner
+        if HelperBot._is_admin(sender_id):
+            return True, inner
+        try:
+            own_private = bool(is_private) and chat_id is not None \
+                and int(chat_id) == sender_id
+        except (TypeError, ValueError):
+            own_private = False
+        if own_private:
+            return True, inner
+        if owner is not None and HelperBot._linked_panel_ids(
+                owner, sender_id):
+            return True, inner
+        return False, inner
+
+    @staticmethod
+    def _own_buttons(buttons, owner_id):
+        """همه‌ی دکمه‌های کالبکی را به مالک پنل مهر می‌زند.
+
+        دکمه‌های URL (لینک ربات اصلی/پشتیبانی) کالبک ندارند و
+        دست‌نخورده می‌مانند. ساختار ردیف‌ها و رنگ/استایل دکمه حفظ
+        می‌شود (کپی کم‌عمق از همان دکمه با data تازه).
+        """
+        if buttons is None or not owner_id:
+            return buttons
+        try:
+            owner_id = int(owner_id)
+        except (TypeError, ValueError):
+            return buttons
+        if isinstance(buttons, (list, tuple)):
+            return [HelperBot._own_buttons(b, owner_id)
+                    for b in buttons]
+        data = getattr(buttons, "data", None)
+        if data is None or getattr(buttons, "url", None):
+            return buttons
+        if isinstance(data, bytes):
+            try:
+                data = data.decode()
+            except Exception:
+                return buttons
+        encoded = HelperBot._encode_owner_callback(str(data), owner_id)
+        if len(encoded.encode()) > 64:
+            # سقف callback data تلگرام؛ چنین routeای در پنل نیست،
+            # ولی اگر بود بدون مهر فرستاده نمی‌شود تا قفل نشکند.
+            return buttons
+        btn = copy.copy(buttons)
+        btn.data = encoded.encode()
+        return btn
+
+    @staticmethod
+    def _stamp_event(event, owner_id=None):
+        """edit/respond این رویداد را طوری می‌پیچد که هر دکمه‌ی
+        ارسالی/ویرایشی خودکار مهر مالک بگیرد؛ یعنی همه‌ی صفحه‌ها و
+        ابزارها و بستن پنل، بدون جا افتادن هیچ call siteای."""
+        owner = owner_id or getattr(event, "sender_id", None)
+        if not owner or getattr(event, "_cianet_owner_stamped", False):
+            return event
+        for name in ("edit", "respond"):
+            orig = getattr(event, name, None)
+            if not callable(orig):
+                continue
+
+            def _make(orig):
+                async def _wrapped(*args, **kwargs):
+                    if kwargs.get("buttons") is not None:
+                        kwargs["buttons"] = HelperBot._own_buttons(
+                            kwargs["buttons"], owner)
+                    return await orig(*args, **kwargs)
+                return _wrapped
+
+            try:
+                setattr(event, name, _make(orig))
+            except Exception:
+                pass
+        try:
+            event._cianet_owner_stamped = True
+        except Exception:
+            pass
+        return event
+
     @staticmethod
     def locked_text(lang: str, name=None, user_id=None) -> str:
         head = ""
@@ -114,13 +251,13 @@ class HelperBot:
             head = f"{name or 'کاربر'} • {user_id}\n\n"
         if lang == "en":
             return (head + "🔐 **Self is not activated yet**\n\n"
-                    "Activate your self first (send your number in "
-                    "the main bot or Mini App); the full panel and "
-                    "tools unlock right after activation.")
+                    "You are not logged in yet. Go to the main bot "
+                    "@CiaNet_Self_bot and log in there first; then "
+                    "come back here for the panel.")
         return (head + "🔐 **سلف هنوز فعال نشده است**\n\n"
-                "اول سلف را فعال کن (ارسال شماره در ربات اصلی یا "
-                "مینی‌اپ)؛ پنل کامل و ابزارها بلافاصله بعد از "
-                "فعال‌سازی باز می‌شوند.")
+                "هنوز لاگین نکرده‌ای. اول به ربات اصلی "
+                "@CiaNet_Self_bot برو و آنجا لاگین کن؛ بعد برای "
+                "پنل سلف به همین ربات کمکی برگرد.")
 
     @staticmethod
     def locked_buttons(lang: str) -> list:
@@ -130,7 +267,7 @@ class HelperBot:
         support = (CIANET_SUPPORT_CONTACT or "sadiq_AFG1").lstrip("@")
         if lang == "en":
             return [
-                [UI.url("📱 Send number / Activate self",
+                [UI.url("📱 Go to main bot & log in",
                         f"https://t.me/{main_bot}?start=activate")],
                 [UI.go("📖 Help", "hhelp:en"),
                  UI.url("☎️ Support", f"https://t.me/{support}")],
@@ -139,7 +276,7 @@ class HelperBot:
                 HelperBot._panel_footer(lang),
             ]
         return [
-            [UI.url("📱 ارسال شماره / فعال‌سازی سلف",
+            [UI.url("📱 رفتن به ربات اصلی و لاگین",
                     f"https://t.me/{main_bot}?start=activate")],
             [UI.go("📖 راهنما", "hhelp:fa"),
              UI.url("☎️ پشتیبانی", f"https://t.me/{support}")],
@@ -186,6 +323,8 @@ class HelperBot:
         else:
             caption = self.locked_text(lang, name, user_id)
             buttons = self.locked_buttons(lang)
+        # پنل فقط مال بازکننده‌اش است (گروه/اینلاین هم همین‌طور).
+        buttons = self._own_buttons(buttons, user_id)
 
         photo = None
         if self.client is not None and user_id is not None:
@@ -304,8 +443,6 @@ class HelperBot:
                   f"hhelp:{lang}"),
             UI.go("🧰 ابزارها" if lang == "fa" else "🧰 Tools",
                   f"hb:{lang}:tools"),
-            UI.go("🔮 فال حافظ" if lang == "fa" else "🔮 Hafez Fal",
-                  f"hfal:{lang}"),
         ]
         items += [UI.go(topics[k][0], f"hb:{lang}:{k}")
                   for k in HELPER_ORDER]
@@ -335,9 +472,9 @@ class HelperBot:
         # قابلیت + قبلی/بعدی + بازگشت + بستن پنل.
         lang = "en" if lang == "en" else "fa"
         spec = [
+            ("🕐 تایم", "🕐 Time", "hf:ck"),
             ("🎨 قالب پیام", "🎨 Message format", "hfmt:fa"),
             ("🔮 فال حافظ", "🔮 Hafez Fal", "hfal:fa"),
-            ("🚀 تست سرعت اینترنت", "🚀 Internet speed test", "hspeed:fa"),
             ("📥 کپی محتوا", "📥 Copy content", "hcopy"),
             ("🕵️ ضد حذف و ادیت", "🕵️ Anti-delete & edit", "htracker"),
             ("👁 همیشه آنلاین/آفلاین", "👁 Always online/offline",
@@ -350,8 +487,9 @@ class HelperBot:
             ("🌐 ترجمه خودکار", "🌐 Auto-translate", "htranslate"),
             ("💬 پاسخ کلمه‌ای", "💬 Keyword reply", "hf:kw"),
             ("⏰ پیام زمان‌بندی", "⏰ Scheduled message", "hf:sc"),
-            ("📸 ذخیره استوری", "📸 Save story", "hf:st"),
+            ("📸 کپی استوری/وضعیت", "📸 Copy story/status", "hf:st"),
             ("📊 آمار گروه", "📊 Group stats", "hf:gs"),
+            ("👑 ادمین‌های گروه", "👑 Group admins", "hf:ga"),
             ("💾 بکاپ تنظیمات", "💾 Settings backup", "hf:bk"),
             ("🌙 پاسخ آفلاین و AFK", "🌙 Offline reply & AFK", "hf:of"),
             ("📋 منشی خودکار", "📋 Auto secretary", "hf:sec"),
@@ -382,8 +520,6 @@ class HelperBot:
             ("🎟️ تیکت و پشتیبانی", "🎟️ Tickets & support", "hp:tickets"),
             ("⚡ تیک، سکوت و محافظت ورود", "⚡ Auto-read, silence & login guard",
              "hf:sf"),
-            ("🕐 ساعت سلف (کابل/تهران)", "🕐 Self clock (Kabul/Tehran)",
-             "hf:ck"),
             ("💰 بازار و قیمت ارز", "💰 Market & crypto prices",
              "hp:market"),
             ("🌦️ آب‌وهوا", "🌦️ Weather", "hp:weather"),
@@ -443,7 +579,7 @@ class HelperBot:
                       "تگ را بفرست: `123456 مشتری`"),
         "profileCard": ("🪪 **کارت اطلاعات کاربر**",
                         "شماره فقط وقتی نشان داده می‌شود که خود تلگرام بدهد؛ شماره مخفی قابل دریافت نیست.",
-                        ".مشخصات", "آیدی عددی کاربر را بفرست:"),
+                        ".اطلاعات", "آیدی عددی کاربر را بفرست:"),
         "convertPhoto": ("🖼️ **تبدیل عکس**",
                          "روی عکس ریپلای بزن:\n`.تبدیل به دایره` — ویدیوی دایره‌ای\n"
                          "`.تبدیل به استیکر` — استیکر WEBP\n`.تبدیل به گیف` — گیف متحرک",
@@ -467,9 +603,9 @@ class HelperBot:
                    "خرید از مینی‌اپ ← کیف پول یا ربات اصلی؛ کد هدیه با `.ردیم کد` فعال می‌شود و کدهای تازه در زنگوله‌ی مینی‌اپ می‌آیند.",
                    ".ردیم GIFT-XXXX-XXXX", None),
         "selfProfile": ("👤 **پروفایل سلف**",
-                        "عکس پروفایل، ویرایش اطلاعات و تنظیمات در مینی‌اپ ← پروفایل است؛ کارت اطلاعات هر کاربر با ریپلای و `.مشخصات` می‌آید. "
+                        "عکس پروفایل، ویرایش اطلاعات و تنظیمات در مینی‌اپ ← پروفایل است؛ کارت اطلاعات هر کاربر با ریپلای و `.اطلاعات` می‌آید. "
                         "شماره فقط وقتی نشان داده می‌شود که خود تلگرام بدهد.",
-                        ".مشخصات", None),
+                        ".اطلاعات", None),
         "tickets": ("🎟️ **تیکت و پشتیبانی**",
                     "تیکت را در مینی‌اپ (ابزارها ← ارتباط با پشتیبانی) یا با دستور `.تیکت متن` بفرست؛ عکس هم می‌شود. پاسخ ادمین همین‌جا و در مینی‌اپ می‌آید.",
                     ".تیکت سلام، مشکلم این است", None),
@@ -537,66 +673,42 @@ class HelperBot:
         buttons = [
             [UI.go("🔮 فال دیگر" if lang == "fa" else "🔮 Another fal",
                    f"hfal:{lang}")],
-            [UI.go("⬅️ بازگشت" if lang == "fa" else "⬅️ Back",
-                   f"hh:{lang}"),
+            [UI.go("⬅️ ابزارها" if lang == "fa" else "⬅️ Tools",
+                   f"hb:{lang}:tools"),
              UI.danger("بستن پنل" if lang == "fa" else "Close panel",
                        "hclose")],
         ]
-        await event.respond(fal_text(fal), buttons=buttons)
+        await event.respond(
+            fal_text(fal),
+            buttons=HelperBot._own_buttons(
+                buttons, getattr(event, "sender_id", None)))
 
     @staticmethod
     async def send_speed_test(event, lang: str = "fa"):
-        """تست سرعت سرور + امنیت آی‌پی سرور؛ سرعت گوشی کاربر در
-        مینی‌اپ (ابزارها ← تست سرعت اینترنت) سنجیده می‌شود."""
-        from cianet import miniapp_api as _ma
-        try:
-            await event.edit("⏳ در حال تست سرعت اینترنت سرور…")
-        except Exception:
-            pass
-        _sp, _info = await asyncio.gather(
-            asyncio.to_thread(_ma.run_server_speed_test),
-            asyncio.to_thread(_ma.fetch_ip_info, None))
-        def _v(x, suf=""):
-            return "—" if x is None else f"{x}{suf}"
+        """تست سرعت فقط در مینی‌اپ است (سرعت گوشی/اتصال خود کاربر)؛
+        دکمه‌ی پنل حذف شده و این فقط برای پنل‌های قدیمی راهنمایی می‌کند
+        — سرعت سرور هرگز سنجیده نمی‌شود."""
         if lang == "en":
-            lines = ["🚀 **Internet speed test** (server connection)\n",
-                     f"Ping: {_v(_sp.get('ping_ms'), ' ms')}",
-                     f"Download: {_v(_sp.get('download_mbps'), ' Mbps')}",
-                     f"Upload: {_v(_sp.get('upload_mbps'), ' Mbps')}",
-                     "\nℹ️ Your phone speed: Mini App → Tools → "
-                     "Internet speed test"]
+            text = ("🚀 **Internet speed test**\n\n"
+                    "Speed test is only in the Mini App: "
+                    "Tools → Internet speed test.\n"
+                    "It measures your own phone/connection, "
+                    "not the server.")
         else:
-            lines = ["🚀 **تست سرعت اینترنت** (اتصال سرور)\n",
-                     f"پینگ: {_v(_sp.get('ping_ms'), ' ms')}",
-                     f"دانلود: {_v(_sp.get('download_mbps'), ' Mbps')}",
-                     f"آپلود: {_v(_sp.get('upload_mbps'), ' Mbps')}"]
-            if _info.get("ok"):
-                lines += ["", "🛡 **امنیت آی‌پی سرور**",
-                          f"آی‌پی: `{_info.get('ip')}`",
-                          f"{_info.get('flag') or ''} "
-                          f"{_info.get('country') or '—'} — "
-                          f"{_info.get('city') or '—'}، "
-                          f"{_info.get('region') or '—'}",
-                          f"زیپ‌کد: {_info.get('postal') or '—'}",
-                          f"آدرس: {_info.get('address') or '—'}",
-                          f"اینترنت: {_info.get('isp') or '—'}"
-                          + (f" ({_info.get('asn')})"
-                             if _info.get('asn') else ""),
-                          f"امنیت: {_info.get('security_level_fa') or '—'}"
-                          + (f" — امتیاز {_info.get('security_score')}/۱۰۰"
-                             if _info.get('security_score') is not None
-                             else "")]
-            lines += ["", "ℹ️ سرعت اینترنت گوشی شما در مینی‌اپ "
-                      "(ابزارها ← تست سرعت اینترنت) سنجیده می‌شود."]
-        buttons = [
-            [UI.go("🚀 تست دوباره" if lang == "fa" else "🚀 Test again",
-                   f"hspeed:{lang}")],
-            [UI.go("⬅️ بازگشت" if lang == "fa" else "⬅️ Back",
-                   f"hh:{lang}"),
-             UI.danger("بستن پنل" if lang == "fa" else "Close panel",
-                       "hclose")],
-        ]
-        await event.edit("\n".join(lines), buttons=buttons)
+            text = ("🚀 **تست سرعت اینترنت**\n\n"
+                    "تست سرعت فقط در مینی‌اپ است: "
+                    "ابزارها ← تست سرعت اینترنت.\n"
+                    "سرعت گوشی/اتصال خودت سنجیده می‌شود، نه سرور.")
+        buttons = [[
+            UI.go("⬅️ بازگشت" if lang == "fa" else "⬅️ Back",
+                  f"hh:{lang}"),
+            UI.danger("بستن پنل" if lang == "fa" else "Close panel",
+                      "hclose"),
+        ]]
+        await event.edit(
+            text,
+            buttons=HelperBot._own_buttons(
+                buttons, getattr(event, "sender_id", None)))
 
     @staticmethod
     def tools_hub_text(lang: str) -> str:
@@ -1080,10 +1192,12 @@ class HelperBot:
         items = _uf.story_list_items(DB_PATH, user_id, limit=10)
         st = {"pending": "⏳ در صف", "running": "🔄 در حال ذخیره",
               "done": "✅ انجام شد", "failed": "❌ ناموفق"}
-        lines = ["📸 **ذخیره استوری و عکس پروفایل**\n",
-                 "یوزرنیم یا آیدی عددی کاربر را بفرست؛ استوری‌ها و "
-                 "عکس‌های پروفایلش (فقط آن‌هایی که اکانت خودت می‌بیند) "
-                 "ذخیره و به پیوی رباتت می‌آید و در مینی‌اپ هم هست."]
+        lines = ["📸 **کپی استوری/وضعیت و عکس پروفایل**\n",
+                 "یوزرنیم یا آیدی عددی کاربر را بفرست؛ استوری‌های "
+                 "فعلی‌اش (فقط آن‌هایی که اکانت خودت می‌بیند) دانلود "
+                 "و داخل پیوی ربات ارسال می‌شود و در مینی‌اپ هم هست. "
+                 "در پیوی خود کاربر هم `.کپی استوری` یا `.کپی وضعیت` "
+                 "بدون یوزرنیم کار می‌کند."]
         for r in reqs:
             lines.append(f"• {st.get(r['status'], r['status'])} — "
                          f"{r['target_ref']}"
@@ -1095,9 +1209,12 @@ class HelperBot:
                            else "عکس پروفایل")
                 lines.append(f"• {kind_fa} {it['target_ref'] or ''} — "
                              f"{it['created_at'] or ''}")
-        lines.append("\nدستور: `.ذخیره استوری @user` · "
+        lines.append("\nدستور: `.کپی استوری @user` · "
+                     "`.کپی وضعیت 123456789` · در پیوی کاربر: "
+                     "`.کپی استوری`\nفقط عکس پروفایل: "
                      "`.ذخیره عکس پروفایل @user`")
-        rows = [[UI.confirm("📸 ذخیره از کاربر", "hf:st:add")]]
+        rows = [[UI.confirm("📸 کپی استوری/وضعیت", "hf:st:add")],
+                [UI.go("🖼 ذخیره عکس پروفایل", "hf:st:addprofile")]]
         rows.extend(HelperBot.back_buttons("fa"))
         return "\n".join(lines), rows
 
@@ -1121,6 +1238,32 @@ class HelperBot:
                      "`.آمار گروه @group 30`")
         rows = [[UI.confirm("📊 آمار گروه تازه", "hf:gs:add")],
                 [UI.go("🔄 به‌روزرسانی", "hf:gs")]]
+        rows.extend(HelperBot.back_buttons("fa"))
+        return "\n".join(lines), rows
+
+    @staticmethod
+    def gadm_page(user_id):
+        from cianet import user_features as _uf
+        items = _uf.gadm_list(DB_PATH, user_id, limit=5)
+        st = {"pending": "⏳ در صف", "running": "🔄 در حال گرفتن",
+              "done": "✅ انجام شد", "failed": "❌ ناموفق"}
+        lines = ["👑 **ادمین‌های گروه**\n",
+                 "لینک عمومی، @یوزرنیم یا آیدی عددی گروه را بفرست؛ "
+                 "مالک اول و بعد ادمین‌ها (نام، یوزرنیم و آیدی عددی) "
+                 "داخل پیوی ربات ارسال می‌شود. فقط گروهی که اکانت "
+                 "خودت به آن دسترسی دارد."]
+        for it in items:
+            lines.append(f"• {st.get(it['status'], it['status'])} — "
+                         f"{it['chat_ref']}")
+            if it.get("result"):
+                lines.append(it["result"][:2000])
+        if not items:
+            lines.append("هنوز درخواستی ثبت نشده.")
+        lines.append("\nدستور در همان گروه: `.ادمین گروه` · "
+                     "`.ادمین های گروه`\nبا لینک در هرجا: "
+                     "`.ادمین گروه https://t.me/group`")
+        rows = [[UI.confirm("👑 گرفتن ادمین‌های گروه", "hf:ga:add")],
+                [UI.go("🔄 به‌روزرسانی", "hf:ga")]]
         rows.extend(HelperBot.back_buttons("fa"))
         return "\n".join(lines), rows
 
@@ -1160,16 +1303,16 @@ class HelperBot:
         lines = ["🌙 **پاسخ خودکار آفلاین**\n",
                  f"وضعیت: **{'🟢 روشن' if s['enabled'] else '⚪ خاموش'}**",
                  f"وقتی AFK باشی یا {s['idle_minutes']} دقیقه فعالیتی "
-                 "نداشته باشی، به پیوی‌ها پاسخ می‌رود؛ هر نفر حداکثر "
-                 f"یکی در هر {s['cooldown_hours']:g} ساعت. به ربات‌ها "
-                 "و دستورها جواب نمی‌دهد."]
+                 "نداشته باشی، به پیوی‌ها پاسخ می‌رود؛ برای هر نفر "
+                 "پیام اول، بعد از ۱۰ پیام دیگر و سپس هر ۱۵ پیام دیگر "
+                 "یک پاسخ. به ربات‌ها و دستورها جواب نمی‌دهد."]
         if texts:
             for i, t in enumerate(texts, 1):
                 lines.append(f"{i}. {t['text']}")
         else:
             lines.append("متنی نیست — پیام AFK یا متن پیش‌فرض می‌رود.")
         lines.append("\nدستور: `.پاسخ آفلاین روشن` · "
-                     "`.پاسخ آفلاین افزودن متن` · `.پاسخ آفلاین فاصله 6`")
+                     "`.پاسخ آفلاین افزودن متن`")
         rows = [[UI.toggle(
             "🟢 پاسخ آفلاین — روشن" if s["enabled"]
             else "⚪ پاسخ آفلاین — خاموش", s["enabled"], "hf:of:tgl")],
@@ -1230,7 +1373,9 @@ class HelperBot:
                  f"ساعت روی نام: **{'🟢 روشن' if st.get('time_enabled') else '⚪ خاموش'}**",
                  f"ساعت روی بیو: **{'🟢 روشن' if st.get('bio_enabled') else '⚪ خاموش'}**",
                  f"مبنا: **{'افغانستان — کابل' if base == 'kabul' else 'ایران — تهران'}**",
-                 f"قالب: **{'۱۲ ساعته' if st.get('clock_hour12') else '۲۴ ساعته'}**"]
+                 f"قالب: **{'۱۲ ساعته' if st.get('clock_hour12') else '۲۴ ساعته'}**",
+                 f"فونت ساعت: **{_core.FONT_FA.get(st.get('current_font') or 'bold', st.get('current_font') or 'bold')}** "
+                 f"{_core.apply_font('12:34', st.get('current_font') or 'bold')}"]
         if not tag:
             lines.append("\n⚠️ سلفی برای شما فعال نشده است.")
         rows = [
@@ -1242,8 +1387,37 @@ class HelperBot:
              UI.go("🇮🇷 مبنا: تهران", "hf:ck:base:tehran")],
             [UI.go("۱۲ ساعته", "hf:ck:hour:1"),
              UI.go("۲۴ ساعته", "hf:ck:hour:0")],
+            # دکمه تایم داخل دکمه ساعت + انتخاب‌گر فونت ساعت
+            [UI.go("🕐 تایم (ساعت الان)", "hclock:now"),
+             UI.go("🔤 فونت ساعت", "hf:ck:fonts")],
         ]
         rows.extend(HelperBot.back_buttons("fa"))
+        return "\n".join(lines), rows
+
+    @staticmethod
+    def clock_fonts_page(user_id):
+        """همه فونت‌های رقم ساعت با نمونه زنده — همان state مینی‌اپ/دستور."""
+        from cianet import core as _core
+        tag = HelperBot._self_feature_tag(user_id)
+        st = {}
+        if tag:
+            try:
+                st = _core.get_all_state(tag) or {}
+            except Exception:
+                st = {}
+        cur = st.get("current_font") or "bold"
+        lines = ["🔤 **فونت ساعت**\n",
+                 "یکی را بزن تا فونت رقم‌های ساعت عوض شود:",
+                 f"فونت فعلی: **{_core.FONT_FA.get(cur, cur)}** "
+                 f"{_core.apply_font('12:34', cur)}",
+                 "دستور: `.فونت دایره‌ای`"]
+        rows = []
+        for f in _core.FONT_CHOICES:
+            label = ("✅ " if f == cur else "") + \
+                f"{_core.FONT_FA.get(f, f)} {_core.apply_font('12:34', f)}"
+            rows.append([UI.go(label, f"hf:ck:font:{f}")])
+        rows.append([UI.go("⬅️ ساعت سلف", "hf:ck"),
+                     UI.danger("بستن پنل", "hclose")])
         return "\n".join(lines), rows
 
     @staticmethod
@@ -1323,10 +1497,12 @@ class HelperBot:
             # اضافه شود، هر عضو با /start پنلِ کامل را در گروه نمی‌گیرد.
             if not getattr(event, "is_private", False):
                 return
+            self._stamp_event(event)
             await self._send_panel_message(event, "fa")
 
         @self.client.on(events.NewMessage)
         async def _h_msg(event):
+            self._stamp_event(event)
             if re.match(r"(?i)^/start(?:@[A-Za-z0-9_]+)?(?:\s+.*)?$", event.raw_text or ""):
                 return
             # v2.23.9 (AUDIT-47 51-d#6): فقط چتِ خصوصی — trigger تک‌کاراکتریِ «h»
@@ -1406,14 +1582,24 @@ class HelperBot:
                             await event.respond(
                                 (_out[0] if _out else "❌ نامعتبر است")
                                 + "\n\n" + _txt, buttons=_btns)
-                        elif _kind == "hf_st":
+                        elif _kind in ("hf_st", "hf_st_profile"):
                             _target = text.split()[0]
-                            _uf.story_enqueue(DB_PATH, event.sender_id,
-                                              _target, "both")
+                            _uf.story_enqueue(
+                                DB_PATH, event.sender_id, _target,
+                                "profile" if _kind == "hf_st_profile"
+                                else "story")
                             _txt, _btns = self.story_page(event.sender_id)
                             await event.respond(
-                                "✅ درخواست ذخیره ثبت شد؛ سلف خودت "
-                                "فایل‌ها را به پیوی ربات می‌فرستد.\n\n"
+                                "✅ درخواست ثبت شد؛ سلف خودت فایل‌ها "
+                                "را دانلود و داخل پیوی ربات ارسال "
+                                "می‌کند.\n\n" + _txt, buttons=_btns)
+                        elif _kind == "hf_ga":
+                            _uf.gadm_enqueue(DB_PATH, event.sender_id,
+                                             text.split()[0])
+                            _txt, _btns = self.gadm_page(event.sender_id)
+                            await event.respond(
+                                "✅ درخواست ثبت شد؛ مالک و ادمین‌های "
+                                "گروه داخل پیوی ربات ارسال می‌شود.\n\n"
                                 + _txt, buttons=_btns)
                         elif _kind == "hf_gs":
                             _parts = text.split()
@@ -1590,6 +1776,27 @@ class HelperBot:
                 except Exception:
                     pass
                 return
+            # مالکیت پنل: هر کالبک (صفحه/ابزار/زبان/راهنما/بستن)
+            # فقط برای بازکننده‌ی پنل کار می‌کند؛ بقیه فقط هشدار
+            # می‌گیرند و هیچ عملی انجام نمی‌شود.
+            _sid = getattr(event, "sender_id", None)
+            if not _sid:
+                try:
+                    _snd = await event.get_sender()
+                    _sid = getattr(_snd, "id", None)
+                except Exception:
+                    _sid = None
+            _allowed_owner, data = self._check_panel_owner(
+                data, _sid,
+                chat_id=getattr(event, "chat_id", None),
+                is_private=bool(getattr(event, "is_private", False)))
+            if not _allowed_owner:
+                try:
+                    await event.answer(self.PANEL_NOT_YOURS, alert=True)
+                except Exception:
+                    pass
+                return
+            self._stamp_event(event)
             try:
                 _allowed_locked = (
                     data in {"hclose", "hnoop", "nav:noop"}
@@ -1969,6 +2176,7 @@ class HelperBot:
                               "sc": self.scheduled_page,
                               "st": self.story_page,
                               "gs": self.gstats_page,
+                              "ga": self.gadm_page,
                               "bk": self.backup_page,
                               "of": self.offline_page,
                               "sec": self.secretary_page,
@@ -1981,7 +2189,10 @@ class HelperBot:
                     if _feat in _pages and not _act:
                         _txt, _btns = _pages[_feat](_uid)
                         await event.edit(_txt, buttons=_btns)
-                    elif _feat == "ck" and _act in ("tgl", "base", "hour"):
+                    elif _feat == "ck" and _act == "fonts":
+                        _txt, _btns = self.clock_fonts_page(_uid)
+                        await event.edit(_txt, buttons=_btns)
+                    elif _feat == "ck" and _act in ("tgl", "base", "hour", "font"):
                         from cianet import core as _core
                         _tag = self._self_feature_tag(_uid)
                         if _tag:
@@ -1997,7 +2208,11 @@ class HelperBot:
                             elif _act == "hour" and _arg in ("0", "1"):
                                 _core.set_state(
                                     _tag, "clock_hour12", _arg == "1")
-                        _txt, _btns = self.clock_page(_uid)
+                            elif _act == "font" and _arg in _core.FONT_CHOICES:
+                                _core.set_state(_tag, "current_font", _arg)
+                        _txt, _btns = (self.clock_fonts_page(_uid)
+                                       if _act == "font"
+                                       else self.clock_page(_uid))
                         await event.edit(_txt, buttons=_btns)
                     elif _feat == "sf" and _act == "tgl" and _arg in (
                             "auto_read_pv", "auto_read_group",
@@ -2049,12 +2264,28 @@ class HelperBot:
                         _uf.schedule_cancel(DB_PATH, _uid, int(_arg))
                         _txt, _btns = self.scheduled_page(_uid)
                         await event.edit(_txt, buttons=_btns)
-                    elif _feat == "st" and _act == "add":
-                        self._pending[_uid] = ("hf_st", None, _t.time())
+                    elif _feat == "st" and _act in ("add", "addprofile"):
+                        _profile = _act == "addprofile"
+                        self._pending[_uid] = (
+                            "hf_st_profile" if _profile else "hf_st",
+                            None, _t.time())
                         await event.edit(
-                            "📸 یوزرنیم یا آیدی عددی کاربر را بفرست، "
-                            "مثل `@user`.\nفقط استوری و عکس پروفایلی "
-                            "ذخیره می‌شود که اکانت خودت می‌بیند.",
+                            ("🖼 یوزرنیم یا آیدی عددی کاربر را بفرست، "
+                             "مثل `@user` یا `123456789`.\nفقط عکس "
+                             "پروفایلی ذخیره می‌شود که اکانت خودت "
+                             "می‌بیند." if _profile else
+                             "📸 یوزرنیم یا آیدی عددی کاربر را بفرست، "
+                             "مثل `@user` یا `123456789`.\nاستوری‌های "
+                             "فعلی‌ای که اکانت خودت می‌بیند دانلود و "
+                             "داخل پیوی ربات ارسال می‌شود."),
+                            buttons=self.back_buttons("fa"))
+                    elif _feat == "ga" and _act == "add":
+                        self._pending[_uid] = ("hf_ga", None, _t.time())
+                        await event.edit(
+                            "👑 لینک عمومی، @یوزرنیم یا آیدی عددی گروه "
+                            "را بفرست، مثل:\n`https://t.me/group` یا "
+                            "`@group`\nمالک اول و بعد ادمین‌ها داخل "
+                            "پیوی ربات ارسال می‌شود.",
                             buttons=self.back_buttons("fa"))
                     elif _feat == "gs" and _act == "add":
                         self._pending[_uid] = ("hf_gs", None, _t.time())
@@ -2307,7 +2538,9 @@ class HelperBot:
                         title="📖 راهنمای CiaNet Self",
                         description="راهنمای بخش‌بندی‌شده",
                         text=self.help_index_text(lang),
-                        buttons=self.help_index_buttons(lang),
+                        buttons=self._own_buttons(
+                            self.help_index_buttons(lang),
+                            getattr(event, "sender_id", None)),
                     )
                 else:
                     # پنل یک پیام واحد است: کارت پروفایل چسبیده به

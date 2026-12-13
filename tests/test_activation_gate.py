@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory() as td:
     labels = [b.text for row in _h.HelperBot.locked_buttons("fa")
               for b in row]
     joined = " | ".join(labels)
-    for must in ("ارسال شماره", "راهنما", "پشتیبانی", "اشتراک"):
+    for must in ("رفتن به ربات اصلی و لاگین", "راهنما", "پشتیبانی", "اشتراک"):
         assert must in joined, joined
     for banned in ("ابزارها", "فال حافظ", "تایم", "تبچی", "کریپتو"):
         assert banned not in joined, joined

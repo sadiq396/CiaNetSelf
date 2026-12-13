@@ -2253,6 +2253,6 @@ PHASE2_ROUTES = [
     _route("GET", "/api/miniapp/p2/keyword-alerts", keyword_alerts_list),
     _route("POST", "/api/miniapp/p2/keyword-alerts", keyword_alerts_add),
     _route("POST", "/api/miniapp/p2/keyword-alerts/delete", keyword_alerts_delete),
-    _route("GET", "/api/miniapp/p2/premium-emoji", premium_emoji_get),
+    _route("GET", "/api/miniapp/p2/premium-emoji", premium_emoji_get, admin=True),
     _route("POST", "/api/miniapp/p2/premium-emoji", premium_emoji_set, admin=True),
 ]

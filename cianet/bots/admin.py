@@ -2015,8 +2015,11 @@ class AdminBot:
                 # وضعیت مشترک حضور در DB (مینی‌اپ/پنل/دستور) — اگر فقط
                 # online_enabled عوض شود، همگام‌سازی ۵ثانیه‌ای سلف آن را
                 # به مقدار DB برمی‌گرداند و تاگل پنل بی‌اثر می‌شود.
+                # Off = normal, exactly like `.آنلاین خاموش`, the
+                # helper panel toggle and the Mini App: turning
+                # always-online off must not turn always-offline on.
                 await bot._set_presence_mode(
-                    "online" if new_value else "offline")
+                    "online" if new_value else "normal")
             elif feature == "tracker_enabled":
                 # همان setter مشترک سلف: DB مشترک + bot_states + پاک‌سازی
                 # کش هنگام خاموش‌کردن (وگرنه sync ردیاب مقدار را برمی‌گرداند).
@@ -4187,7 +4190,7 @@ class AdminBot:
         # the fresh session straight back out) + enabled=True.
         _sl.mark_activated(
             DB_PATH, owner_for_new_account or me.id, tag,
-            set_state=set_state)
+            set_state=set_state, tg_user_id=me.id)
 
         # v2.23.4 (AUDIT-43 43-c#3 · MED): حالا که تگِ نهایی در config ثبت
         # شده، هشِ 2FA را ذخیره می‌کنیم — فراخوانیِ WIZ_PASSWORD با تگِ
@@ -4241,23 +4244,28 @@ class AdminBot:
         is_plain_user_login = "owner_user_id" in data and "for_user_id" not in data
         saas = getattr(self, "saas", None)
         if is_plain_user_login and saas is not None:
+            _helper = (os.environ.get("HELPER_BOT_USERNAME", "")
+                       .strip().lstrip("@") or "CiaNet_Self_Support_bot")
+            _helper_btn = [[UI.url(
+                "🎛 رفتن به ربات کمکی / پنل سلف",
+                f"https://t.me/{_helper}?start=panel")]]
             if ready:
                 await event.respond(
                     f"✅ اکانت «{display_name}» با موفقیت لاگین شد و سلفت روشن است!{proxy_note}\n\n"
-                    f"برای مدیریت سلفت، کلمه‌ی «پنل» رو بفرست."
+                    f"🎛 برای باز شدن صفحه پنل، دستور `.پنل` رو بفرست.\n"
+                    f"📖 برای راهنما، دستور `.راهنما` رو بفرست.\n"
+                    f"🕐 `.تایم` ساعت کابل/تهران • 👤 `.مشخصات` مشخصات (روی پیام ریپلای کن)\n\n"
+                    f"یا با دکمه زیر به ربات کمکی / پنل سلف برو:",
+                    buttons=_helper_btn,
                 )
             else:
                 await event.respond(
                     f"⚠️ ورود اکانت «{display_name}» موفق بود اما SelfBot هنوز آماده نیست "
                     f"(وضعیت: {_status_human(st)}).\nعلت دقیق در لاگ سرور ثبت شده — اگر "
-                    f"ادامه پیدا کرد، با پشتیبانی تماس بگیر."
+                    f"ادامه پیدا کرد، با پشتیبانی تماس بگیر.\n\n"
+                    f"پنل سلف در ربات کمکی است:",
+                    buttons=_helper_btn,
                 )
-            # کاربر عادی باید در «منوی اصلی» نقش خودش فرود بیاید (مدیریت
-            # سلفش از طریق همان ربات کمکی و «پنل» انجام می‌شود).
-            # v2.12.13 (QA5-OWNER): قبلاً ROLE_USER هاردکد بود → OWNER بعد
-            # از لاگین اکانت، منوی USER می‌دید و باید دوباره /start می‌زد.
-            # حالا از نقشِ واقعی کاربر استفاده می‌کنیم.
-            await saas._show_menu_for_role(event.chat_id, saas._role(event.chat_id))
             return
 
         if ready:
