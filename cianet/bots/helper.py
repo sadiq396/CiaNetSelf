@@ -167,12 +167,17 @@ class HelperBot:
             return True, inner
         if HelperBot._is_admin(sender_id):
             return True, inner
+        # پیوی ربات: زننده‌ی دکمه همان صاحب پنل است، حتی اگر
+        # chat_id با sender_id یکی نباشد (در پیوی ربات chat_id
+        # گاهی آیدی خود ربات/peer دیگری است و شرط برابری، مالک را
+        # اشتباهی با «این پنل مال تو نیست» رد می‌کرد — باگ زنده
+        # 2026-12-13). chat_id مثبت یعنی peer کاربر (پیوی)؛ گروه و
+        # کانال منفی‌اند و همچنان با مهر مالک قفل می‌مانند.
         try:
-            own_private = bool(is_private) and chat_id is not None \
-                and int(chat_id) == sender_id
+            _chat = int(chat_id) if chat_id is not None else None
         except (TypeError, ValueError):
-            own_private = False
-        if own_private:
+            _chat = None
+        if bool(is_private) or (_chat is not None and _chat > 0):
             return True, inner
         if owner is not None and HelperBot._linked_panel_ids(
                 owner, sender_id):
@@ -1786,17 +1791,18 @@ class HelperBot:
                     _sid = getattr(_snd, "id", None)
                 except Exception:
                     _sid = None
+            _chat_id = getattr(event, "chat_id", None)
+            _is_priv = bool(getattr(event, "is_private", False)) or (
+                isinstance(_chat_id, int) and _chat_id > 0)
             _allowed_owner, data = self._check_panel_owner(
-                data, _sid,
-                chat_id=getattr(event, "chat_id", None),
-                is_private=bool(getattr(event, "is_private", False)))
+                data, _sid, chat_id=_chat_id, is_private=_is_priv)
             if not _allowed_owner:
                 try:
                     await event.answer(self.PANEL_NOT_YOURS, alert=True)
                 except Exception:
                     pass
                 return
-            self._stamp_event(event)
+            self._stamp_event(event, owner_id=_sid)
             try:
                 _allowed_locked = (
                     data in {"hclose", "hnoop", "nav:noop"}

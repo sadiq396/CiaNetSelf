@@ -55,6 +55,22 @@ assert HelperBot._check_panel_owner(enc, OTHER, chat_id=-1001, is_private=False)
 assert HelperBot._check_panel_owner(enc, OTHER, chat_id=OTHER, is_private=True)[0] is True
 assert HelperBot._check_panel_owner("hclose", OTHER, chat_id=OTHER, is_private=True)[0] is True
 assert HelperBot._check_panel_owner("hclose", OTHER)[0] is False
+
+# LIVE 2026-12-13 screenshot: own panel in bot PV, chat_id != sender
+# (chat_id is bot/peer id) must NOT say «این پنل مال تو نیست»
+BOT_ID = 999000111
+assert HelperBot._check_panel_owner(enc, SELF_ACC, chat_id=BOT_ID, is_private=True)[0] is True
+assert HelperBot._check_panel_owner(enc, OTHER, chat_id=BOT_ID, is_private=True)[0] is True
+assert HelperBot._check_panel_owner("hclose", OTHER, chat_id=BOT_ID, is_private=True)[0] is True
+# positive chat_id alone = private peer, even if is_private flag missing
+assert HelperBot._check_panel_owner(enc, OTHER, chat_id=OTHER, is_private=False)[0] is True
+assert HelperBot._check_panel_owner("hclose", OTHER, chat_id=BOT_ID)[0] is True
+# group/channel (negative) still locked for non-owner, owner/linked ok
+assert HelperBot._check_panel_owner(enc, OTHER, chat_id=-100123, is_private=False)[0] is False
+assert HelperBot._check_panel_owner(enc, SELF_ACC, chat_id=-100123, is_private=False)[0] is True
+assert HelperBot._check_panel_owner(enc, OWNER, chat_id=-100123, is_private=False)[0] is True
+assert HelperBot._check_panel_owner("hclose", OTHER, chat_id=-100123)[0] is False
+
 # fal only in Tools, not home
 def flat(rows): return [b.text for r in rows for b in r]
 assert not any("فال حافظ" in t for t in flat(HelperBot.home_buttons("fa")))
