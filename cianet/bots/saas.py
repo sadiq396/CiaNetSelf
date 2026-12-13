@@ -2067,7 +2067,7 @@ class SaaSBot:
             body = [f"{UI.GRAY} کاربری در این بخش نیست."]
         else:
             body = []
-            for u in section_users[:30]:  # نهایتاً 30 تا نمایش بده
+            for u in section_users[:10]:  # صفحه کوتاه تا از سقف پیام رد نشود
                 uid = u["user_id"]
                 name = (u.get("first_name") or "").strip() or (u.get("username") or "") or str(uid)
                 username = f"@{u['username']}" if u.get("username") else ""
@@ -2080,12 +2080,11 @@ class SaaSBot:
                 disp = " ".join(x for x in [u.get("first_name") or prof.get("first_name"),
                                             prof.get("last_name")] if x).strip() or name
                 body.append(f"{role_label} {disp} {username} — `{uid}`")
-                body.append(f"   📱 شماره: `{prof.get('phone') or 'مخفی'}`"
-                            f" · 💰 موجودی: {get_wallet_balance(uid)} تومان")
+                body.append(f"   💰 موجودی: {get_wallet_balance(uid)} تومان")
                 if prof.get("bio"):
-                    body.append(f"   📝 بیو: {prof['bio']}")
-            if len(section_users) > 30:
-                body.append(f"{UI.GRAY} ... و {len(section_users) - 30} نفر دیگر")
+                    body.append(f"   📝 بیو: {str(prof['bio'])[:40]}")
+            if len(section_users) > 10:
+                body.append(f"{UI.GRAY} ... و {len(section_users) - 10} نفر دیگر")
                 body.append("از «🔎 جستجو» برای پیدا کردنشان استفاده کن")
 
         # دکمه‌ها: جستجو + بازگشت
@@ -2093,8 +2092,8 @@ class SaaSBot:
         buttons.append([UI.go("🔙 بازگشت به کاربران", "admin_tab_users")])
         buttons.append([UI.go("🏠 بازگشت به پنل", "admin_back_to_hub")])
 
-        await event.edit(
-            UI.screen(title, body=body, subtitle=subtitle),
+        await self._admin_edit_or_respond(
+            event, UI.screen(title, body=body, subtitle=subtitle),
             buttons=buttons,
         )
 
@@ -3499,17 +3498,35 @@ class SaaSBot:
         mine = list(accounts_of_user(cfg, target_user_id).items())
         shown_bots = mine[:3]
 
+        _login_phone = _login_at = None
+        _self_status = "فعال نشده"
+        try:
+            from cianet.miniapp_api import (admin_self_info,
+                                           format_login_at)
+            _info = admin_self_info(cfg, DB_PATH).get(
+                int(target_user_id)) or {}
+            _login_phone = _info.get("login_phone")
+            _login_at = format_login_at(_info.get("login_at"))
+            if _info.get("self_active"):
+                _self_status = ("سشن قطع است" if _info.get("disabled")
+                                else "فعال")
+        except Exception:
+            pass
         body = [
-            f"👤 {name}" + (f" @{username}" if username else ""),
-            f"🆔 `{u['user_id']}`",
-            f"📱 شماره: `{prof.get('phone') or 'مخفی'}`",
+            f"👤 نام: {name}",
+            f"🔗 یوزرنیم: @{username}" if username
+            else "🔗 یوزرنیم: ندارد",
+            f"🆔 آیدی عددی: `{u['user_id']}`",
+            f"📝 بیو: {prof.get('bio') or 'ندارد'}",
+            "📱 شماره لاگین: " + (
+                f"`{_login_phone}`" if _login_phone else "ثبت نشده"),
+            f"🕐 تاریخ لاگین سلف: {_login_at or 'ثبت نشده'}",
             f"🎭 نقش: {role}",
             f"⭐ پلن: {st['plan'] if st['plan'] else '—'}",
             f"{UI.state_dot(sub_state)} اشتراک: {sub_line}",
-            f"💰 کیف پول: {fa_digits(get_wallet_balance(target_user_id))} Toman",
+            f"💰 کیف پول: {get_wallet_balance(target_user_id)} تومان",
+            f"🤖 وضعیت سلف: {_self_status}",
         ]
-        if prof.get("bio"):
-            body.append(f"📝 بیو: {prof['bio']}")
         if u.get("reseller_id"):
             body.append(f"👥 زیرمجموعه‌ی نماینده: `{u['reseller_id']}`")
         # v2.17.0: وضعیت بلاک — اگر بلاک شده باشد مشخص و پررنگ باشد
@@ -3549,6 +3566,13 @@ class SaaSBot:
                                 f"user_sub_admin:{target_user_id}")])
         buttons.append([UI.go("💰 کیف پول", f"user_wallet_admin:{target_user_id}", tone="success")])
         buttons.append([UI.go("🧾 سفارش‌ها", f"user_orders_admin:{target_user_id}")])
+        if (viewer_role or ROLE_USER) in (ROLE_OWNER, ROLE_ADMIN):
+            buttons.append([UI.go("✉️ پیام به کاربر",
+                                  f"user_msg_start:{target_user_id}")])
+            buttons.append([UI.go("🔐 درخواست ورود دوباره",
+                                  f"user_relogin:{target_user_id}")])
+            buttons.append([UI.danger("⛔ قطع اجباری سلف",
+                                      f"user_force_off:{target_user_id}")])
         # v2.17.0: بلاک/رفع بلاک — فقط OWNER/ADMIN (نه RESELLER)؛ OWNER
         # هرگز بلاک نمی‌شود و بلاکِ ADMIN فقط توسط OWNER. گاردها در
         # Backend (block_saas_user) هم دوباره چک می‌شوند.
@@ -8618,6 +8642,18 @@ class SaaSBot:
                 f"{self._ticket_user_label(ticket_row['user_id'])} ارسال شد.")
             return True
 
+        if state == "admin_user_msg":
+            target = data.get("target_user_id")
+            self.wizards.pop(event.sender_id, None)
+            try:
+                await self.client.send_message(
+                    target, "📩 پیام پشتیبانی:\n" + text)
+                await event.respond("✅ پیام به کاربر ارسال شد.")
+            except Exception:
+                await event.respond(
+                    "❌ پیام ارسال نشد؛ شاید کاربر ربات را بلاک کرده.")
+            return True
+
         if state == "redeem_code":
             self.wizards.pop(event.sender_id, None)
             username = event.sender.username if event.sender else None
@@ -11599,6 +11635,50 @@ class SaaSBot:
                     return
                 if data == "reseller_user_search_start" and role == ROLE_RESELLER:
                     await self._start_reseller_user_search(event)
+                    return
+                if data.startswith(("user_msg_start:", "user_relogin:",
+                                      "user_force_off:")):
+                    _act, _rest = data.split(":", 1)
+                    target_id = safe_callback_int(_rest.split(":")[0])
+                    if target_id is None:
+                        await event.answer("❌ داده‌ی دکمه نامعتبر است.",
+                                           alert=True)
+                        return
+                    if role not in (ROLE_OWNER, ROLE_ADMIN):
+                        await event.answer("⛔ دسترسی نداری", alert=True)
+                        return
+                    if _act == "user_msg_start":
+                        await self._clear_admin_panel_wizard(
+                            event.sender_id)
+                        self._start_own_wizard(
+                            event.sender_id, "admin_user_msg",
+                            {"target_user_id": target_id})
+                        await event.edit(
+                            "✉️ متن پیام به کاربر را بفرست:",
+                            buttons=[[UI.neutral(
+                                UI.L_CANCEL,
+                                f"user_manage:{target_id}")]])
+                    elif _act == "user_relogin":
+                        try:
+                            await self.client.send_message(
+                                target_id,
+                                "🔐 لطفاً سلف خود را دوباره از ربات "
+                                "اصلی فعال کن تا سشن و شماره‌ی لاگینت "
+                                "ثبت شود.")
+                            await event.answer("✅ درخواست ارسال شد.")
+                        except Exception:
+                            await event.answer(
+                                "❌ ارسال نشد؛ شاید ربات را بلاک کرده.",
+                                alert=True)
+                    else:
+                        try:
+                            await self._stop_and_disable_user_selfbots(
+                                target_id)
+                        except Exception:
+                            pass
+                        await event.answer("✅ سلف کاربر قطع شد.")
+                        await self._show_user_management_panel(
+                            event, target_id)
                     return
                 if data.startswith("user_manage:"):
                     # فرمت: user_manage:{user_id}:{back_data}

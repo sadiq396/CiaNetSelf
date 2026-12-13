@@ -3872,7 +3872,7 @@ async def miniapp_admin_users(request: Request):
                 "p.last_name, p.bio, p.phone, p.is_premium, p.photo_file_id, p.photo_url "
                 "FROM users u LEFT JOIN tg_user_profiles p "
                 "ON p.user_id = u.user_id "
-                "ORDER BY u.created_at DESC LIMIT 100").fetchall()
+                "ORDER BY u.created_at DESC LIMIT 1000").fetchall()
     except Exception:
         rows = []
     # بک‌فیل زنده برای فعال‌هایی که شماره‌شان ثبت نشده (سقف 20 نفر).

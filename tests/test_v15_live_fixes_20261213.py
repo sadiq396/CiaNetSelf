@@ -104,6 +104,8 @@ def test_fal_html_safe_and_single_api():
     self_src = _src("cianet/bots/self.py")
     assert "fal_caption_html" in helper and "fal_caption_html" in self_src
     assert "فال حافظ فعلاً در دسترس نیست" in self_src  # never silent
+    assert "event.edit(text, **kwargs)" in helper  # inline panel
+    assert "fal send dropped by gate" in self_src
 
 
 def test_admin_stats_list_and_detail():
@@ -119,6 +121,10 @@ def test_admin_stats_list_and_detail():
     assert "ندارد" in app
     panel = _src("web_panel.py")
     assert "_admin_backfill_profile" in panel
+    assert "user_msg_start:" in saas and "user_relogin:" in saas
+    assert "user_force_off:" in saas and "شماره لاگین" in saas
+    admin_src = _src("cianet/bots/admin.py")
+    assert "کد ورود فقط دست خود کاربر است" in admin_src
     assert "GetFullUserRequest" in panel
 
 
@@ -155,6 +161,8 @@ def test_fal_html_safe_and_single_api():
     self_src = _src("cianet/bots/self.py")
     assert "fal_caption_html" in helper and "fal_caption_html" in self_src
     assert "فال حافظ فعلاً در دسترس نیست" in self_src  # never silent
+    assert "event.edit(text, **kwargs)" in helper  # inline panel
+    assert "fal send dropped by gate" in self_src
 
 
 def test_admin_stats_list_and_detail():
@@ -170,6 +178,10 @@ def test_admin_stats_list_and_detail():
     assert "ندارد" in app
     panel = _src("web_panel.py")
     assert "_admin_backfill_profile" in panel
+    assert "user_msg_start:" in saas and "user_relogin:" in saas
+    assert "user_force_off:" in saas and "شماره لاگین" in saas
+    admin_src = _src("cianet/bots/admin.py")
+    assert "کد ورود فقط دست خود کاربر است" in admin_src
     assert "GetFullUserRequest" in panel
 
 
@@ -203,7 +215,8 @@ def test_games_delete_before_next_roll_and_stop_on_failure():
     # ordering guarantee in source: delete awaited before next loop roll
     assert "if not await self._delete_dice_attempt(chat_id, msg):" in self_src
     assert "بازی متوقف شد" in self_src
-    assert "delete returned empty" in self_src
+    assert "pts_count" in self_src and "revoke=False" in self_src
+    assert "_is_bot_chat" in self_src and "get_messages" in self_src
     assert "_max_attempts = 300 if max_val >= 64 else 80" in self_src
 
 

@@ -3039,9 +3039,7 @@
         '<div class="field"><label>پیام مستقیم به کاربر</label>' +
         '<input class="input" id="auMsg" placeholder="متن پیام…"></div>' +
         '<button class="btn primary block" type="button" id="auSend">ارسال پیام به کاربر</button>' +
-        (!j.login_phone
-          ? '<button class="btn ghost block" type="button" id="auRelogin">درخواست ورود دوباره سلف</button>'
-          : '') +
+        '<button class="btn ghost block" type="button" id="auRelogin">درخواست ورود دوباره سلف</button>' +
         '<button class="btn danger block" type="button" id="auForceOff">قطع اجباری سلف و سشن</button>' +
         '<h2 class="sec">تیکت‌های کاربر</h2>' +
         (arr(j, ['tickets']).length ? arr(j, ['tickets']).map(function (t) {

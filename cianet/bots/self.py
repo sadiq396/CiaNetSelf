@@ -4089,8 +4089,17 @@ class SelfBot:
             img = await asyncio.to_thread(fal_image_bytes, fal)
             photo = _io.BytesIO(img)
             photo.name = "hafez-fal.png"
-            await event.reply(fal_caption_html(fal), file=photo,
-                              parse_mode="html")
+            # ارسال دستور کاربر نباید زیر گیت ضدبن بی‌صدا حذف شود
+            # (مثل کارت قیمت)؛ نتیجه هم بررسی می‌شود و دستور فقط
+            # بعد از ارسال قطعی پاک می‌شود.
+            _tok = _DICE_GATE_BYPASS.set(True)
+            try:
+                sent = await event.reply(fal_caption_html(fal),
+                                         file=photo, parse_mode="html")
+            finally:
+                _DICE_GATE_BYPASS.reset(_tok)
+            if sent is None:
+                raise RuntimeError("fal send dropped by gate")
             try:
                 await event.delete()
             except Exception:
@@ -8143,45 +8152,75 @@ class SelfBot:
 
 
     async def _delete_dice_attempt(self, chat_id, msg) -> bool:
-        """حذف فوری یک تلاش غلط بازی — قبل از انداختن بعدی.
+        """حذف فوری و *تأییدشده* تلاش غلط — قبل از انداختن بعدی.
 
-        ریشه‌ی باگ زنده (2026-12-13 شب): حذف قبلی
-        ``delete_messages(chat_id, [msg.id])`` بدون revoke و با
-        ``except: pass`` بود؛ هر خطایی (FloodWait حذف، peer عددی
-        گروه، یا ممنوع بودن حذف در پیوی ربات) بی‌صدا خورده می‌شد و
-        حلقه به انداختن ادامه می‌داد، پس تلاش‌های غلط پشت سر هم در
-        چت می‌ماندند. حالا: حذف با خود پیام (peer درست) و
-        revoke=True، FloodWait رعایت و یک بار دیگر تلاش می‌شود؛
-        اگر باز نشد False برمی‌گردد تا حلقه متوقف شود، نه اسپم.
+        ریشه‌ی باگ زنده: در پیوی ربات، حذف revoke=True بدون خطا
+        برمی‌گردد ولی پیام از نمای کاربر پاک نمی‌شود (pts_count=0)؛
+        کد قبلی نتیجه را دور می‌انداخت و حلقه ادامه می‌داد، پس
+        تلاش‌ها روی هم می‌ماندند. حالا نتیجه بررسی می‌شود، در
+        پیوی ربات/حذف بی‌اثر با revoke=False (حذف برای خودم)
+        دوباره تلاش و نبودن پیام با get_messages تأیید می‌شود؛
+        اگر پیام ماند False برمی‌گردد تا حلقه متوقف شود، نه اسپم.
         """
-        for attempt in range(3):
+        if msg is None or getattr(msg, "id", None) is None:
+            return False
+
+        def _pts(result):
+            if result is None:
+                return None
+            if isinstance(result, (list, tuple)):
+                if not result:
+                    return 0
+                return sum(getattr(r, "pts_count", 1) or 0
+                           for r in result)
+            return getattr(result, "pts_count", 1)
+
+        async def _gone():
             try:
-                delete = getattr(msg, "delete", None)
-                result = None
-                if callable(delete):
-                    result = await delete(revoke=True)
-                # Telethon گاهی بدون خطا لیست خالی برمی‌گرداند یعنی
-                # حذف انجام نشده؛ آن‌وقت با delete_messages و peer
-                # خود پیام دوباره تلاش کن، وگرنه حلقه اسپم می‌کند.
-                if result == [] or not callable(delete):
-                    peer = getattr(msg, "peer_id", None) or chat_id
-                    result = await self.client.delete_messages(
-                        peer, [msg.id], revoke=True)
-                    if result == []:
-                        raise RuntimeError("delete returned empty")
+                found = await self.client.get_messages(
+                    chat_id, ids=msg.id)
+            except Exception:
+                return None
+            if found is None:
                 return True
-            except errors.FloodWaitError as e:
-                await asyncio.sleep(
-                    max(getattr(e, "seconds", 2), 1)
-                    + random.uniform(0.5, 1.5))
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                if attempt == 2:
-                    print(f"⚠️ [{self.tag}] حذف تلاش بازی نشد: {e}")
-                    return False
-                await asyncio.sleep(0.4 * (attempt + 1))
-        return False
+            if isinstance(found, (list, tuple)):
+                return len(found) == 0 or all(
+                    x is None or type(x).__name__ == "MessageEmpty"
+                    for x in found)
+            return type(found).__name__ == "MessageEmpty"
+
+        try:
+            bot_chat = await self._is_bot_chat(chat_id)
+        except Exception:
+            bot_chat = False
+        peer = getattr(msg, "peer_id", None) or chat_id
+        for revoke in ((False, True) if bot_chat else (True, False)):
+            for attempt in range(3):
+                try:
+                    delete = getattr(msg, "delete", None)
+                    if callable(delete):
+                        result = await delete(revoke=revoke)
+                    else:
+                        result = await self.client.delete_messages(
+                            peer, [msg.id], revoke=revoke)
+                    if _pts(result) == 0:
+                        break  # بی‌اثر بود؛ حالت دیگر حذف را امتحان کن
+                    gone = await _gone()
+                    if gone is not False:
+                        return True
+                    break
+                except errors.FloodWaitError as e:
+                    await asyncio.sleep(
+                        max(getattr(e, "seconds", 2), 1)
+                        + random.uniform(0.5, 1.5))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    if attempt == 2:
+                        print(f"⚠️ [{self.tag}] حذف تلاش بازی نشد: {e}")
+                        break
+                    await asyncio.sleep(0.4 * (attempt + 1))
+        return await _gone() is True
 
     async def _run_dice_game(self, chat_id: int, dice_text: str,
                              target: int = None) -> None:
@@ -8231,16 +8270,23 @@ class SelfBot:
                     return
                 finally:
                     _DICE_GATE_BYPASS.reset(_dice_tok)
+                if msg is None:
+                    print(f"⚠️ [{self.tag}] دایس {emoji}: ارسال خالی، توقف")
+                    return
                 value = getattr(getattr(msg, "media", None), "value", None)
                 if value is None:
                     value = getattr(getattr(msg, "dice", None),
                                     "value", None)
+                if value is None:
+                    print(f"⚠️ [{self.tag}] دایس {emoji}: مقدار نامشخص، توقف")
+                    return
                 if value == target:
                     return  # همان نتیجه آمد و ماند — بدون فوروارد
                 # غلط بود: اول سریع پاکش کن، بعد دوباره بنداز.
                 # اگر حذف در این چت ممکن نیست، متوقف شو و واضح بگو —
                 # تلاش‌های غلط نباید پشت سر هم در چت بمانند.
                 if not await self._delete_dice_attempt(chat_id, msg):
+                    _tok = _DICE_GATE_BYPASS.set(True)
                     try:
                         await self.client.send_message(
                             chat_id,
@@ -8250,6 +8296,8 @@ class SelfBot:
                             "معمولی دوباره امتحان کن.")
                     except Exception:
                         pass
+                    finally:
+                        _DICE_GATE_BYPASS.reset(_tok)
                     return
                 await asyncio.sleep(random.uniform(0.45, 0.9))
         except asyncio.CancelledError:

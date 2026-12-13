@@ -4601,15 +4601,12 @@ class AdminBot:
             elif data.startswith("sessterm:"):
                 tag = data.split(":", 1)[1]
                 await self._terminate_sessions(event, tag)
-            elif data.startswith("getcode:"):
-                tag = data.split(":", 1)[1]
-                await self._arm_login_code(event, tag)
-            elif data.startswith("codeget:"):
-                tag = data.split(":", 1)[1]
-                await self._fetch_login_code(event, tag)
-            elif data.startswith("codearm:"):
-                tag = data.split(":", 1)[1]
-                await self._arm_listen_code(event, tag)
+            elif data.startswith(("getcode:", "codeget:", "codearm:")):
+                # مرز امنیتی: کد ورود کاربر به ادمین داده نمی‌شود؛
+                # کاربر خودش کد را در ربات اصلی وارد می‌کند.
+                await event.answer(
+                    "🔐 کد ورود فقط دست خود کاربر است؛ فعال‌سازی "
+                    "از ربات اصلی انجام می‌شود.", alert=True)
             # v2.12.24: محافظتِ ورود — toggle on/off
             elif data.startswith("login_guard:"):
                 tag = data.split(":", 1)[1]

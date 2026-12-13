@@ -18,7 +18,7 @@ def test_bot_admin_users():
     card=SAAS[SAAS.index("def _user_card_lines"):SAAS.index("def _sub_ui_state")]
     assert "@{username}" in card and "`{uid}`" in card
     mgmt=SAAS[SAAS.index("def _build_user_management_view"):SAAS.index("async def _show_user_sub_admin")]
-    assert "📱 شماره:" in mgmt and "@{username}" in mgmt and "کیف پول" in mgmt
+    assert "📱 شماره لاگین:" in mgmt and "@{username}" in mgmt and "کیف پول" in mgmt
 def test_phone_only_if_provided():
     from cianet.miniapp_api import upsert_tg_profile,get_tg_profile
     with tempfile.TemporaryDirectory() as td:

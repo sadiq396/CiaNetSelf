@@ -696,22 +696,33 @@ class HelperBot:
         ]
         own = HelperBot._own_buttons(
             buttons, getattr(event, "sender_id", None))
+
+        async def _deliver(text, file=None):
+            # پنل پیام اینلاین است: respond روی کالبک اینلاین در
+            # Telethon شکست می‌خورد (ربات عضو آن چت نیست) و همین
+            # علت «خطا در پردازش این دکمه» بود. اول edit همان پیام
+            # پنل (عکس+کپشن)، اگر نشد respond.
+            kwargs = {"buttons": own, "parse_mode": "html"}
+            if file is not None:
+                kwargs["file"] = file
+            try:
+                return await event.edit(text, **kwargs)
+            except Exception:
+                return await event.respond(text, **kwargs)
+
         if not fal.get("ok"):
-            await event.respond(fal.get("error") or
-                                "🔮 فال حافظ فعلاً در دسترس نیست؛ "
-                                "چند لحظه بعد دوباره تلاش کن.",
-                                buttons=own)
+            await _deliver(fal.get("error") or
+                           "🔮 فال حافظ فعلاً در دسترس نیست؛ "
+                           "چند لحظه بعد دوباره تلاش کن.")
             return
         try:
             import io as _io
             img = await asyncio.to_thread(fal_image_bytes, fal)
             photo = _io.BytesIO(img)
             photo.name = "hafez-fal.png"
-            await event.respond(fal_caption_html(fal), file=photo,
-                                buttons=own, parse_mode="html")
+            await _deliver(fal_caption_html(fal), file=photo)
         except Exception:
-            await event.respond(fal_text_html(fal), buttons=own,
-                                parse_mode="html")
+            await _deliver(fal_text_html(fal))
 
     @staticmethod
     async def send_speed_test(event, lang: str = "fa"):
