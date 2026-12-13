@@ -33,7 +33,13 @@ sys.modules.setdefault("telethon", _tl)
 for _sub in ("telethon.tl", "telethon.tl.types", "telethon.tl.functions",
              "telethon.tl.functions.users", "telethon.custom",
              "telethon.utils", "telethon.sessions", "telethon.errors",
-             "telethon.events"):
+             "telethon.events", "telethon.tl.functions.account",
+             "telethon.tl.functions.auth",
+             "telethon.tl.functions.contacts",
+             "telethon.tl.functions.messages",
+             "telethon.tl.functions.photos",
+             "telethon.tl.functions.updates",
+             "telethon.tl.types.account"):
     _m = types.ModuleType(_sub)
     _m.__getattr__ = lambda name, _D=_Dummy: _D
     sys.modules.setdefault(_sub, _m)
@@ -218,6 +224,63 @@ def test_games_delete_before_next_roll_and_stop_on_failure():
     assert "pts_count" in self_src and "revoke=False" in self_src
     assert "_is_bot_chat" in self_src and "get_messages" in self_src
     assert "_max_attempts = 300 if max_val >= 64 else 80" in self_src
+
+
+def test_reply_copy_media_types_and_help():
+    import asyncio as _a
+    import os as _os
+    import tempfile as _tf
+    from cianet.bots.self import SelfBot
+    help_src = _src("cianet/help_text.py")
+    assert "کپی پیام با ریپلای" in help_src and "ریپلای روی فیلم" in help_src
+    delivered = []
+
+    class FakeMsg:
+        def __init__(self, kind):
+            self.kind = kind
+            self.text = "کپشن" if kind != "text" else "متن پیام"
+            self.media = object() if kind != "text" else None
+            self.voice = object() if kind == "voice" else None
+            self.file = types.SimpleNamespace(size=100)
+
+        async def download_media(self, file=None):
+            path = file + ".bin"
+            with open(path, "wb") as fh:
+                fh.write(b"x")
+            return path
+
+    class FakeEvent:
+        def __init__(self, msg):
+            self._msg = msg
+            self.deleted = False
+
+        async def get_reply_message(self):
+            return self._msg
+
+        async def delete(self):
+            self.deleted = True
+
+    bot = object.__new__(SelfBot)
+    bot.COPY_MAX_BYTES = 10 ** 9
+    bot.COPY_TIMEOUT = 30
+
+    async def fake_deliver(text=None, file=None, caption=None,
+                           voice_note=False):
+        delivered.append((text, bool(file), caption, voice_note))
+        return "پیوی ربات"
+
+    bot._deliver_to_bot_pv = fake_deliver
+    for kind in ("photo", "video", "voice", "sticker", "file", "text"):
+        ev = FakeEvent(FakeMsg(kind))
+        _a.run(bot._handle_reply_copy(ev))
+        assert ev.deleted, kind
+    assert len(delivered) == 6, delivered
+    assert delivered[2][3] is True  # voice stays voice note
+    assert delivered[5][0] == "متن پیام"
+    # no reply -> clear error delivered, command deleted
+    ev = FakeEvent(None)
+    _a.run(bot._handle_reply_copy(ev))
+    assert ev.deleted and "ریپلای بزن" in delivered[-1][0]
 
 
 if __name__ == "__main__":

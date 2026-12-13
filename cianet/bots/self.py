@@ -2368,6 +2368,98 @@ class SelfBot:
         except Exception:
             pass
 
+    async def _handle_reply_copy(self, event) -> None:
+        """`.کپی` با ریپلای روی هر پیام، هرجا (گروه/پیوی/کانال):
+        همان پیام کپی و در پیوی ربات ارسال می‌شود. رسانه دانلود و
+        دوباره آپلود می‌شود تا برچسب فوروارد نداشته باشد و رسانه‌ی
+        تایم‌دار هم به‌صورت فایل بماند؛ متن/کپشن هم می‌آید. پیام
+        دستور پاک می‌شود و خطا واضح در پیوی ربات گفته می‌شود."""
+        async def _fail(msg):
+            try:
+                await self._deliver_to_bot_pv(
+                    text="📥 کپی انجام نشد:\n" + msg)
+            except Exception:
+                pass
+
+        path = None
+        try:
+            try:
+                msg = await event.get_reply_message()
+            except Exception:
+                msg = None
+            if msg is None:
+                await _fail("روی پیامی که می‌خواهی کپی شود ریپلای بزن "
+                            "و بنویس: `.کپی`")
+                return
+            caption = (getattr(msg, "text", None) or "").strip()
+            media = getattr(msg, "media", None)
+            ttl = getattr(media, "ttl_seconds", None) if media else None
+            if ttl:
+                caption = (f"⏳ رسانه تایم‌دار ({ttl} ثانیه) — کپی شد"
+                           + ("\n\n" + caption if caption else ""))
+            if not media:
+                if caption:
+                    dest = await self._deliver_to_bot_pv(text=caption)
+                    if not dest:
+                        await _fail("محدودیت ارسال فعال است؛ کمی بعد "
+                                    "دوباره بزن.")
+                else:
+                    await _fail("این پیام محتوایی برای کپی ندارد "
+                                "(گیفت/پیام خدمتی قابل کپی نیست).")
+                return
+            size = getattr(getattr(msg, "file", None), "size", None)
+            if size and size > self.COPY_MAX_BYTES:
+                await _fail(f"حجم فایل ({size // (1024 * 1024)}MB) "
+                            "بیش از حد مجاز است.")
+                return
+            base = os.path.join(
+                DOWNLOADS_DIR,
+                f"replycopy_{random.randint(100000, 9999999)}")
+            path = base
+            try:
+                dl = await asyncio.wait_for(
+                    msg.download_media(file=base),
+                    timeout=self.COPY_TIMEOUT)
+                path = dl if isinstance(dl, str) else base
+            except asyncio.TimeoutError:
+                await _fail("دانلود بیش از حد طول کشید و لغو شد.")
+                return
+            except errors.FloodWaitError as fw:
+                await _fail(f"محدودیت تلگرام؛ {fw.seconds} ثانیه صبر "
+                            "کن و دوباره بزن.")
+                return
+            except Exception as e:
+                low = str(e).lower()
+                if "protected" in low or "noforwards" in low:
+                    await _fail("این چت محتوای محافظت‌شده دارد و "
+                                "تلگرام اجازه ذخیره نمی‌دهد.")
+                else:
+                    await _fail("این پیام قابل کپی نیست "
+                                f"({type(e).__name__}).")
+                return
+            if dl:
+                dest = await self._deliver_to_bot_pv(
+                    file=dl, caption=caption or None,
+                    voice_note=bool(getattr(msg, "voice", None)))
+                if not dest:
+                    await _fail("محدودیت ارسال فعال است؛ کمی بعد "
+                                "دوباره بزن.")
+            elif caption:
+                await self._deliver_to_bot_pv(text=caption)
+            else:
+                await _fail("این پیام قابل کپی نیست (گیفت/پیام "
+                            "خدمتی را تلگرام به‌صورت فایل نمی‌دهد).")
+        finally:
+            try:
+                await event.delete()
+            except Exception:
+                pass
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
     async def _do_copy(self, event, ch_ref, msg_id, request_id=None) -> None:
         """
         دریافتِ یک پیام از روی لینک و کپیِ آن به پیوی ربات کاربر — با
@@ -7428,6 +7520,12 @@ class SelfBot:
                         except Exception:
                             pass
                 await event.edit("✅ عکس پروفایل به‌روزرسانی شد")
+                return
+
+            # ─── کپی با ریپلای: `.کپی` روی هر پیام، هرجا ──────
+            if text == "کپی":
+                _spawn_bg(self._handle_reply_copy(event),
+                          f"replycopy:{self.tag}")
                 return
 
             # ─── کپی / فوروارد محتوا از لینک ──────────────
