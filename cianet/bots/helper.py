@@ -132,14 +132,57 @@ class HelperBot:
         return int(m.group(1)), m.group(2)
 
     @staticmethod
-    def _check_panel_owner(data: str, sender_id):
-        """(مجاز؟, route داخلی) — فقط مالک پنل مجاز است."""
+    def _linked_panel_ids(owner, sender_id) -> bool:
+        """پنل با آیدی اکانت سلف مهر خورده ولی مالک ربات (owner_user_id)
+        رویش می‌زند، یا برعکس — هر دو یک نفرند و باید مجاز باشند.
+        همین ناهماهنگی آیدی‌ها باعث «این پنل مال تو نیست» برای خود
+        مالک می‌شد."""
+        try:
+            from cianet.self_login import account_owner_ids
+            pair = {int(owner), int(sender_id)}
+            for acc in (load_config() or {}).values():
+                ids = account_owner_ids(acc)
+                if pair <= ids:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    @staticmethod
+    def _check_panel_owner(data: str, sender_id, chat_id=None,
+                           is_private=False):
+        """(مجاز؟, route داخلی) — مالک پنل همیشه مجاز است.
+
+        مجاز: خود مالک، مالکِ اکانت سلفِ مهرخورده (آیدی‌های لینک‌شده
+        در config)، ادمین، و پنلِ پیویِ خود کاربر (chat_id == sender).
+        بقیه — مخصوصاً عضو گروه روی پنل اینلاین دیگری — مسدودند.
+        کالبک قدیمی بدون مالک فقط در پیوی خود کاربر/ادمین مجاز است.
+        """
         owner, inner = HelperBot._decode_owner_callback(data)
         try:
-            allowed = owner is not None and int(sender_id) == owner
+            sender_id = int(sender_id)
         except (TypeError, ValueError):
-            allowed = False
-        return allowed, inner
+            return False, inner
+        if owner is not None and sender_id == owner:
+            return True, inner
+        if HelperBot._is_admin(sender_id):
+            return True, inner
+        # پیوی ربات: زننده‌ی دکمه همان صاحب پنل است، حتی اگر
+        # chat_id با sender_id یکی نباشد (در پیوی ربات chat_id
+        # گاهی آیدی خود ربات/peer دیگری است و شرط برابری، مالک را
+        # اشتباهی با «این پنل مال تو نیست» رد می‌کرد — باگ زنده
+        # 2026-12-13). chat_id مثبت یعنی peer کاربر (پیوی)؛ گروه و
+        # کانال منفی‌اند و همچنان با مهر مالک قفل می‌مانند.
+        try:
+            _chat = int(chat_id) if chat_id is not None else None
+        except (TypeError, ValueError):
+            _chat = None
+        if bool(is_private) or (_chat is not None and _chat > 0):
+            return True, inner
+        if owner is not None and HelperBot._linked_panel_ids(
+                owner, sender_id):
+            return True, inner
+        return False, inner
 
     @staticmethod
     def _own_buttons(buttons, owner_id):
@@ -158,8 +201,10 @@ class HelperBot:
         if isinstance(buttons, (list, tuple)):
             return [HelperBot._own_buttons(b, owner_id)
                     for b in buttons]
-        data = getattr(buttons, "data", None)
-        if data is None or getattr(buttons, "url", None):
+        data = UI.button_data(buttons)
+        url = getattr(buttons, "url", None) or getattr(
+            getattr(buttons, "type", None), "url", None)
+        if data is None or url:
             return buttons
         if isinstance(data, bytes):
             try:
@@ -171,9 +216,7 @@ class HelperBot:
             # سقف callback data تلگرام؛ چنین routeای در پنل نیست،
             # ولی اگر بود بدون مهر فرستاده نمی‌شود تا قفل نشکند.
             return buttons
-        btn = copy.copy(buttons)
-        btn.data = encoded.encode()
-        return btn
+        return UI.with_button_data(buttons, encoded.encode())
 
     @staticmethod
     def _stamp_event(event, owner_id=None):
@@ -358,6 +401,10 @@ class HelperBot:
     @staticmethod
     def _paginate(items, page, make_nav):
         """items را ۱۰تایی صفحه‌بندی می‌کند؛ خروجی (ردیف‌ها, صفحه, کل)."""
+        # ترتیب/پنهان ویرایشگر دکمه‌های ادمین روی پنل کمکی هم اعمال شود
+        items = UI.sort_buttons(
+            [b for b in (items or [])
+             if not getattr(b, "_cianet_hidden", False)])
         pages = max(1, (len(items) + HelperBot.PAGE_SIZE - 1)
                     // HelperBot.PAGE_SIZE)
         page = min(max(0, int(page or 0)), pages - 1)
@@ -405,11 +452,16 @@ class HelperBot:
                   f"hhelp:{lang}"),
             UI.go("🧰 ابزارها" if lang == "fa" else "🧰 Tools",
                   f"hb:{lang}:tools"),
-            UI.go("🔮 فال حافظ" if lang == "fa" else "🔮 Hafez Fal",
-                  f"hfal:{lang}"),
         ]
-        items += [UI.go(topics[k][0], f"hb:{lang}:{k}")
-                  for k in HELPER_ORDER]
+        for k in HELPER_ORDER:
+            if k == "time":
+                # تایم تکراری از پنل اصلی حذف شد (فقط داخل ابزارها با
+                # نام «ساعت و زمان» است) و فال حافظ جایش آمد.
+                items.append(UI.go(
+                    "🔮 فال حافظ" if lang == "fa" else "🔮 Hafez Fal",
+                    "hfal:fa"))
+            else:
+                items.append(UI.go(topics[k][0], f"hb:{lang}:{k}"))
         rows, _page, _pages = HelperBot._paginate(
             items, page,
             lambda pg, ps: HelperBot._page_nav(lang, pg, ps, "hpage"))
@@ -436,9 +488,8 @@ class HelperBot:
         # قابلیت + قبلی/بعدی + بازگشت + بستن پنل.
         lang = "en" if lang == "en" else "fa"
         spec = [
-            ("🕐 تایم", "🕐 Time", "hf:ck"),
+            ("🕐 ساعت و زمان", "🕐 Clock & Time", "hf:ck"),
             ("🎨 قالب پیام", "🎨 Message format", "hfmt:fa"),
-            ("🔮 فال حافظ", "🔮 Hafez Fal", "hfal:fa"),
             ("📥 کپی محتوا", "📥 Copy content", "hcopy"),
             ("🕵️ ضد حذف و ادیت", "🕵️ Anti-delete & edit", "htracker"),
             ("👁 همیشه آنلاین/آفلاین", "👁 Always online/offline",
@@ -630,22 +681,30 @@ class HelperBot:
 
     @staticmethod
     async def send_hafez_fal(event, lang: str = "fa"):
-        """فال حافظ به‌صورت پیام متنی خوانا (بدون عکس)؛
-        دکمه‌ی فال دیگر + بازگشت + بستن."""
-        from cianet.hafez import fal_text, fetch_fal
+        """فال حافظ با عکس کارت + شعر و خلاصه در کپشن؛
+        دکمه‌ی فال دیگر + بازگشت + بستن. اگر عکس ساخته نشد، متن."""
+        from cianet.hafez import (fal_caption, fal_image_bytes,
+                                    fal_text, fetch_fal)
         fal = await asyncio.to_thread(fetch_fal)
         buttons = [
             [UI.go("🔮 فال دیگر" if lang == "fa" else "🔮 Another fal",
                    f"hfal:{lang}")],
-            [UI.go("⬅️ بازگشت" if lang == "fa" else "⬅️ Back",
+            [UI.go("⬅️ پنل اصلی" if lang == "fa" else "⬅️ Main panel",
                    f"hh:{lang}"),
              UI.danger("بستن پنل" if lang == "fa" else "Close panel",
                        "hclose")],
         ]
-        await event.respond(
-            fal_text(fal),
-            buttons=HelperBot._own_buttons(
-                buttons, getattr(event, "sender_id", None)))
+        own = HelperBot._own_buttons(
+            buttons, getattr(event, "sender_id", None))
+        try:
+            import io as _io
+            img = await asyncio.to_thread(fal_image_bytes, fal)
+            photo = _io.BytesIO(img)
+            photo.name = "hafez-fal.png"
+            await event.respond(fal_caption(fal), file=photo,
+                                buttons=own)
+        except Exception:
+            await event.respond(fal_text(fal), buttons=own)
 
     @staticmethod
     async def send_speed_test(event, lang: str = "fa"):
@@ -1267,16 +1326,16 @@ class HelperBot:
         lines = ["🌙 **پاسخ خودکار آفلاین**\n",
                  f"وضعیت: **{'🟢 روشن' if s['enabled'] else '⚪ خاموش'}**",
                  f"وقتی AFK باشی یا {s['idle_minutes']} دقیقه فعالیتی "
-                 "نداشته باشی، به پیوی‌ها پاسخ می‌رود؛ هر نفر حداکثر "
-                 f"یکی در هر {s['cooldown_hours']:g} ساعت. به ربات‌ها "
-                 "و دستورها جواب نمی‌دهد."]
+                 "نداشته باشی، به پیوی‌ها پاسخ می‌رود؛ برای هر نفر "
+                 "پیام اول، بعد از ۱۰ پیام دیگر و سپس هر ۱۵ پیام دیگر "
+                 "یک پاسخ. به ربات‌ها و دستورها جواب نمی‌دهد."]
         if texts:
             for i, t in enumerate(texts, 1):
                 lines.append(f"{i}. {t['text']}")
         else:
             lines.append("متنی نیست — پیام AFK یا متن پیش‌فرض می‌رود.")
         lines.append("\nدستور: `.پاسخ آفلاین روشن` · "
-                     "`.پاسخ آفلاین افزودن متن` · `.پاسخ آفلاین فاصله 6`")
+                     "`.پاسخ آفلاین افزودن متن`")
         rows = [[UI.toggle(
             "🟢 پاسخ آفلاین — روشن" if s["enabled"]
             else "⚪ پاسخ آفلاین — خاموش", s["enabled"], "hf:of:tgl")],
@@ -1352,7 +1411,7 @@ class HelperBot:
             [UI.go("۱۲ ساعته", "hf:ck:hour:1"),
              UI.go("۲۴ ساعته", "hf:ck:hour:0")],
             # دکمه تایم داخل دکمه ساعت + انتخاب‌گر فونت ساعت
-            [UI.go("🕐 تایم (ساعت الان)", "hclock:now"),
+            [UI.go("🕐 ساعت و زمان (ساعت الان)", "hclock:now"),
              UI.go("🔤 فونت ساعت", "hf:ck:fonts")],
         ]
         rows.extend(HelperBot.back_buttons("fa"))
@@ -1419,6 +1478,34 @@ class HelperBot:
             return ("💰 **قیمت لحظه‌ای**\n\n"
                     "الان قیمت گرفته نشد — کمی بعد دوباره بزن.\n\n"
                     "دستور نقطه‌دار: `.تتر` ، `.بیت کوین` ، `.طلا`")
+        # کپشن جدولی کوین اصلی (BTC) با آمار ۲۴ ساعته
+        try:
+            from cianet.core import format_price_caption
+            _it = next((i for i in items if i.get("symbol") == "BTC"
+                        and i.get("price_usd")), None) or items[0]
+            _rows = [("قیمت دلار", f"${float(_it['price_usd']):,.2f}")]
+            if _it.get("price_toman"):
+                _rows.append(("قیمت تومان",
+                              f"{float(_it['price_toman']):,.0f} تومان"))
+            if _it.get("price_afn"):
+                _rows.append(("قیمت افغانی",
+                              f"{float(_it['price_afn']):,.0f} افغانی"))
+            if _it.get("change_24h") is not None:
+                _rows.append(("تغییر ۲۴ ساعته",
+                              f"{float(_it['change_24h']):+.2f}%"))
+            if _it.get("high_24h"):
+                _rows.append(("سقف ۲۴ ساعته", str(_it["high_24h"])))
+            if _it.get("low_24h"):
+                _rows.append(("کف ۲۴ ساعته", str(_it["low_24h"])))
+            if _it.get("volume_24h"):
+                _v = float(_it["volume_24h"])
+                _rows.append(("حجم معاملات",
+                              f"${_v/1e9:.2f}B" if _v >= 1e9 else
+                              f"${_v/1e6:.1f}M" if _v >= 1e6 else f"${_v:,.0f}"))
+            return format_price_caption(
+                str(_it.get("symbol") or "BTC"), _rows)
+        except Exception:
+            pass
         lines = ["💰 **قیمت لحظه‌ای**\n"]
         for it in items[:6]:
             sym = it.get("symbol", "?")
@@ -1743,15 +1830,25 @@ class HelperBot:
             # مالکیت پنل: هر کالبک (صفحه/ابزار/زبان/راهنما/بستن)
             # فقط برای بازکننده‌ی پنل کار می‌کند؛ بقیه فقط هشدار
             # می‌گیرند و هیچ عملی انجام نمی‌شود.
+            _sid = getattr(event, "sender_id", None)
+            if not _sid:
+                try:
+                    _snd = await event.get_sender()
+                    _sid = getattr(_snd, "id", None)
+                except Exception:
+                    _sid = None
+            _chat_id = getattr(event, "chat_id", None)
+            _is_priv = bool(getattr(event, "is_private", False)) or (
+                isinstance(_chat_id, int) and _chat_id > 0)
             _allowed_owner, data = self._check_panel_owner(
-                data, getattr(event, "sender_id", None))
+                data, _sid, chat_id=_chat_id, is_private=_is_priv)
             if not _allowed_owner:
                 try:
                     await event.answer(self.PANEL_NOT_YOURS, alert=True)
                 except Exception:
                     pass
                 return
-            self._stamp_event(event)
+            self._stamp_event(event, owner_id=_sid)
             try:
                 _allowed_locked = (
                     data in {"hclose", "hnoop", "nav:noop"}
@@ -2347,6 +2444,10 @@ class HelperBot:
                                                 text_id=int(_arg))
                         _txt, _btns = self.offline_page(_uid)
                         await event.edit(_txt, buttons=_btns)
+                    else:
+                        await event.answer(
+                            "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                            alert=True)
 
                 elif data.startswith("hp:"):
                     _txt, _btns = self.feature_page(
@@ -2416,6 +2517,19 @@ class HelperBot:
                                 _rows.append(
                                     ("تغییر ۲۴ ساعته",
                                      f"{float(_it['change_24h']):+.2f}%"))
+                            if _it.get("high_24h"):
+                                _rows.append(("سقف ۲۴ ساعته",
+                                              str(_it["high_24h"])))
+                            if _it.get("low_24h"):
+                                _rows.append(("کف ۲۴ ساعته",
+                                              str(_it["low_24h"])))
+                            if _it.get("volume_24h"):
+                                _v = float(_it["volume_24h"])
+                                _rows.append(
+                                    ("حجم معاملات",
+                                     f"${_v/1e9:.2f}B" if _v >= 1e9 else
+                                     f"${_v/1e6:.1f}M" if _v >= 1e6
+                                     else f"${_v:,.0f}"))
                             _logo = await asyncio.wait_for(
                                 get_coin_logo_bytes(_sym), timeout=10)
                             _candles = await asyncio.wait_for(
@@ -2471,9 +2585,51 @@ class HelperBot:
                         entry = topics.get(key)
                         if entry:
                             await event.edit(entry[1], buttons=self.back_buttons(lang))
+                        else:
+                            await event.answer(
+                                "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                                alert=True)
+                else:
+                    # دکمه‌ی قدیمی/ناشناخته نباید بی‌صدا بمیرد
+                    # (باگ زنده: «بعضی دکمه‌های ربات کار نمیده»).
+                    print(f"⚠️ [helper] دکمه‌ی بدون هندلر: {data!r}")
+                    await event.answer(
+                        "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                        alert=True)
             except Exception as e:
-                # MessageNotModified و امثالش نباید ربات را بشکنند
-                print(f"⚠️ [helper] دکمه: {type(e).__name__}")
+                # MessageNotModified و امثالش نباید ربات را بشکنند،
+                # ولی خطای واقعی هم نباید بی‌صدا بلعیده شود — کاربر
+                # باید بفهمد دکمه چرا کار نکرد.
+                print(f"⚠️ [helper] دکمه: {type(e).__name__}: {e}")
+                if type(e).__name__ == "MessageNotModifiedError":
+                    try:
+                        await event.answer("همین صفحه باز است.")
+                    except Exception:
+                        pass
+                elif type(e).__name__ in (
+                        "MessageIdInvalidError", "ReplyMarkupInvalidError",
+                        "MessageEmptyError", "MediaCaptionTooLongError"):
+                    # ویرایش پیام عکس‌دار/قدیمی نشد؛ صفحه را به‌صورت
+                    # پیام تازه بفرست تا دکمه بی‌اثر دیده نشود.
+                    try:
+                        await event.respond(
+                            "پنل را دوباره باز کردم؛ از دکمه‌های زیر ادامه بده.",
+                            buttons=self.home_buttons(
+                                self._ui_lang(event.sender_id)))
+                    except Exception:
+                        try:
+                            await event.answer(
+                                "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                                alert=True)
+                        except Exception:
+                            pass
+                else:
+                    try:
+                        await event.answer(
+                            "❌ خطا در پردازش این دکمه؛ دوباره امتحان کن.",
+                            alert=True)
+                    except Exception:
+                        pass
             finally:
                 try:
                     await event.answer()

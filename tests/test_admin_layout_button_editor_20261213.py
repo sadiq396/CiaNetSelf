@@ -158,7 +158,7 @@ def test_edit_round_trip_applies_to_bot():
         assert rows == [[btn]]
         items = [UI.go("🎮 بازی‌ها", "hb:fa:games"),
                  UI.go("🧰 ابزارها", "hb:fa:tools")]
-        assert UI.sort_buttons(items)[0].data == b"hb:fa:tools"
+        assert UI.button_data(UI.sort_buttons(items)[0]) == b"hb:fa:tools"
     finally:
         UI._theme_cache = {"at": 0.0, "buttons": []}
 
