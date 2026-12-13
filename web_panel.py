@@ -3588,7 +3588,8 @@ async def miniapp_admin_users(request: Request):
         with m._conn() as c:
             rows = c.execute(
                 "SELECT u.user_id, u.username, u.first_name, u.created_at, "
-                "p.last_name, p.bio, p.phone, p.is_premium, p.photo_file_id "
+                "p.username AS profile_username, p.first_name AS profile_first_name, "
+                "p.last_name, p.bio, p.phone, p.is_premium, p.photo_file_id, p.photo_url "
                 "FROM users u LEFT JOIN tg_user_profiles p "
                 "ON p.user_id = u.user_id "
                 "ORDER BY u.created_at DESC LIMIT 100").fetchall()
@@ -3607,13 +3608,14 @@ async def miniapp_admin_users(request: Request):
             wallet = 0
         items.append({
             "user_id": uid,
-            "username": r["username"],
-            "first_name": r["first_name"],
+            "username": r["username"] or r["profile_username"],
+            "first_name": r["first_name"] or r["profile_first_name"],
             "last_name": r["last_name"],
             "bio": r["bio"],
             "phone": r["phone"],  # None -> «مخفی» در مینی‌اپ
             "is_premium": bool(r["is_premium"]),
             "photo_file_id": r["photo_file_id"],
+            "photo_url": r["photo_url"],
             "subscription": sub_txt,
             "wallet_balance": wallet,
             "created_at": r["created_at"],

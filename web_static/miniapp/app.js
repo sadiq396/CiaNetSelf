@@ -2713,23 +2713,24 @@
     apiSoft('/api/miniapp/admin/users', { users: [] }).then(function (j) {
       var users = arr(j, ['users', 'items']);
       view.innerHTML = head('کاربران ثبت‌شده') +
-        '<div class="field"><input class="input" id="auQ" placeholder="جستجو: نام، یوزرنیم یا آیدی عددی…"></div>' +
+        '<div class="field"><input class="input" id="auQ" placeholder="جستجو: نام، یوزرنیم، آیدی عددی یا شماره…"></div>' +
         '<div id="auList"></div>';
       wireBack();
       function paint(q) {
         var list = users.filter(function (u) {
           if (!q) return true;
           return ((u.first_name || '') + ' ' + (u.last_name || '') + ' ' +
-            (u.username || '') + ' ' + (u.user_id || '')).toLowerCase()
+            (u.username || '') + ' ' + (u.user_id || '') + ' ' + (u.phone || '')).toLowerCase()
             .indexOf(q.toLowerCase()) >= 0;
         });
         $('auList').innerHTML = list.length ? list.map(function (u) {
           return '<button class="card" type="button" data-au="' + esc(u.user_id) +
-            '" style="display:block;width:100%;text-align:right"><b>' +
+            '" style="display:block;width:100%;text-align:right">' +
+            (u.photo_url ? '<img src="' + esc(u.photo_url) + '" alt="" style="width:44px;height:44px;border-radius:50%;object-fit:cover;float:right;margin-left:10px">' : '') + '<b>' +
             esc([u.first_name, u.last_name].filter(Boolean).join(' ') || 'کاربر') + '</b>' +
             '<p class="muted">' + (u.username ? '@' + esc(u.username) + ' • ' : '') +
             'آیدی: ' + faNum(u.user_id, 0) +
-            (u.phone ? ' • ' + esc(u.phone) : ' • شماره: مخفی') + '</p>' +
+            ' • شماره: ' + esc(u.phone || 'مخفی') + '</p>' +
             '<p class="muted">اشتراک: ' + esc(u.subscription || '—') +
             ' • موجودی: ' + faNum(u.wallet_balance, 0) + ' تومان</p>' +
             (u.bio ? '<p class="muted">' + esc(u.bio) + '</p>' : '') + '</button>';
@@ -2754,7 +2755,9 @@
       var name = [u.first_name || p.first_name, u.last_name || p.last_name]
         .filter(Boolean).join(' ') || 'کاربر';
       view.innerHTML = head(name) +
-        '<div class="card"><p class="muted">' +
+        '<div class="card">' +
+        ((p.photo_url || u.photo_url) ? '<img src="' + esc(p.photo_url || u.photo_url) + '" alt="" style="width:64px;height:64px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 8px">' : '') +
+        '<p class="muted">' +
         ((u.username || p.username) ? '@' + esc(u.username || p.username) + ' • ' : '') +
         'آیدی: ' + faNum(uid, 0) + ' • نقش: ' + esc(j.role || 'user') + '</p>' +
         '<p class="muted">شماره: ' + esc(p.phone || u.phone || 'مخفی') + '</p>' +

@@ -2068,7 +2068,16 @@ class SaaSBot:
                 role_label = {"OWNER": "👑", "ADMIN": "👮", "RESELLER": "🤝"}.get(
                     self._role(uid), "👤"
                 )
-                body.append(f"{role_label} {name} {username} — `{uid}`")
+                prof = self._admin_user_profile(uid)
+                uname = u.get("username") or prof.get("username")
+                username = f"@{uname}" if uname else ""
+                disp = " ".join(x for x in [u.get("first_name") or prof.get("first_name"),
+                                            prof.get("last_name")] if x).strip() or name
+                body.append(f"{role_label} {disp} {username} — `{uid}`")
+                body.append(f"   📱 شماره: `{prof.get('phone') or 'مخفی'}`"
+                            f" · 💰 موجودی: {fa_digits(get_wallet_balance(uid))} تومان")
+                if prof.get("bio"):
+                    body.append(f"   📝 بیو: {prof['bio']}")
             if len(section_users) > 30:
                 body.append(f"{UI.GRAY} ... و {fa_digits(len(section_users) - 30)} نفر دیگر")
                 body.append("از «🔎 جستجو» برای پیدا کردنشان استفاده کن")
@@ -2718,15 +2727,33 @@ class SaaSBot:
         return {"active": False, "expired": False, "nosub": True,
                 "plan": None, "days": None, "expire": None}
 
+    @staticmethod
+    def _admin_user_profile(uid: int) -> dict:
+        """پروفایل تلگرامی ذخیره‌شده؛ شماره فقط اگر خود تلگرام داده باشد."""
+        try:
+            from cianet.miniapp_api import get_tg_profile
+            return get_tg_profile(DB_PATH, int(uid)) or {}
+        except Exception:
+            return {}
+
     def _user_card_lines(self, u: dict) -> list:
         """خطوطِ کارت نمایش یک کاربر در لیست‌ها — نام/آیدی، اشتراک با روز
         باقی‌مانده (یا منقضی/بدون اشتراک)، نشانِ «اضافه‌شده‌ی دستی» و آمار
         SelfBotهایش."""
         uid = u["user_id"]
-        name = u.get("username") or f"کاربر {uid}"
+        prof = self._admin_user_profile(uid)
+        name = " ".join(x for x in [u.get("first_name") or prof.get("first_name"),
+                                    prof.get("last_name")] if x).strip() \
+            or u.get("username") or prof.get("username") or f"کاربر {uid}"
+        username = u.get("username") or prof.get("username")
         st = self._user_sub_status(uid)
         state = self._sub_ui_state(st)
-        lines = [f"{UI.state_dot(state)} **{name}** — `{uid}`"]
+        lines = [f"{UI.state_dot(state)} **{name}**"
+                 + (f" @{username}" if username else "") + f" — `{uid}`",
+                 f"   📱 شماره: `{prof.get('phone') or 'مخفی'}`"
+                 f" · 💰 موجودی: {fa_digits(get_wallet_balance(uid))} تومان"]
+        if prof.get("bio"):
+            lines.append(f"   📝 بیو: {prof['bio']}")
         if st["active"]:
             lines.append(f"   ⭐ {st['plan']} — "
                          + ("امروز آخرین روز" if st["days"] == 0
@@ -3395,7 +3422,11 @@ class SaaSBot:
             return None, None
         st = self._user_sub_status(target_user_id)
         role = self._role(target_user_id)
-        name = u.get("username") or f"کاربر {target_user_id}"
+        prof = self._admin_user_profile(target_user_id)
+        name = " ".join(x for x in [u.get("first_name") or prof.get("first_name"),
+                                    prof.get("last_name")] if x).strip() \
+            or u.get("username") or prof.get("username") or f"کاربر {target_user_id}"
+        username = u.get("username") or prof.get("username")
         # وضعیت اشتراک با همان پالتِ سراسری: سبز = فعال، زرد = رو به
         # اتمام (آخرین روز)، قرمز = منقضی، خاکستری = اصلاً ندارد.
         if st["active"]:
@@ -3416,13 +3447,16 @@ class SaaSBot:
         shown_bots = mine[:3]
 
         body = [
-            f"👤 {name}",
+            f"👤 {name}" + (f" @{username}" if username else ""),
             f"🆔 `{u['user_id']}`",
+            f"📱 شماره: `{prof.get('phone') or 'مخفی'}`",
             f"🎭 نقش: {role}",
             f"⭐ پلن: {st['plan'] if st['plan'] else '—'}",
             f"{UI.state_dot(sub_state)} اشتراک: {sub_line}",
             f"💰 کیف پول: {fa_digits(get_wallet_balance(target_user_id))} Toman",
         ]
+        if prof.get("bio"):
+            body.append(f"📝 بیو: {prof['bio']}")
         if u.get("reseller_id"):
             body.append(f"👥 زیرمجموعه‌ی نماینده: `{u['reseller_id']}`")
         # v2.17.0: وضعیت بلاک — اگر بلاک شده باشد مشخص و پررنگ باشد
