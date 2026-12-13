@@ -1,8 +1,8 @@
 {
   "brand_id": "cianet-self",
   "product": "CiaNet Self",
-  "version": "1.4",
-  "display_version": "ᵛ¹ˑ⁴",
+  "version": "1.5",
+  "display_version": "ᵛ¹ˑ⁵",
   "main_bot": "CiaNet_Self_bot",
   "support_bot": "CiaNet_Self_Support_bot",
   "channel": "CiaNet_Self",

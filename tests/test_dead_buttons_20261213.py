@@ -203,7 +203,7 @@ def test_users_hub_format():
     hub = saas[saas.index("async def _admin_show_users_hub"):
                saas.index("async def _owner_show_orphan_bots")]
     assert "fa_digits" not in hub  # English digits
-    assert 'f"> {UI.GREEN} {len(direct)} اشتراک مستقیم' in hub
+    assert 'f"{UI.GREEN} {len(direct)} اشتراک مستقیم' in hub
     assert "({len(direct)})" in hub and "({len(admins)})" in hub
     section = saas[saas.index("async def _show_users_section"):
                    saas.index("def _get_user_reseller")]

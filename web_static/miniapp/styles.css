@@ -1,4 +1,4 @@
-/* CiaNet Self Mini App ᵛ¹ˑ⁴ — بازنویسی کامل فرانت‌اند (2026-12-11)
+/* CiaNet Self Mini App ᵛ¹ˑ⁵ — بازنویسی کامل فرانت‌اند (2026-12-11)
    شیشه دودی خنثی خیلی تاریک، کارت شیشه‌ای تیره، دکمه کوچک،
    آیکون خطی نازک تک‌رنگ، صورتی برای فعال، سبز تایید، طلایی کیف پول.
    بدون وابستگی به فونت/کتابخانه بیرونی برای چیدمان. */
@@ -779,7 +779,7 @@ h2.sec.admin-sec{margin:16px 2px 8px;padding-inline-start:10px;
 .bot-btn.tone-plain{background:var(--surface);color:var(--text)}
 .bot-btn.hidden-btn{opacity:.38;filter:grayscale(.7);border-style:dashed}
 
-/* ── بازار ᵛ¹ˑ⁴: کارت سیاه + آمار ۲۴ ساعته + ارقام انگلیسی ── */
+/* ── بازار ᵛ¹ˑ⁵: کارت سیاه + آمار ۲۴ ساعته + ارقام انگلیسی ── */
 .hero-coin{background:#000!important;border:1px solid rgba(45,212,191,.35)!important}
 .hero-price{direction:ltr;text-align:left;font-size:clamp(34px,10vw,48px)}
 .hero-price small{color:#2dd4bf}
@@ -902,3 +902,15 @@ html[data-theme="glass"] #view.admin-view .stat{
 .bot-btn.bt-selected{outline:2px solid var(--pink2);outline-offset:1px}
 .bt-editor{padding:11px}
 .bt-editor .vis-row{margin:4px 0;padding:8px 10px}
+
+/* ── اصلاح زنده 2026-12-13: آیکون دکمه‌ها + موقعیت آب‌وهوا + نوار بالا ── */
+.btn svg{width:18px;height:18px;flex:none}
+.wx-loc-row{display:flex;justify-content:flex-start;margin:0 0 9px}
+#wLoc{min-height:36px;padding:7px 14px}
+#wLoc svg{width:16px;height:16px}
+.wx-spin{width:15px;height:15px;margin:0;border-width:2px;display:inline-block;vertical-align:-3px}
+#appearBtn .ctl-label{text-overflow:ellipsis}
+#appearState{display:none}
+
+.admin-user-ava{width:72px;height:72px;border-radius:50%;display:grid;place-items:center;margin:0 auto 8px;background:var(--surface);border:1px solid var(--line);font-size:28px;font-weight:900}
+.admin-user-card .kv b{overflow-wrap:anywhere}

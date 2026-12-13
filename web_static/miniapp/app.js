@@ -1,4 +1,4 @@
-/* CiaNet Self Mini App ᵛ¹ˑ⁴ — فرانت‌اند بازنویسی‌شده از صفر (2026-12-11)
+/* CiaNet Self Mini App ᵛ¹ˑ⁵ — فرانت‌اند بازنویسی‌شده از صفر (2026-12-11)
    تک‌صفحه‌ای، بدون کتابخانه بیرونی. احراز هویت با initData تلگرام و
    هدر X-Telegram-Init-Data روی همه فراخوانی‌های /api/miniapp/*.
    هیچ داده نمونه‌ای وجود ندارد: خطای احراز هویت یعنی صفحه خطای
@@ -123,8 +123,8 @@
 
   /* آیکون‌های خطی تک‌رنگ */
   function ic(p) {
-    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-      'stroke-linecap="round" stroke-linejoin="round">' + p + '</svg>';
+    return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + '</svg>';
   }
   var ICON = {
     home: ic('<path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/>'),
@@ -881,7 +881,7 @@
     view.innerHTML = head('آب‌وهوا') +
       '<div class="flex search"><input class="input" id="wQ" placeholder="جستجوی شهر… مثلا هرات">' +
       '<button class="btn primary" type="button" id="wGo">جستجو</button></div>' +
-      '<button class="btn ghost block" type="button" id="wLoc">' + ICON.pin + ' موقعیت من</button>' +
+       '<div class="wx-loc-row"><button class="btn ghost small" type="button" id="wLoc">' + ICON.pin + ' موقعیت من</button></div>' +
       '<div id="wOut"><div class="loading"><div class="spin"></div></div></div>';
     wireBack();
     function placeCard(p) {
@@ -892,7 +892,7 @@
       var hum = p.humidity != null ? p.humidity : cur.humidity;
       var wind = p.wind_kmh != null ? p.wind_kmh : cur.wind;
       var city = p.name_fa || p.name || p.city || '';
-      var where = [p.region, p.country].filter(Boolean).join('، ');
+      var where = [p.region, p.country].filter(function (x) { return x && x !== city; }).join('، ');
       var fc = (p.forecast || []).map(function (f) {
         return '<div class="wx-day"><b>' + esc(f.weekday_fa || '') +
           '</b><span class="wx-day-icon">' + wxIconFor(f.condition, 1) +
@@ -953,7 +953,9 @@
         var r = arr(j, ['results'])[0];
         if (!r) { toast('شهر پیدا نشد'); loadDefault(); return; }
         return api('/api/miniapp/weather?lat=' + r.lat + '&lon=' + r.lon +
-          '&name=' + encodeURIComponent(r.name_fa || r.name || q)).then(show);
+          '&name=' + encodeURIComponent(r.name_fa || r.name || q) +
+          '&region=' + encodeURIComponent(r.admin1 || '') +
+          '&country=' + encodeURIComponent(r.country || '')).then(show);
       }).catch(function (e) { toast(e.message); loadDefault(); });
     }
     $('wGo').addEventListener('click', search);
@@ -961,25 +963,50 @@
       if (e.key === 'Enter') search();
     });
     $('wLoc').addEventListener('click', function () {
+      var btn = $('wLoc'), out = $('wOut'), done = false;
+      var old = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spin wx-spin"></span> در حال جستجوی موقعیت شما';
+      if (out) out.innerHTML = '<div class="loading"><div class="spin"></div>' +
+        'در حال جستجوی موقعیت شما…</div>';
+      function finish() {
+        if (done) return; done = true;
+        btn.disabled = false; btn.innerHTML = old;
+      }
+      function fail(msg) {
+        finish();
+        if (out) out.innerHTML = '<div class="empty">' + esc(msg) +
+          '<br><button class="btn ghost small" type="button" id="wLocRetry">تلاش دوباره</button></div>';
+        var r = $('wLocRetry');
+        if (r) r.addEventListener('click', function () { btn.click(); });
+        toast(msg);
+      }
       function got(lat, lon) {
-        api('/api/miniapp/weather?lat=' + Number(lat).toFixed(2) +
-            '&lon=' + Number(lon).toFixed(2))
-          .then(show).catch(function (e) { toast(e.message); });
+        api('/api/miniapp/weather?lat=' + Number(lat).toFixed(4) +
+            '&lon=' + Number(lon).toFixed(4))
+          .then(function (j) { finish(); show(j); })
+          .catch(function (e) { fail(e.message || 'آب‌وهوا گرفته نشد'); });
       }
       var lm = tg && tg.LocationManager;
       if (lm && lm.getLocation) {
-        lm.init(function () {
-          lm.getLocation(function (loc) {
-            if (loc) got(loc.latitude, loc.longitude);
-            else toast('اجازه موقعیت داده نشد');
+        var timer = setTimeout(function () {
+          fail('موقعیت پیدا نشد؛ اجازه موقعیت را بررسی کن');
+        }, 10000);
+        try {
+          lm.init(function () {
+            lm.getLocation(function (loc) {
+              clearTimeout(timer);
+              if (loc) got(loc.latitude, loc.longitude);
+              else fail('اجازه موقعیت داده نشد');
+            });
           });
-        });
+        } catch (e) { clearTimeout(timer); fail('اجازه موقعیت داده نشد'); }
         return;
       }
-      if (!navigator.geolocation) { toast('موقعیت در این دستگاه در دسترس نیست'); return; }
+      if (!navigator.geolocation) { fail('موقعیت در این دستگاه در دسترس نیست'); return; }
       navigator.geolocation.getCurrentPosition(function (pos) {
         got(pos.coords.latitude, pos.coords.longitude);
-      }, function () { toast('اجازه موقعیت داده نشد'); },
+      }, function () { fail('اجازه موقعیت داده نشد'); },
       { timeout: 10000, maximumAge: 300000 });
     });
   };
@@ -2853,7 +2880,7 @@
       (!me.self_logged_in
         ? '<button class="btn primary block" type="button" data-activate>فعال‌سازی در ربات اصلی</button>'
         : '') +
-      '<p class="muted center">CiaNet Self ᵛ¹ˑ⁴ — مینی‌اپ شیشه‌ای</p>' + providerFooter();
+      '<p class="muted center">CiaNet Self ᵛ¹ˑ⁵ — مینی‌اپ شیشه‌ای</p>' + providerFooter();
     wireBack(); wireRows(); wireActivate();
     var pfSave = $('pfSave');
     if (pfSave) pfSave.addEventListener('click', function () {
@@ -2971,19 +2998,28 @@
       var u = j.user || {}, p = j.profile || {}, subInfo = j.subscription || {};
       var name = [u.first_name || p.first_name, u.last_name || p.last_name]
         .filter(Boolean).join(' ') || 'کاربر';
+      var uname = u.username || p.username || '';
+      var photo = p.photo_url || u.photo_url || '';
+      function kv(label, val) {
+        return '<div class="kv"><span>' + label + '</span><b>' + val + '</b></div>';
+      }
       view.innerHTML = head(name) +
-        '<div class="card">' +
-        ((p.photo_url || u.photo_url) ? '<img src="' + esc(p.photo_url || u.photo_url) + '" alt="" style="width:64px;height:64px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 8px">' : '') +
-        '<p class="muted">' +
-        ((u.username || p.username) ? '@' + esc(u.username || p.username) + ' • ' : '') +
-        'آیدی: ' + enNum(uid) + ' • نقش: ' + esc(j.role_fa || 'کاربر') + '</p>' +
-        '<p class="muted">شماره لاگین: ' + esc(j.login_phone || p.phone || u.phone ||
-          j.phone_missing_reason || 'ثبت نشده') + '</p>' +
-        (j.login_at_text ? '<p class="muted">تاریخ لاگین سلف: ' + esc(j.login_at_text) + '</p>' : '') +
-        (p.bio ? '<p class="muted">بیو: ' + esc(p.bio) + '</p>' : '') +
-        '<p class="muted">اشتراک: ' + esc(enDigits(subInfo.plan || 'ندارد')) +
-        (subInfo.expires_at ? ' • تا ' + esc(enDigits(subInfo.expires_at)) : '') + '</p>' +
-        '<p class="muted">موجودی کیف پول: ' + enNum(j.wallet_balance) + ' تومان</p>' +
+        '<div class="card admin-user-card">' +
+        (photo
+          ? '<img src="' + esc(photo) + '" alt="" style="width:72px;height:72px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 8px">'
+          : '<div class="admin-user-ava">' + esc((name || '؟').slice(0, 1)) + '</div>') +
+        kv('نام', esc(name)) +
+        kv('یوزرنیم', uname ? '<span dir="ltr">@' + esc(uname) + '</span>' : 'ندارد') +
+        kv('آیدی عددی', '<span dir="ltr">' + enNum(uid) + '</span>') +
+        kv('بیو', p.bio ? esc(p.bio) : 'ندارد') +
+        kv('شماره لاگین', '<span dir="ltr">' + esc(j.login_phone || p.phone || u.phone ||
+          j.phone_missing_reason || 'ثبت نشده') + '</span>') +
+        kv('تاریخ لاگین سلف', j.login_at_text ? esc(j.login_at_text) : 'ثبت نشده') +
+        kv('نقش', esc(j.role_fa || 'کاربر')) +
+        kv('اشتراک', esc(enDigits(subInfo.plan || 'ندارد')) +
+          (subInfo.expires_at ? ' • تا ' + esc(enDigits(subInfo.expires_at)) : '')) +
+        kv('موجودی کیف پول', enNum(j.wallet_balance) + ' تومان') +
+        kv('وضعیت سلف', esc(j.session_status || 'فعال نشده')) +
         '<span class="pill ' + (j.blocked ? 'red' : 'green') + '">' +
         (j.blocked ? 'مسدود' : 'فعال') + '</span> ' +
         '<span class="pill ' + (j.self_active && !j.self_disabled ? 'green' : 'red') + '">' +
@@ -4032,7 +4068,7 @@
     apiSoft('/api/miniapp/admin/update', {}).then(function (j) {
       var info = j.info || {};
       view.innerHTML = head('آپدیت و ورژن') +
-        '<div class="card"><b>' + esc(j.version || 'CiaNet Self ᵛ¹ˑ⁴') + '</b>' +
+        '<div class="card"><b>' + esc(j.version || 'CiaNet Self ᵛ¹ˑ⁵') + '</b>' +
         '<p class="muted">' + esc(info.update_source_configured
           ? 'منبع Git برای به‌روزرسانی تنظیم شده است.'
           : 'منبع Git تنظیم نشده؛ نسخه‌های بعدی با ZIP جدید نصب می‌شوند.') + '</p>' +

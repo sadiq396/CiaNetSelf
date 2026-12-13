@@ -240,7 +240,7 @@ def test_fal_never_hangs_fallback_with_photo():
     # all three surfaces use the bounded fetch + photo caption
     for rel in ("cianet/bots/self.py", "cianet/bots/helper.py"):
         src = (ROOT / rel).read_text()
-        assert "fal_caption(fal)" in src and "fal_image_bytes" in src, rel
+        assert "fal_caption_html(fal)" in src and "fal_image_bytes" in src, rel
     assert "image_base64" in PANEL and "fal-img" in APP
     assert "15000" in APP  # frontend never stuck on loading
 
@@ -280,7 +280,7 @@ def test_price_caption_premium_no_code_block_afn_sane():
     assert "🕒" not in cap and "🤖" not in cap and "IRT" not in cap
     assert "295,909 تومان" in cap and "295, 909" not in cap, cap
     assert "66.9" in cap and "افغانی" in cap, cap
-    assert "تغییرات 24 ساعت" in cap and "> **تتر** | USDT" in cap
+    assert "تغییرات 24 ساعت" in cap and "**تتر** | USDT" in cap and "> **" not in cap
     assert "قیمت: 295,909 تومان" in cap and "دلار:" in cap, cap
     assert "+0.02%" in cap, cap
     core_src = (ROOT / "cianet/core.py").read_text(encoding="utf-8")

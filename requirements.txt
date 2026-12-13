@@ -1,4 +1,4 @@
-# CiaNet Self ᵛ¹ˑ⁴ — Runtime Requirements
+# CiaNet Self ᵛ¹ˑ⁵ — Runtime Requirements
 # Python 3.10+
 
 # === Core ===

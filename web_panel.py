@@ -2,7 +2,7 @@
 web_panel.py — CiaNet Self Mini App Backend (FastAPI)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-بک‌اند مینی‌اپ CiaNet Self ᵛ¹ˑ⁴: فقط APIهای /api/miniapp/* (ورود با
+بک‌اند مینی‌اپ CiaNet Self ᵛ¹ˑ⁵: فقط APIهای /api/miniapp/* (ورود با
 هویت تلگرام، بدون رمز) و /api/health. مدیریت کامل داخل مینی‌اپ
 (بخش ادمین) و ربات ادمین است. ریشه‌ی دامنه و مسیرهای قدیمی به
 /miniapp/ ریدایرکت می‌شوند.
@@ -101,7 +101,7 @@ SAAS_DB = _main().DB_PATH if hasattr(_main(), 'DB_PATH') else (DATA_DIR / "saas.
 app = FastAPI(
     title="CiaNet Self Mini App API",
     description="Backend API for the CiaNet Self Mini App",
-    version="1.4.0",
+    version="1.5.0",
     # v2.14.2 (T4 deviation / §13.8): کنترلِ مستندِ PANEL_DOCS_ENABLED که
     # در v2.14.0 ادعا شده بود ولی پیاده نشده بود — حالا با 0 شدنِ env،
     # docs/redoc/openapi همه غیرفعال می‌شوند.
@@ -1579,14 +1579,24 @@ async def miniapp_admin_user_detail(user_id: int, request: Request):
     except Exception:
         _info = {}
     _f = _admin_self_fields(user_id, _info)
-    if _f["self_active"] and not _f["login_phone"]:
-        await _admin_backfill_login_phone(int(user_id))
+    if _f["self_active"] and (not _f["login_phone"]
+                              or not (profile.get("username")
+                                      or u.get("username"))
+                              or not profile.get("bio")):
+        await _admin_backfill_profile(int(user_id))
         try:
             _info = _miniapp_api().admin_self_info(
                 m.load_config(), _miniapp_db_path())
             _f = _admin_self_fields(user_id, _info)
+            profile = _miniapp_api().get_tg_profile(
+                _miniapp_db_path(), user_id) or profile
         except Exception:
             pass
+    profile = dict(profile or {})
+    profile["username"] = profile.get("username") or u.get("username")
+    profile["first_name"] = profile.get("first_name") or u.get("first_name")
+    profile.setdefault("bio", None)
+    profile.setdefault("photo_url", u.get("photo_url"))
     try:
         with m._conn() as c:
             _tickets = [dict(r) for r in c.execute(
@@ -2055,13 +2065,14 @@ async def miniapp_market(request: Request):
 
 @app.get("/api/miniapp/weather")
 async def miniapp_weather(request: Request, lat: float = None,
-                          lon: float = None, name: str = ""):
+                          lon: float = None, name: str = "",
+                          region: str = "", country: str = ""):
     """Weather (plan §31): Kabul + Tehran by default; with lat/lon
     (user location with permission, or a searched city) that place's
     weather + 5-day forecast."""
     _ctx = _miniapp_auth(request)
     if lat is not None and lon is not None:
-        return _miniapp_api().fetch_weather_at(lat, lon, name)
+        return _miniapp_api().fetch_weather_at(lat, lon, name, region, country)
     return _miniapp_api().fetch_weather()
 
 
@@ -3008,12 +3019,20 @@ async def miniapp_profile(user_id: int, request: Request):
         entity = await client.get_entity(user_id)
         live = True
         source = "live"
+        _bio = None
+        try:
+            from telethon.tl.functions.users import GetFullUserRequest
+            _full = await client(GetFullUserRequest(user_id))
+            _bio = getattr(getattr(_full, "full_user", None),
+                           "about", None)
+        except Exception:
+            pass
         user_dict = {
             "id": getattr(entity, "id", user_id),
             "username": getattr(entity, "username", None),
             "first_name": getattr(entity, "first_name", None),
             "last_name": getattr(entity, "last_name", None),
-            "bio": getattr(entity, "about", None),
+            "bio": _bio,
             # Telethon only fills .phone when Telegram exposes it.
             "phone": getattr(entity, "phone", None),
             "is_premium": bool(getattr(entity, "premium", False)),
@@ -3599,7 +3618,7 @@ async def miniapp_admin_update(request: Request):
         _install, _vdir, versions = _miniapp_rollback_candidates()
     except Exception:
         versions = []
-    return {"ok": True, "version": "CiaNet Self ᵛ¹ˑ⁴", "info": info,
+    return {"ok": True, "version": "CiaNet Self ᵛ¹ˑ⁵", "info": info,
             "auto_update": os.environ.get("CIANET_AUTO_UPDATE", "0") == "1",
             "rollback_versions": versions}
 
@@ -3745,10 +3764,13 @@ async def miniapp_admin_backup_restore(req: MiniappAdminActionRequest,
 _admin_phone_backfill_at = {}
 
 
-async def _admin_backfill_login_phone(uid: int) -> None:
-    """اگر شماره‌ی لاگین کاربر ثبت نشده ولی سلفش همین پروسه زنده است،
-    شماره را از خود حساب سشن (get_me) بگیر و durable ذخیره کن.
-    Rate-limited per user; best-effort, never raises. Admin paths only."""
+async def _admin_backfill_profile(uid: int) -> None:
+    """پروفایل + شماره لاگین کاربر را از سلف زنده خودش پر کن.
+
+    username/bio/photo از get_me + GetFullUserRequest می‌آید (bio روی
+    entity معمولی نیست) و در tg_user_profiles ذخیره می‌شود؛ شماره فقط
+    از حساب خود کاربر. Rate-limited؛ best-effort؛ فقط مسیرهای ادمین.
+    کد ورود/سشن هرگز خوانده یا برگردانده نمی‌شود."""
     import time as _t
     now = _t.time()
     if now - _admin_phone_backfill_at.get(uid, 0) < 600:
@@ -3757,6 +3779,28 @@ async def _admin_backfill_login_phone(uid: int) -> None:
     try:
         tag, acc, client = _miniapp_live_client(uid)
         me = await client.get_me()
+        bio = None
+        try:
+            from telethon.tl.functions.users import GetFullUserRequest
+            full = await client(GetFullUserRequest(uid))
+            bio = getattr(getattr(full, "full_user", None), "about", None)
+            users = getattr(full, "users", None) or []
+            if users and getattr(users[0], "username", None):
+                me = users[0]
+        except Exception:
+            pass
+        try:
+            _miniapp_api().upsert_tg_profile(_miniapp_db_path(), {
+                "id": uid,
+                "username": getattr(me, "username", None),
+                "first_name": getattr(me, "first_name", None),
+                "last_name": getattr(me, "last_name", None),
+                "bio": bio,
+                "phone": getattr(me, "phone", None),
+                "is_premium": bool(getattr(me, "premium", False)),
+            })
+        except Exception:
+            pass
         phone = getattr(me, "phone", None)
         if not phone:
             return
@@ -3771,6 +3815,10 @@ async def _admin_backfill_login_phone(uid: int) -> None:
             m.save_config(cfg)
     except Exception:
         pass
+
+
+async def _admin_backfill_login_phone(uid: int) -> None:
+    await _admin_backfill_profile(uid)
 
 
 _ROLE_FA = {"owner": "مالک", "admin": "ادمین", "reseller": "نماینده",
@@ -4380,7 +4428,7 @@ async def miniapp_ticket_close(ticket_id: int, request: Request):
     return {"ok": True}
 
 
-# ─── عکس تیکت + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ⁴) ─────────────────────
+# ─── عکس تیکت + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ⁵) ─────────────────────
 _TICKET_PHOTO_MAX = 8 * 1024 * 1024
 _TICKET_PHOTO_TYPES = (
     (b"\xff\xd8\xff", "jpg", "image/jpeg"),

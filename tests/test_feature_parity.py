@@ -198,11 +198,11 @@ def test_parity_audit_20261212():
     web = (ROOT / "web_panel.py").read_text()
     # version + counts consistent everywhere user-facing
     brand = json.loads((ROOT / "BRAND.json").read_text())
-    assert brand["version"] == "1.4" and brand["display_version"] == "ᵛ¹ˑ⁴"
-    assert 'BUILD_VERSION = "CiaNet Self ᵛ¹ˑ⁴"' in core
+    assert brand["version"] == "1.5" and brand["display_version"] == "ᵛ¹ˑ⁵"
+    assert 'BUILD_VERSION = "CiaNet Self ᵛ¹ˑ⁵"' in core
     for doc in ("README.md", "V2-README.md"):
         text = (ROOT / doc).read_text()
-        assert "ᵛ¹ˑ⁴" in text and "۶۰ قابلیت" not in text, doc
+        assert "ᵛ¹ˑ⁵" in text and "۶۰ قابلیت" not in text, doc
     # help dot commands: every dispatchable feature shows its command
     by_key = {f["key"]: f for f in FEATURES}
     for key, cmd in [("antispam", ".ضداسپم"), ("tabchi", ".تبچی"),

@@ -139,7 +139,7 @@ def _ghazal_no(d):
 
 def _http_get_json(url, timeout=8):
     req = urllib.request.Request(url, headers={
-        "User-Agent": "CiaNet-Self/1.4 (Hafez fal)",
+        "User-Agent": "CiaNet-Self/1.5 (Hafez fal)",
         "Accept": "application/json, text/plain, */*",
         "Accept-Language": "fa-IR,fa;q=0.9",
     })
@@ -277,3 +277,21 @@ def fal_caption(fal) -> str:
     if fal_summary(fal):
         lines += ["", "✨ **خلاصه فال:**", fal_summary(fal)]
     return "\n".join(lines)[:1024]
+
+
+def _fal_html(text):
+    """متن فال به HTML امن تلگرام؛ شعر هر نویسه‌ای داشته باشد
+    (**، _، `، [) پارسر markdown نمی‌شکند — ریشه‌ی خطای دکمه‌ی
+    پنل و دستور .فال حافظ درحالی‌که مینی‌اپ سالم بود."""
+    import html as _html
+    body = _html.escape(str(text or ""))
+    body = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", body, flags=re.S)
+    return body
+
+
+def fal_caption_html(fal) -> str:
+    return _fal_html(fal_caption(fal))
+
+
+def fal_text_html(fal) -> str:
+    return _fal_html(fal_text(fal))

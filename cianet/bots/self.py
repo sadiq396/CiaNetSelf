@@ -137,6 +137,7 @@ from cianet.core import (
     render_price_card_bytes,
     fetch_price_candles,
     format_price_caption,
+    format_price_caption_html,
     increment_broadcast_daily_count,
     iran_now,
     jalali_date,
@@ -1517,6 +1518,14 @@ class SelfBot:
                 pass
         return mode
 
+    @staticmethod
+    async def _edit_price_quote(event, text):
+        """Fallback text price in a real highlighted quote block."""
+        from cianet.miniapp_api import markdown_to_blockquote_html
+        await event.edit(
+            markdown_to_blockquote_html(text, expandable=False),
+            parse_mode="html")
+
     async def _send_price_photo(self, event, title, rows, caption,
                                   logo_bytes=None, accent=(255, 45, 120)):
         """قیمت به‌صورت عکس کارت + کپشن در همان چت (گروه/پیوی).
@@ -1534,7 +1543,7 @@ class SelfBot:
             card = render_price_card_bytes(title, rows, logo_bytes, accent,
                                            candles=candles)
             # کپشن جدولی مونواسپیس با آمار ۲۴ ساعته (سقف/کف از کندل‌ها)
-            caption = format_price_caption(title, rows, candles=candles)
+            caption = format_price_caption_html(title, rows, candles=candles)
             # No bare-logo photo: if the dark candlestick card cannot
             # be rendered, the caller falls back to the text price.
             if not card:
@@ -1544,7 +1553,8 @@ class SelfBot:
             bio.name = f"{str(title).lower().replace(' ', '-')}-price.png"
             _tok = _DICE_GATE_BYPASS.set(True)
             try:
-                await self.client.send_file(event.chat_id, bio, caption=caption)
+                await self.client.send_file(event.chat_id, bio, caption=caption,
+                                            parse_mode="html")
             finally:
                 _DICE_GATE_BYPASS.reset(_tok)
             try:
@@ -4064,8 +4074,8 @@ class SelfBot:
 
     async def _handle_hafez_fal_cmd(self, event):
         """دستور `.فال حافظ` — عکس کارت + شعر و خلاصه در همان چت."""
-        from cianet.hafez import (fal_caption, fal_image_bytes,
-                                    fal_text, fetch_fal)
+        from cianet.hafez import (fal_caption_html, fal_image_bytes,
+                                    fal_text, fal_text_html, fetch_fal)
         fal = await asyncio.to_thread(fetch_fal)
         text = fal_text(fal)
         if not fal.get("ok"):
@@ -4079,16 +4089,17 @@ class SelfBot:
             img = await asyncio.to_thread(fal_image_bytes, fal)
             photo = _io.BytesIO(img)
             photo.name = "hafez-fal.png"
-            await event.reply(fal_caption(fal), file=photo)
+            await event.reply(fal_caption_html(fal), file=photo,
+                              parse_mode="html")
             try:
                 await event.delete()
             except Exception:
                 pass
         except Exception:
             try:
-                await event.edit(text)
+                await event.edit(fal_text_html(fal), parse_mode="html")
             except Exception:
-                await event.reply(text)
+                await event.reply(fal_text_html(fal), parse_mode="html")
 
     async def _handle_deleted_cleanup_cmd(self, event, confirm):
         """دستور `.حذف حذف‌شده‌ها` — اول پیش‌نمایش، تایید جدا.
@@ -6444,7 +6455,15 @@ class SelfBot:
             try:
                 await self._handle_hafez_fal_cmd(event)
             except Exception:
-                pass
+                _msg = ("🔮 فال حافظ فعلاً در دسترس نیست؛ "
+                        "چند لحظه بعد دوباره تلاش کن.")
+                try:
+                    await event.edit(_msg)
+                except Exception:
+                    try:
+                        await event.reply(_msg)
+                    except Exception:
+                        pass
             return
         # پاکسازی حساب‌های حذف‌شده: فقط با نقطه (گیت نقطه بالاتر
         # است)؛ در گروه خصوصی اجرا می‌شود و تایید جدا می‌خواهد.
@@ -6759,7 +6778,7 @@ class SelfBot:
                     "پاسخ پشتیبانی را در مینی‌اپ (بخش تیکت‌ها) یا در ربات می‌بینی.")
                 return
 
-            # ─── کد ردیم / هدیه (ᵛ¹ˑ⁴) ────────────────────────
+            # ─── کد ردیم / هدیه (ᵛ¹ˑ⁵) ────────────────────────
             if text in ("ردیم", "کد هدیه") or text.startswith(("ردیم ", "کد هدیه ")):
                 from cianet import redeem as _rd
                 from cianet.core import DB_PATH as _rd_db
@@ -7539,7 +7558,7 @@ class SelfBot:
                 if await self._send_price_photo(
                         event, sym, _rows, caption, logo):
                     return
-                await event.edit("\n".join(lines))
+                await self._edit_price_quote(event, "\n".join(lines))
                 return
 
             # ══════════════════════════════════════════════
@@ -7585,7 +7604,7 @@ class SelfBot:
                         event, "GOLD", _rows, caption, logo,
                         accent=(245, 190, 60)):
                     return
-                await event.edit("\n".join(lines))
+                await self._edit_price_quote(event, "\n".join(lines))
                 return
 
             # ══════════════════════════════════════════════
@@ -7673,7 +7692,7 @@ class SelfBot:
                         event, "نرخ ارزها", _rows, "\n".join(lines), None,
                         accent=(60, 220, 140)):
                     return
-                await event.edit("\n".join(lines))
+                await self._edit_price_quote(event, "\n".join(lines))
                 return
 
             # ══════════ دستورات تک‌کلمه‌ای ══════════════
@@ -8138,11 +8157,18 @@ class SelfBot:
         for attempt in range(3):
             try:
                 delete = getattr(msg, "delete", None)
+                result = None
                 if callable(delete):
-                    await delete(revoke=True)
-                else:
-                    await self.client.delete_messages(
-                        chat_id, [msg.id], revoke=True)
+                    result = await delete(revoke=True)
+                # Telethon گاهی بدون خطا لیست خالی برمی‌گرداند یعنی
+                # حذف انجام نشده؛ آن‌وقت با delete_messages و peer
+                # خود پیام دوباره تلاش کن، وگرنه حلقه اسپم می‌کند.
+                if result == [] or not callable(delete):
+                    peer = getattr(msg, "peer_id", None) or chat_id
+                    result = await self.client.delete_messages(
+                        peer, [msg.id], revoke=True)
+                    if result == []:
+                        raise RuntimeError("delete returned empty")
                 return True
             except errors.FloodWaitError as e:
                 await asyncio.sleep(
@@ -8206,6 +8232,9 @@ class SelfBot:
                 finally:
                     _DICE_GATE_BYPASS.reset(_dice_tok)
                 value = getattr(getattr(msg, "media", None), "value", None)
+                if value is None:
+                    value = getattr(getattr(msg, "dice", None),
+                                    "value", None)
                 if value == target:
                     return  # همان نتیجه آمد و ماند — بدون فوروارد
                 # غلط بود: اول سریع پاکش کن، بعد دوباره بنداز.

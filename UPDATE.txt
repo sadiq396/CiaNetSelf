@@ -1,10 +1,10 @@
-CiaNet Self ᵛ¹ˑ⁴ — آپدیت روی نسخه v1.2 خودت
+CiaNet Self ᵛ¹ˑ⁵ — آپدیت روی نسخه v1.2 خودت
 
 ۱) سرویس‌ها رو نگه دار:
 sudo systemctl stop selfbot cianet-panel
 
 ۲) این زیپ رو روی همون پوشه نصب باز کن (فایل .env خودت سر جاش می‌مونه، دستش نزن):
-unzip -o CiaNet-Self-v1.4-FINAL.zip
+unzip -o CiaNet-Self-v1.5-FINAL.zip
 
 ۳) کش قدیمی رو پاک کن:
 find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; find . -name "*.pyc" -delete
@@ -17,4 +17,4 @@ sudo systemctl restart selfbot cianet-panel
 sudo systemctl status selfbot cianet-panel --no-pager
 
 هر دو باید active (running) باشن.
-بعد مینی‌اپ رو باز کن؛ پایینش باید ᵛ¹ˑ⁴ نوشته باشه و .پنل رو تست کن.
+بعد مینی‌اپ رو باز کن؛ پایینش باید ᵛ¹ˑ⁵ نوشته باشه و .پنل رو تست کن.

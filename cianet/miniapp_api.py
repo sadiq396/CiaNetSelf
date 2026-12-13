@@ -659,7 +659,11 @@ def markdown_to_blockquote_html(text, expandable=True):
     """
     import html as _html
     import re as _re
-    body = _html.escape(str(text or ""))
+    # Strip legacy markdown quote prefixes so they never leak as
+    # literal ">" inside the rendered blockquote.
+    _lines = [ln[2:] if ln.startswith("> ") else ln
+              for ln in str(text or "").split("\n")]
+    body = _html.escape("\n".join(_lines))
     body = _re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
                    r'<a href="\2">\1</a>', body)
     body = _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", body, flags=_re.S)
@@ -2530,7 +2534,7 @@ def reverse_geocode(lat, lon):
                 or "").strip()
         region = ((d or {}).get("principalSubdivision") or "").strip()
         country = ((d or {}).get("countryName") or "").strip()
-        if city or region:
+        if city or region or country:
             return {"name_en": city or region,
                     "name_fa": city or region,
                     "country": country, "region": region,
@@ -2704,7 +2708,7 @@ def search_cities(query, count=8):
                    if (round(x["lat"], 2), round(x["lon"], 2)) not in seen]
 
 
-def fetch_weather_at(lat, lon, name=""):
+def fetch_weather_at(lat, lon, name="", region="", country=""):
     """Weather for the user's own location / a searched city (§31).
 
     Coordinates come from Telegram LocationManager or the browser
@@ -2719,7 +2723,8 @@ def fetch_weather_at(lat, lon, name=""):
         return {"ok": False, "city": None, "error": "bad_coordinates",
                 "updated_at": int(time.time())}
     try:
-        city = _weather_for(lat, lon, name, name)
+        city = _weather_for(lat, lon, name, name, country)
+        city["region"] = region or ""
     except Exception as e:
         return {"ok": False, "city": None,
                 "error": f"weather_failed: {type(e).__name__}",
@@ -2727,19 +2732,23 @@ def fetch_weather_at(lat, lon, name=""):
     if not city:
         return {"ok": False, "city": None, "error": "no_weather_data",
                 "updated_at": int(time.time())}
-    if not city.get("name_fa"):
+    if not city.get("name_fa") or not city.get("region") \
+            or not city.get("country"):
         place = reverse_geocode(lat, lon)
         if place:
-            city["name_fa"] = place["name_fa"]
-            city["name_en"] = place["name_en"]
-            city["country"] = place.get("country") or city.get("country", "")
-            city["region"] = place.get("region", "")
+            city["name_fa"] = city.get("name_fa") or place["name_fa"]
+            city["name_en"] = city.get("name_en") or place["name_en"]
+            city["country"] = city.get("country") or place.get("country", "")
+            city["region"] = city.get("region") or place.get("region", "")
             city["place_source"] = place.get("source", "")
-        else:
+        elif not city.get("name_fa"):
             # نام منطقه پیدا نشد: واضح بگو، شهر جعلی نساز
             city["name_fa"] = ""
             city["name_en"] = ""
             city["place_source"] = "unknown"
+    # شهر و منطقه یکی نباشند (تکراری نشان داده نشود)
+    if city.get("region") and city["region"] == city.get("name_fa"):
+        city["region"] = ""
     return {"ok": True, "city": city, "error": None,
             "updated_at": int(time.time())}
 

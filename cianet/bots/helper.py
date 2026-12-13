@@ -683,8 +683,8 @@ class HelperBot:
     async def send_hafez_fal(event, lang: str = "fa"):
         """فال حافظ با عکس کارت + شعر و خلاصه در کپشن؛
         دکمه‌ی فال دیگر + بازگشت + بستن. اگر عکس ساخته نشد، متن."""
-        from cianet.hafez import (fal_caption, fal_image_bytes,
-                                    fal_text, fetch_fal)
+        from cianet.hafez import (fal_caption_html, fal_image_bytes,
+                                    fal_text_html, fetch_fal)
         fal = await asyncio.to_thread(fetch_fal)
         buttons = [
             [UI.go("🔮 فال دیگر" if lang == "fa" else "🔮 Another fal",
@@ -707,10 +707,11 @@ class HelperBot:
             img = await asyncio.to_thread(fal_image_bytes, fal)
             photo = _io.BytesIO(img)
             photo.name = "hafez-fal.png"
-            await event.respond(fal_caption(fal), file=photo,
-                                buttons=own)
+            await event.respond(fal_caption_html(fal), file=photo,
+                                buttons=own, parse_mode="html")
         except Exception:
-            await event.respond(fal_text(fal), buttons=own)
+            await event.respond(fal_text_html(fal), buttons=own,
+                                parse_mode="html")
 
     @staticmethod
     async def send_speed_test(event, lang: str = "fa"):
@@ -2545,15 +2546,22 @@ class HelperBot:
                             if _card:
                                 _bio = _io.BytesIO(_card)
                                 _bio.name = f"{_sym.lower()}-price.png"
+                                from cianet.miniapp_api import (
+                                    markdown_to_blockquote_html as _bq)
                                 await event.respond(
-                                    self.live_crypto_text(), file=_bio,
-                                    buttons=_btns)
+                                    _bq(self.live_crypto_text(),
+                                        expandable=False),
+                                    file=_bio, buttons=_btns,
+                                    parse_mode="html")
                                 _sent = True
                     except Exception:
                         _sent = False
                     if not _sent:
-                        await event.edit(self.live_crypto_text(),
-                                         buttons=_btns)
+                        from cianet.miniapp_api import (
+                            markdown_to_blockquote_html as _bq)
+                        await event.edit(
+                            _bq(self.live_crypto_text(), expandable=False),
+                            buttons=_btns, parse_mode="html")
                 elif data.startswith("hb:"):
                     _, lang, key = data.split(":", 2)
                     topics = HELPER_TOPICS_FA if lang == "fa" else HELPER_TOPICS_EN

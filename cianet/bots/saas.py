@@ -1919,7 +1919,7 @@ class SaaSBot:
         active_users = st["active"]
 
         def badge(n, sep=" "):
-            return f"{sep}({fa_digits(n)})" if n else ""
+            return f"{sep}({n})" if n else ""
 
         # ── ۵ بخش با ساختار یکدست ──
         # Ⅰ فروش و مالی
@@ -2817,6 +2817,23 @@ class SaaSBot:
             return "warn" if st["days"] == 0 else "active"
         return "expired" if st["expired"] else "none"
 
+    @staticmethod
+    async def _admin_edit_or_respond(event, text, buttons=None):
+        """Edit when possible; photo-card messages cannot take a long
+        text edit (caption limit) — that made «آمار کاربران»/«لیست همه
+        کاربران» look dead. Send a fresh text message instead, and
+        fall back to respond on any edit failure."""
+        try:
+            msg = await event.get_message()
+        except Exception:
+            msg = None
+        if getattr(msg, "media", None) is not None or len(text or "") > 3500:
+            return await event.respond(text, buttons=buttons)
+        try:
+            return await event.edit(text, buttons=buttons)
+        except Exception:
+            return await event.respond(text, buttons=buttons)
+
     async def _admin_show_users_hub(self, event, role: str):
         """v1.9.0: صفحه‌ی «کاربران» با 3 بخش جداگانه مطابق درخواست کاربر.
 
@@ -2853,9 +2870,9 @@ class SaaSBot:
 
         # قالب پرمیوم: برچسب فارسی، عدد انگلیسی، بدنه در بلوک نقل‌قول
         body = [
-            f"> {UI.GREEN} {len(direct)} اشتراک مستقیم (ربات اصلی)",
-            f"> {UI.AMBER} {len(resellers)} نماینده + {len(sub_of_resellers)} مشتری",
-            f"> {UI.BLUE} {len(admins)} ادمین",
+            f"{UI.GREEN} {len(direct)} اشتراک مستقیم (ربات اصلی)",
+            f"{UI.AMBER} {len(resellers)} نماینده + {len(sub_of_resellers)} مشتری",
+            f"{UI.BLUE} {len(admins)} ادمین",
         ]
 
         # 3 دکمه‌ی اصلی + جستجو
@@ -2868,9 +2885,10 @@ class SaaSBot:
                   "users_section_admins"),
             UI.go("🔎 جستجوی کاربر", "user_search_start"),
         ]
-        buttons = self._pair_buttons(items)
+        buttons = [[it] for it in items]
         buttons.append(UI.nav_row())
-        await event.edit(
+        await self._admin_edit_or_respond(
+            event,
             UI.screen("👥 کاربران", body=body,
                       subtitle="3 بخش جدا برای دسترسی سریع"),
             buttons=buttons,
@@ -3345,8 +3363,8 @@ class SaaSBot:
         users = self._filter_users(all_users, fkey)
         buttons = [[UI.go("🔍 جستجوی کاربر", b"user_search_start")]]
         if not users:
-            await event.edit(
-                "📭 هنوز هیچ کاربری ثبت نشده.",
+            await self._admin_edit_or_respond(
+                event, "📭 هنوز هیچ کاربری ثبت نشده.",
                 buttons=buttons + [UI.nav_row()],
             )
             return
@@ -3391,18 +3409,18 @@ class SaaSBot:
         _fcount = {"all": st_all["total"], "active": st_all["active"],
                    "expired": st_all["expired"], "nosub": st_all["nosub"]}
         filter_row = [
-            UI.btn(f"همه ({fa_digits(_fcount['all'])})", "users_list:all:0",
+            UI.btn(f"همه ({_fcount['all']})", "users_list:all:0",
                    style="primary" if fkey == "all" else None),
-            UI.btn(f"فعال ({fa_digits(_fcount['active'])})", "users_list:active:0",
+            UI.btn(f"فعال ({_fcount['active']})", "users_list:active:0",
                    style="primary" if fkey == "active" else None),
-            UI.btn(f"منقضی ({fa_digits(_fcount['expired'])})", "users_list:expired:0",
+            UI.btn(f"منقضی ({_fcount['expired']})", "users_list:expired:0",
                    style="primary" if fkey == "expired" else None),
             UI.btn("بدون اشتراک", "users_list:nosub:0",
                    style="primary" if fkey == "nosub" else None),
         ]
         buttons.append(filter_row)
         buttons.append(UI.nav_row())
-        await event.edit("\n".join(lines), buttons=buttons)
+        await self._admin_edit_or_respond(event, "\n".join(lines), buttons=buttons)
 
     async def _start_user_search(self, event, back_data: bytes = b"owner_users"):
         await self._clear_admin_panel_wizard(event.sender_id)
@@ -4478,7 +4496,7 @@ class SaaSBot:
 
         if not update_source_configured:
             body = [
-                "🏷 نسخه نصب‌شده: `CiaNet Self ᵛ¹ˑ⁴`",
+                "🏷 نسخه نصب‌شده: `CiaNet Self ᵛ¹ˑ⁵`",
                 f"{UI.GREEN} انتشار فعلی از بسته ZIP انجام شده است.",
                 f"{UI.GRAY} منبع Git برای به‌روزرسانی خودکار تنظیم نشده؛ نسخه‌های بعدی باید با ZIP جدید نصب شوند.",
                 "",
@@ -6303,7 +6321,7 @@ class SaaSBot:
         )
 
 
-    # ─── کدهای ردیم اشتراک (ᵛ¹ˑ⁴) ────────────────────────────────
+    # ─── کدهای ردیم اشتراک (ᵛ¹ˑ⁵) ────────────────────────────────
     async def _owner_show_redeem_codes(self, event):
         """🎁 کدهای ردیم — لیست + ساخت + فعال/غیرفعال + ارسال از ربات."""
         if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
@@ -9840,7 +9858,7 @@ class SaaSBot:
                 "_abs": os.path.join(abs_dir, fname)}
 
     async def _handle_photo_wizard(self, event, wiz: dict) -> bool:
-        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵛ¹ˑ⁴)
+        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵛ¹ˑ⁵)
         if wiz["state"] in (WIZ_TICKET_MSG, WIZ_OWNER_TICKET_REPLY):
             wiz["_ts"] = time.time()
             data = wiz["data"]

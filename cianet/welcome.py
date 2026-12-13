@@ -377,7 +377,7 @@ def build_panel_caption(name, user_id) -> str:
     display_name = str(name or "").strip() or "کاربر"
     return (
         f"{display_name} • {user_id}\n\n"
-        "پنل مدیریت CiaNet Self ᵛ¹ˑ⁴\n"
+        "پنل مدیریت CiaNet Self ᵛ¹ˑ⁵\n"
         "گزینه‌های زیر را انتخاب بکن"
     )
 

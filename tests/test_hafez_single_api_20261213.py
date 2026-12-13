@@ -86,8 +86,8 @@ def test_all_three_surfaces_photo_no_date_error_path():
     panel = (ROOT / "web_panel.py").read_text()
     app = (ROOT / "web_static/miniapp/app.js").read_text()
     # دکمه پنل اصلی + دستور + مینی‌اپ؛ هر سه مسیر خطای واضح دارند
-    assert "fal_caption(fal)" in helper and 'fal.get("ok")' in helper
-    assert "fal_caption(fal)" in selfbot and 'fal.get("ok")' in selfbot
+    assert "fal_caption_html(fal)" in helper and 'fal.get("ok")' in helper
+    assert "fal_caption_html(fal)" in selfbot and 'fal.get("ok")' in selfbot
     assert 'fal.get("ok")' in panel and "image_base64" in panel
     assert "j.ok && j.verses" in app and "errText" in app
     assert "فال حافظ" in helper  # دکمه در پنل اصلی

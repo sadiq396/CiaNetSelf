@@ -96,7 +96,7 @@ cap = core.format_price_caption("USDT", rows, candles=[(1, 1.01, 0.99, 1)] * 24)
 assert "**تتر**" in cap, cap
 assert "قیمت:" in cap and "294,490 تومان" in cap, cap
 assert "افغانی:" in cap and "66.91 افغانی" in cap, cap
-assert "تغییرات 24 ساعت" in cap and "> **تتر** | USDT" in cap, cap
+assert "تغییرات 24 ساعت" in cap and "**تتر** | USDT" in cap and "> **" not in cap, cap
 assert "Price" not in cap and "Toman" not in cap and "🤖" not in cap, cap
 assert not any("۰" <= ch <= "۹" for ch in cap), cap
 

@@ -1,4 +1,4 @@
-/* CiaNet Self Mini App ᵛ¹ˑ⁴ — دکمه تمام‌عرض «روشن / تاریک · فارسی / English»
+/* CiaNet Self Mini App ᵛ¹ˑ⁵ — دکمه تمام‌عرض «روشن / تاریک · فارسی / English»
    با قرص حالت فعلی؛ با زدن آن نوار باز می‌شود. زبان در دیتابیس مشترک
    ربات/مینی‌اپ ذخیره می‌شود (تغییر در یکی در دیگری دیده می‌شود) و
    localStorage فقط کش قبل از اولین نقاشی است. ترجمه روی متن‌های رابط
@@ -348,6 +348,9 @@
     '🔮 فال حافظ فعلاً در دسترس نیست؛ چند لحظه بعد دوباره تلاش کن.':
       '🔮 Hafez fal is unavailable right now; try again in a moment.',
     'اجازه موقعیت داده نشد': 'Location permission denied',
+    'موقعیت پیدا نشد؛ اجازه موقعیت را بررسی کن': 'Location not found; check location permission',
+    'در حال جستجوی موقعیت شما': 'Finding your location',
+    'تلاش دوباره': 'Retry',
     'موقعیت در این دستگاه در دسترس نیست': 'Location is not available on this device',
     'آفتابی': 'Sunny', 'ابری': 'Cloudy', '• رطوبت': '• Humidity', '• باد': '• Wind', 'کیلومتر': 'km/h',
     'تست سرعت اینترنت': 'Internet speed test', 'پینگ، دانلود، آپلود و امنیت آی‌پی': 'Ping, download, upload & IP security',
@@ -502,7 +505,7 @@
     'دلار، افغانی، تومان و کریپتو': 'USD, AFN, Toman & crypto',
     'کیف پول و خرید اشتراک': 'Wallet & buy subscription',
     'تنظیمات ساعت و زبان': 'Clock & language settings',
-    'CiaNet Self ᵛ¹ˑ⁴ — مینی‌اپ شیشه‌ای': 'CiaNet Self ᵛ¹ˑ⁴ — Glassy Mini App',
+    'CiaNet Self ᵛ¹ˑ⁵ — مینی‌اپ شیشه‌ای': 'CiaNet Self ᵛ¹ˑ⁵ — Glassy Mini App',
     'زبان': 'Language', 'شیشه‌ای': 'Glass', 'ظاهر': 'Appearance', 'تاریک': 'Dark', 'روشن': 'Light', 'فارسی': 'Persian',
     'روشن / تاریک · فارسی / English': 'Light / Dark · Persian / English',
     'تاریک · فارسی': 'Dark · Persian', 'روشن · فارسی': 'Light · Persian',

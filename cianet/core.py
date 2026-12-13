@@ -1467,7 +1467,7 @@ def init_db() -> None:
         except Exception:
             pass  # ستون از قبل وجود داره
 
-        # عکس تیکت (ᵛ¹ˑ⁴): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
+        # عکس تیکت (ᵛ¹ˑ⁵): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
         # دیسکِ داده می‌ماند و مسیر نسبی‌اش این‌جا ثبت می‌شود.
         for _col in ("photo_path", "photo_name", "photo_mime"):
             try:
@@ -1549,7 +1549,7 @@ def init_db() -> None:
                       f"{type(_e).__name__}: {_e}")
             else:
                 time.sleep(1.0)
-    # پرداخت کریپتویی (ᵛ¹ˑ⁴): جدول‌های کیف پول/فاکتور کریپتو + ستون
+    # پرداخت کریپتویی (ᵛ¹ˑ⁵): جدول‌های کیف پول/فاکتور کریپتو + ستون
     # pricing.price_usdt + مهاجرت کیف پول TRC20 قدیمی. best-effort مثل
     # بقیه‌ی ensureها؛ خود ماژول هم در هر استفاده ensure می‌کند.
     try:
@@ -1557,7 +1557,7 @@ def init_db() -> None:
         ensure_crypto_tables(DB_PATH)
     except Exception as _e:
         print(f"⚠️ [init_db] ensure_crypto_tables failed: {type(_e).__name__}: {_e}")
-    # کدهای ردیم اشتراک (ᵛ¹ˑ⁴)
+    # کدهای ردیم اشتراک (ᵛ¹ˑ⁵)
     try:
         from cianet.redeem import ensure_redeem_tables
         ensure_redeem_tables(DB_PATH)
@@ -8273,11 +8273,11 @@ HELPER_TRIGGERS = {".پنل", ".راهنما"}  # فقط با نقطه — بد�
 # متن زیر کپشن کارت پنل است؛ نام و آیدی عددی کاربر بالای آن می‌آید و
 # هیچ پاراگراف راهنما/پشتیبانی دیگری به پیام پنل اضافه نمی‌شود.
 HELPER_HOME_FA = (
-    "پنل مدیریت CiaNet Self ᵛ¹ˑ⁴\n"
+    "پنل مدیریت CiaNet Self ᵛ¹ˑ⁵\n"
     "گزینه‌های زیر را انتخاب بکن"
 )
 HELPER_HOME_EN = (
-    "CiaNet Self ᵛ¹ˑ⁴ Management Panel\n"
+    "CiaNet Self ᵛ¹ˑ⁵ Management Panel\n"
     "Choose an option below"
 )
 
@@ -8531,7 +8531,7 @@ DEBUG = os.environ.get("DEBUG", "").strip() == "1"
 # اجراست (مثلاً هنگام گزارش باگ، می‌توان از کاربر خواست این عدد را در
 # ابتدای لاگ اجرا چک کند تا مطمئن شد فایل صحیح deploy شده و __pycache__
 # قدیمی اجرا نمی‌شود).
-BUILD_VERSION = "CiaNet Self ᵛ¹ˑ⁴"
+BUILD_VERSION = "CiaNet Self ᵛ¹ˑ⁵"
 
 # ══════════════════════════════════════════════════════════════════
 #  PATCH (v2.4.0): سیستم چندزبانه (i18n)
@@ -10722,7 +10722,7 @@ async def _price_http_get_bytes(url: str, timeout: int = 8):
 
     def _fetch():
         req = _ur.Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.4)",
+            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.5)",
             "Accept": "image/png,image/jpeg,*/*",
         })
         with _ur.urlopen(req, timeout=timeout) as r:
@@ -10937,7 +10937,21 @@ def format_price_caption(title, rows, candles=None, when=None):
         lines.append(when.strftime("%H:%M:%S"))
     except Exception:
         pass
-    return "\n".join("> " + ln for ln in lines)
+    # Telethon's Markdown parser does NOT support "> " blockquotes
+    # (that is Bot-API MarkdownV2): the ">" stayed literal in the
+    # caption (live bug 2026-12-13). Return plain lines; senders wrap
+    # with format_price_caption_html() + parse_mode="html".
+    return "\n".join(lines)
+
+
+def format_price_caption_html(title, rows, candles=None, when=None):
+    """Price caption as a real Telegram highlighted quote block (HTML)."""
+    import html as _html
+    import re as _re
+    body = _html.escape(format_price_caption(title, rows, candles=candles,
+                                             when=when))
+    body = _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", body, flags=_re.S)
+    return "<blockquote>" + body + "</blockquote>"
 
 
 def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
@@ -11275,7 +11289,7 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
         # ── پایین: یوزرنیم + برند/ساعت ──
         draw.text((72, 646), "@CiaNet_Self_bot", font=_font(27),
                   fill=tuple(accent) + (255,), anchor="la")
-        # نسخه ᵛ¹ˑ⁴ دستی رسم می‌شود چون فونت وزیرمتن گلیف ᵥ₁₂ ندارد
+        # نسخه ᵛ¹ˑ⁵ دستی رسم می‌شود چون فونت وزیرمتن گلیف ᵥ₁₂ ندارد
         # و خالی چاپ می‌شد؛ v و ارقام کوچک و پایین‌تر کشیده می‌شوند.
         _bf, _vf = _font(25, bold=False), _font(17, bold=False)
         try:
@@ -11287,13 +11301,13 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
         _tw = draw.textlength(_time_part, font=_bf) if _time_part else 0
         _brand = "CiaNet Self "
         _bw2 = draw.textlength(_brand, font=_bf)
-        _vw = draw.textlength("v1.4", font=_vf)
+        _vw = draw.textlength("v1.5", font=_vf)
         _rx = W - 72
         if _time_part:
             draw.text((_rx, 646), _time_part, font=_bf, fill=muted,
                       anchor="ra")
             _rx -= _tw
-        draw.text((_rx - _vw, 660), "v1.4", font=_vf, fill=muted,
+        draw.text((_rx - _vw, 660), "v1.5", font=_vf, fill=muted,
                   anchor="la")
         draw.text((_rx - _vw - _bw2, 646), _brand, font=_bf, fill=muted,
                   anchor="la")
@@ -13312,6 +13326,7 @@ __all__ = [
     'DOWNLOADS_DIR',
     'ENEMY_REPLIES', 'render_price_card_bytes', 'fetch_price_candles',
     'format_price_caption',
+    'format_price_caption_html',
     'FEATURE_LABELS',
     'FLOOD_RECOVER_GRACE',
     'FONT_CHOICES',
