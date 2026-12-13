@@ -782,7 +782,7 @@
 
   /* ── فال حافظ: عکس کارت + شعر + خلاصه ── */
   PAGES.hafez = function () {
-    function render(fal, taken) {
+    function render(fal, taken, errText) {
       view.innerHTML = head('فال حافظ') +
         (taken
           ? (fal.image_base64
@@ -802,7 +802,8 @@
                 esc(fal.interpretation) + '</div>' : '') +
             '</div>'
           : '<div class="card fal-card"><div class="fal-orb">' + WX_ICON.moon + '</div>' +
-            '<h2>فال حافظ</h2><p class="muted">نیت کن و فال بگیر</p></div>') +
+            '<h2>فال حافظ</h2><p class="muted">' +
+            esc(errText || 'نیت کن و فال بگیر') + '</p></div>') +
         '<button class="btn primary block" type="button" id="falGo">' +
         (taken ? 'فال دیگر' : 'گرفتن فال') + '</button>' +
         '<p class="muted center">دستور در هر چت: <span class="cmd" data-copy=".فال حافظ">.فال حافظ</span></p>' +
@@ -815,10 +816,10 @@
           new Promise(function (res) {
             setTimeout(function () { res(null); }, 15000);
           })]).then(function (j) {
-          if (j && j.verses) render(j, true);
-          else { toast('فال فعلا در دسترس نیست'); render(null, false); }
+          if (j && j.ok && j.verses && j.verses.length) render(j, true);
+          else { var msg = (j && j.error) || '🔮 فال حافظ فعلاً در دسترس نیست؛ چند لحظه بعد دوباره تلاش کن.'; toast(msg); render(null, false, msg); }
         }).catch(function (e) {
-          if (!state.authError) { toast(e.message); render(null, false); }
+          if (!state.authError) { var msg2 = '🔮 فال حافظ فعلاً در دسترس نیست؛ چند لحظه بعد دوباره تلاش کن.'; toast(msg2); render(null, false, msg2); }
         });
       });
     }

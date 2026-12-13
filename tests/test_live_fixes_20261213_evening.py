@@ -49,13 +49,17 @@ def test_help_commands_only():
 
 
 def test_fal_more_apis_image_summary():
-    from cianet.hafez import (FAL_APIS, fal_image_bytes, fal_summary,
+    # قانون جدید کاربر: فقط یک API فال حافظ، بدون جایگزین/محلی
+    from cianet.hafez import (FAL_API_URL, fal_image_bytes, fal_summary,
                               fal_text, fetch_fal)
-    assert len(FAL_APIS) >= 12
-    fal = fetch_fal(apis=[])
-    assert fal["summary"] and fal["verses"]
+    assert FAL_API_URL == "https://formessage.com/api/hafez/fal"
+    fal = fetch_fal(opener=lambda url, timeout: {
+        "title": "غزل ۱ حافظ", "ghazal_no": 1,
+        "verses": ["مصراع اول نمونه", "مصراع دوم نمونه"],
+        "interpretation": "تعبیر نمونه است. جمله دوم."})
+    assert fal["ok"] and fal["summary"] and fal["verses"]
     assert "خلاصه فال" in fal_text(fal)
-    assert fal_summary({"interpretation": ""})
+    assert fal_summary({"interpretation": ""}) == ""
     img = fal_image_bytes(fal)
     assert img[:8] == b"\x89PNG\r\n\x1a\n" and len(img) > 10000
     assert "image_base64" in PANEL and "fal-img" in APP

@@ -4068,6 +4068,12 @@ class SelfBot:
                                     fal_text, fetch_fal)
         fal = await asyncio.to_thread(fetch_fal)
         text = fal_text(fal)
+        if not fal.get("ok"):
+            try:
+                await event.edit(text)
+            except Exception:
+                await event.reply(text)
+            return
         try:
             import io as _io
             img = await asyncio.to_thread(fal_image_bytes, fal)
@@ -6432,7 +6438,7 @@ class SelfBot:
                 pass
             return
         # فال حافظ: فقط با نقطه (.فال حافظ) — متن خوانای غزل + تعبیر در
-        # همان چت (گروه هم می‌شود)؛ چند API رایگان با fallback.
+        # همان چت (گروه هم می‌شود)؛ فقط API فال حافظ کاربر.
         _fal_cmd = " ".join(text.replace("‌", " ").split())
         if _fal_cmd in ("فال حافظ", "فال", "hafez fal", "fal hafez"):
             try:

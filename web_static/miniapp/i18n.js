@@ -345,6 +345,8 @@
     'تومان •': 'Toman •', 'آب‌وهوا': 'Weather', 'جستجوی شهر و موقعیت من': 'City search & my location',
     'جستجو': 'Search', 'جستجوی شهر… مثلا هرات': 'Search a city… e.g. Herat', 'موقعیت من': 'My location',
     'آب‌وهوا در دسترس نیست.': 'Weather is not available.', 'شهر پیدا نشد': 'City not found',
+    '🔮 فال حافظ فعلاً در دسترس نیست؛ چند لحظه بعد دوباره تلاش کن.':
+      '🔮 Hafez fal is unavailable right now; try again in a moment.',
     'اجازه موقعیت داده نشد': 'Location permission denied',
     'موقعیت در این دستگاه در دسترس نیست': 'Location is not available on this device',
     'آفتابی': 'Sunny', 'ابری': 'Cloudy', '• رطوبت': '• Humidity', '• باد': '• Wind', 'کیلومتر': 'km/h',
@@ -701,7 +703,7 @@
     deleted_cleanup: ['Deleted-account cleanup', 'Finds chats and contacts whose account is deleted: scan and preview first, delete only after you confirm. .حذف حذف‌شده‌ها — irreversible.'],
     inactive_channels: ['Inactive-channel cleanup', 'Finds channels with no activity for 2 months (60 days): scan, preview with last activity, leave only after you confirm. .حذف کانال‌های بی‌فعالیت — irreversible.'],
     inactive_groups: ['Inactive-group cleanup', 'Finds groups with no activity for 2 months (60 days): scan, preview with last activity, leave only after you confirm. .حذف گروه‌های بی‌فعالیت — irreversible.'],
-    hafez_fal: ['Hafez Fal', 'Hafez fortune as a readable text message with ghazal and interpretation: Mini App (Tools), bot panel button and .فال حافظ in any chat. Fetched from several free APIs with fallback, plus local verses if all are down.'],
+    hafez_fal: ['Hafez Fal', 'Hafez fortune as a readable text message with ghazal and interpretation: Mini App (Tools), bot panel button and .فال حافظ in any chat. Fetched only from the Hafez fal API; if it is unavailable, a clear error with retry is shown.'],
     ticket_photos: ['Ticket photos', 'Attach photos to tickets from Mini App and bot; admin can reply with a photo. Visible only to owner and admin.']
   };
 

@@ -696,6 +696,12 @@ class HelperBot:
         ]
         own = HelperBot._own_buttons(
             buttons, getattr(event, "sender_id", None))
+        if not fal.get("ok"):
+            await event.respond(fal.get("error") or
+                                "🔮 فال حافظ فعلاً در دسترس نیست؛ "
+                                "چند لحظه بعد دوباره تلاش کن.",
+                                buttons=own)
+            return
         try:
             import io as _io
             img = await asyncio.to_thread(fal_image_bytes, fal)

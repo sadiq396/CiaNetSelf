@@ -2074,14 +2074,18 @@ async def miniapp_weather_search(request: Request, q: str = ""):
 
 @app.get("/api/miniapp/hafez")
 async def miniapp_hafez(request: Request):
-    """فال حافظ: چند API رایگان با fallback زنجیره‌ای + غزل محلی.
+    """فال حافظ: فقط API کاربر (formessage.com/api/hafez/fal).
 
-    هرگز خطا نمی‌دهد؛ خروجی {ok, title, ghazal_no, verses,
-    interpretation, source} است و کارت عکس در خود مینی‌اپ ساخته می‌شود.
+    خروجی موفق {ok: True, title, ghazal_no, verses, interpretation,
+    summary, image_base64} و خطا {ok: False, error, verses: []} است؛
+    هیچ منبع جایگزین یا غزل محلی وجود ندارد.
     """
     _ctx = _miniapp_auth(request)
     from cianet.hafez import fal_image_bytes, fetch_fal
     fal = await asyncio.to_thread(fetch_fal)
+    if not fal.get("ok"):
+        fal["image_base64"] = ""
+        return fal
     try:
         import base64 as _b64
         img = await asyncio.to_thread(fal_image_bytes, fal)
