@@ -12,7 +12,7 @@ def test_miniapp_admin_users():
     assert "شماره: ' + esc(u.phone || 'مخفی')" in APP
     assert "u.photo_url" in APP and "p.photo_url || u.photo_url" in APP
     assert "(u.phone || '')" in APP  # search by phone
-    assert "?v=67" in INDEX
+    assert "?v=68" in INDEX
 def test_bot_admin_users():
     for x in ["_admin_user_profile","get_tg_profile(DB_PATH","prof.get('phone') or 'مخفی'","موجودی:","بیو:"]: assert x in SAAS,x
     card=SAAS[SAAS.index("def _user_card_lines"):SAAS.index("def _sub_ui_state")]

@@ -714,3 +714,7 @@ h2.sec.admin-sec{margin:16px 2px 8px;padding-inline-start:10px;
 .msg-quote.replying{display:flex;align-items:center;gap:8px;margin-bottom:8px}
 .msg-quote.replying .btn{margin-inline-start:auto;flex:none}
 .redeem-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+
+/* lock/auth icon: small, never full-card */
+.card.center>svg{width:44px;height:44px;display:block;margin:2px auto 8px;color:var(--pink2)}
+.provider-footer .styled{font-style:italic;letter-spacing:.04em}

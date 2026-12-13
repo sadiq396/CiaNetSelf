@@ -279,7 +279,7 @@
   }
   function providerFooter() {
     return '<div class="provider-footer">ارائه‌دهنده محمدصادق افغان' +
-      '<span class="styled">︎ ︎ ︎︎ ׄ𓏴︎ ︎︎ׄ︎︎︎𝑀𝑢ℎ𝑎𝑚𝑚𝑎𝑑𝒔𝒂𝒅𝒊𝒒 ︎ ͜︎ ︎ ͜ ⸝⸝︎𓀦𓊇</span></div>';
+      '<span class="styled">MuhammadSadiq</span></div>';
   }
   function switchRow(id, title, subText, on) {
     return '<div class="card switch-row"><span class="grow"><b>' + esc(title) + '</b>' +

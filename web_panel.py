@@ -454,6 +454,42 @@ def _miniapp_admin_ids(m) -> set:
     return ids
 
 
+def _miniapp_bot_tokens(m) -> list:
+    """Both bot tokens, read LIVE (env, module, then env files).
+
+    The panel service may start without EnvironmentFile, leaving the
+    import-time module tokens empty while the bot service (with the
+    real .env) runs fine — Mini App auth then rejected every real
+    initData. Read the same env files the admin-id lookup uses.
+    Values are used only for HMAC validation, never logged/returned.
+    """
+    import os as _os
+    tokens = []
+    def _add(val):
+        val = str(val or "").strip().strip('"').strip("'")
+        if val and val not in tokens:
+            tokens.append(val)
+    for _name in ("ADMIN_BOT_TOKEN", "HELPER_BOT_TOKEN"):
+        _add(_os.environ.get(_name, ""))
+        _add(getattr(m, _name, ""))
+    for cand in (_PROJECT_DIR / ".env", Path("/etc/cianet.env"),
+                 Path("/etc/selfbot.env")):
+        try:
+            if not cand.is_file():
+                continue
+            for line in cand.read_text(encoding="utf-8",
+                                       errors="ignore").splitlines():
+                line = line.strip()
+                if line.startswith("export "):
+                    line = line[7:].lstrip()
+                for _name in ("ADMIN_BOT_TOKEN=", "HELPER_BOT_TOKEN="):
+                    if line.startswith(_name):
+                        _add(line.split("=", 1)[1])
+        except Exception:
+            pass
+    return tokens
+
+
 def _miniapp_auth(request: Request) -> dict:
     """Validate the Mini App caller.
 
@@ -470,13 +506,7 @@ def _miniapp_auth(request: Request) -> dict:
         # bot too, so BOTH tokens must validate — checking only the
         # admin token made every helper-bot entry fail with
         # "initData نامعتبر است" and the UI showed fake data.
-        import os as _os
-        _tokens = []
-        for _name in ("ADMIN_BOT_TOKEN", "HELPER_BOT_TOKEN"):
-            for _val in (getattr(m, _name, ""), _os.environ.get(_name, "")):
-                _val = (_val or "").strip()
-                if _val and _val not in _tokens:
-                    _tokens.append(_val)
+        _tokens = _miniapp_bot_tokens(m)
         user = _miniapp_api().validate_init_data(init_data, _tokens)
         if user is None:
             raise HTTPException(401, "initData نامعتبر است")

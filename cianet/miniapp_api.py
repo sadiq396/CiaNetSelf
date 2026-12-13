@@ -42,9 +42,11 @@ import urllib.request
 
 # ─── Telegram WebApp initData validation ─────────────────────────────
 
-# initData is considered stale after 24h (Telegram recommends checking
-# auth_date; the Mini App itself always sends fresh data).
-INIT_DATA_MAX_AGE_SEC = 24 * 3600
+# initData is considered stale after 7 days. Telegram recommends
+# checking auth_date but sets no maximum; a 24h cut-off rejected real
+# users when the server clock was ahead or Telegram reused a cached
+# WebView session, showing "initData نامعتبر است" for a live login.
+INIT_DATA_MAX_AGE_SEC = 7 * 24 * 3600
 
 
 def validate_init_data(init_data: str, bot_token, max_age_sec=None):
@@ -60,7 +62,7 @@ def validate_init_data(init_data: str, bot_token, max_age_sec=None):
             Mini App can be opened from the main bot or the
             support/helper bot.
         max_age_sec: reject data older than this (auth_date check);
-            None disables the age check. Defaults to 24h.
+            None disables the age check. Defaults to 7 days.
 
     Returns:
         The parsed ``user`` dict (Telegram user object) on success,
@@ -97,29 +99,43 @@ def validate_init_data(init_data: str, bot_token, max_age_sec=None):
     received_hash = data.pop("hash", None)
     if not received_hash:
         return None
-    # Telegram also sends "signature" for third-party validation; it is
-    # not part of the Bot-API hash check and must be excluded too.
-    data.pop("signature", None)
     if max_age_sec is not None:
         try:
             auth_date = int(data.get("auth_date", "0"))
         except (TypeError, ValueError):
             return None
-        if auth_date <= 0 or (time.time() - auth_date) > max_age_sec:
+        age = time.time() - auth_date
+        # Reject stale data; tolerate a server clock up to a day
+        # behind Telegram instead of rejecting every real login.
+        if auth_date <= 0 or age > max_age_sec or age < -86400:
             return None
-    data_check_string = "\n".join(
-        f"{k}={v}" for k, v in sorted(data.items())
-    )
+    # Bot API 8.0+ initData carries "signature" (Ed25519, for
+    # third-party validation). For the bot-token hash check Telegram
+    # includes EVERY field except "hash" — signature stays IN.
+    # Excluding it (the old code) made every modern client fail with
+    # "initData نامعتبر است" and the self look inactive. Accept the
+    # legacy excluded variant too: both still require a valid HMAC
+    # with a real bot token, so neither can be forged.
+    check_variants = []
+    for exclude_signature in (False, True):
+        items = [(k, v) for k, v in pairs if k != "hash"
+                 and not (exclude_signature and k == "signature")]
+        dcs = "\n".join(f"{k}={v}" for k, v in sorted(items))
+        if dcs not in check_variants:
+            check_variants.append(dcs)
     matched = False
     for token in tokens:
         secret_key = hmac.new(
             b"WebAppData", token.encode("utf-8"), hashlib.sha256
         ).digest()
-        computed = hmac.new(
-            secret_key, data_check_string.encode("utf-8"), hashlib.sha256
-        ).hexdigest()
-        if hmac.compare_digest(computed, received_hash):
-            matched = True
+        for data_check_string in check_variants:
+            computed = hmac.new(
+                secret_key, data_check_string.encode("utf-8"),
+                hashlib.sha256).hexdigest()
+            if hmac.compare_digest(computed, received_hash):
+                matched = True
+                break
+        if matched:
             break
     if not matched:
         return None
