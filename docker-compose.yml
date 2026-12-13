@@ -1,4 +1,4 @@
-# CiaNet Self ᵛ¹ˑ⁵ — Docker Compose (VPS / EC2 / any Docker host)
+# CiaNet Self ᵥ₁.₂ — Docker Compose (VPS / EC2 / any Docker host)
 services:
   cianet-self:
     build: .

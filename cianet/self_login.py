@@ -32,19 +32,6 @@ _DIGIT_TRANSLATE = str.maketrans(
     "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 LOGIN_CODE_LEN = 5
-
-
-def normalize_phone(raw):
-    """Canonical +<digits> login phone, or None. Persian/Arabic digits ok."""
-    if not raw:
-        return None
-    s = str(raw).strip().translate(_DIGIT_TRANSLATE)
-    digits = re.sub(r"\D", "", s)
-    if digits.startswith("00"):
-        digits = digits[2:]
-    if not (7 <= len(digits) <= 15):
-        return None
-    return "+" + digits
 MAX_PASSWORD_ERRORS = 5
 
 
@@ -138,7 +125,7 @@ def activation_entry(api_id, api_hash, phone, tg_user_id, owner_user_id,
         "type": "user",
         "api_id": api_id,
         "api_hash": api_hash,
-        "phone": normalize_phone(phone) or phone,
+        "phone": phone,
         "user_id": tg_user_id,
         "tg_user_id": tg_user_id,
         "provision_source": provision_source,
@@ -156,17 +143,10 @@ def _activation_conn(db_path):
     conn.execute(
         "CREATE TABLE IF NOT EXISTS self_activations ("
         " user_id INTEGER PRIMARY KEY, tag TEXT, activated_at INTEGER)")
-    # شماره‌ی لاگین هم durable ذخیره می‌شود: قبلاً فقط در config بود و
-    # با حذف/جایگزینی اکانت یا مسیرهای قدیمی، ادمین «مخفی» می‌دید.
-    cols = [r[1] for r in conn.execute(
-        "PRAGMA table_info(self_activations)")]
-    if "phone" not in cols:
-        conn.execute(
-            "ALTER TABLE self_activations ADD COLUMN phone TEXT")
     return conn
 
 
-def record_activation(db_path, user_ids, tag=None, phone=None):
+def record_activation(db_path, user_ids, tag=None):
     """Durable shared activation record in saas.db.
 
     Bot and Mini App are separate services; both already share
@@ -190,15 +170,13 @@ def record_activation(db_path, user_ids, tag=None, phone=None):
         return False
     try:
         with _activation_conn(db_path) as conn:
-            phone = normalize_phone(phone)
             for v in ids:
                 conn.execute(
                     "INSERT INTO self_activations"
-                    " (user_id, tag, activated_at, phone) VALUES (?, ?, ?, ?)"
+                    " (user_id, tag, activated_at) VALUES (?, ?, ?)"
                     " ON CONFLICT(user_id) DO UPDATE SET"
-                    " tag=excluded.tag, activated_at=excluded.activated_at,"
-                    " phone=COALESCE(excluded.phone, self_activations.phone)",
-                    (v, tag, int(time.time()), phone))
+                    " tag=excluded.tag, activated_at=excluded.activated_at",
+                    (v, tag, int(time.time())))
         return True
     except Exception:
         return False
@@ -216,22 +194,6 @@ def activation_recorded(db_path, uid):
         return (row[0] or "") if row else None
     except Exception:
         return None
-
-
-def activation_records(db_path):
-    """{user_id: (phone, activated_at, tag)} — durable login phones."""
-    out = {}
-    if not db_path:
-        return out
-    try:
-        with _activation_conn(db_path) as conn:
-            for uid, tag, at, phone in conn.execute(
-                    "SELECT user_id, tag, activated_at, phone"
-                    " FROM self_activations"):
-                out[int(uid)] = (normalize_phone(phone), at, tag)
-    except Exception:
-        pass
-    return out
 
 
 def self_is_activated(cfg, uid, db_path=None):
@@ -273,7 +235,7 @@ def self_is_activated(cfg, uid, db_path=None):
 
 
 def mark_activated(saas_db_path, owner_user_id, tag, set_state=None,
-                   tg_user_id=None, phone=None):
+                   tg_user_id=None):
     """Shared activation side effects; best-effort, never raises.
 
     - connection mode -> unofficial (the new Telethon session is an
@@ -285,7 +247,7 @@ def mark_activated(saas_db_path, owner_user_id, tag, set_state=None,
     """
     result = {"connection_mode": None, "enabled": None}
     result["recorded"] = record_activation(
-        saas_db_path, [owner_user_id, tg_user_id], tag, phone=phone)
+        saas_db_path, [owner_user_id, tg_user_id], tag)
     # Connection mode is keyed by whichever id the surface used
     # (bot sender / Mini App identity / Telegram account id). Clear
     # a stale ``official`` under BOTH ids, or activation in the bot

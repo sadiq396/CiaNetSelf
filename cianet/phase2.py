@@ -710,15 +710,6 @@ def fancy_text(text, style="bold"):
 
 # ─── ۵. AFK هوشمند ──────────────────────────────────────────────────
 
-def _reset_offline_counter(db_path, user_id):
-    """شروع/پایان AFK شمارنده پاسخ آفلاین را از اول می‌کند."""
-    try:
-        from cianet import user_features as _uf
-        _uf.offline_reset_hits(db_path, int(user_id))
-    except Exception:
-        pass
-
-
 def set_afk(db_path, user_id, message=None, until_ts=None):
     """فعال کردن حالت AFK (غایب). until_ts خالی یعنی تا اطلاع ثانوی."""
     ensure_phase2_tables(db_path)
@@ -732,7 +723,6 @@ def set_afk(db_path, user_id, message=None, until_ts=None):
             (int(user_id), (message or "").strip() or None,
              float(until_ts) if until_ts is not None else None, _now_iso()),
         )
-    _reset_offline_counter(db_path, user_id)
     return get_afk(db_path, user_id)
 
 
@@ -741,10 +731,7 @@ def clear_afk(db_path, user_id):
     ensure_phase2_tables(db_path)
     with _connect(db_path) as conn:
         cur = conn.execute("DELETE FROM afk_status WHERE user_id = ?", (int(user_id),))
-        done = cur.rowcount > 0
-    if done:
-        _reset_offline_counter(db_path, user_id)
-    return done
+        return cur.rowcount > 0
 
 
 def get_afk(db_path, user_id):

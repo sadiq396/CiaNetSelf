@@ -1,5 +1,5 @@
 #!/bin/sh
-# CiaNet Self ᵛ¹ˑ⁵ — run panel (FastAPI/Mini App) + selfbot in one container.
+# CiaNet Self ᵥ₁.₂ — run panel (FastAPI/Mini App) + selfbot in one container.
 # Panel binds 0.0.0.0:$PORT here (behind your HTTPS reverse proxy / platform
 # domain); on a bare VPS install it stays on 127.0.0.1 behind nginx.
 set -e
