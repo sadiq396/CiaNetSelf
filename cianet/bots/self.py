@@ -5890,14 +5890,12 @@ class SelfBot:
                 except Exception:
                     pass
                 # Shared enabled flag: Mini App / panel toggles write
-                # bot_data state from another process; apply it here
-                # within seconds (it was only read at start()).
-                try:
-                    _en = get_all_state(self.tag).get("enabled")
-                    if isinstance(_en, bool) and _en != self.enabled:
-                        self.enabled = _en
-                except Exception:
-                    pass
+                # bot_states from another process; _sync_clock_state
+                # below applies it within seconds — turning OFF must
+                # go through _power_off_full (stop clock/tabchi/
+                # tracker/...), so do NOT pre-set self.enabled here:
+                # that made want_enabled == enabled and the full
+                # power-off never ran for panel/Mini App turn-offs.
                 mode = self._sync_presence_mode()
                 await self._sync_clock_state()
                 if mode != _last_mode:
@@ -6263,11 +6261,18 @@ class SelfBot:
             if self.enabled:
                 await self._apply_plain_message(event, text)
             return
-        # سلف خاموش: هیچ دستور نقطه‌داری اجرا نمی‌شود — فقط
-        # روشن‌کردن دوباره و پنل/راهنما.
+        # سلف خاموش: هیچ دستور/قابلیتی اجرا نمی‌شود — فقط
+        # «.سلف روشن» و «.پنل» (برای روشن‌کردن دوباره) و مسیر
+        # تایید خاموش‌کردن. بقیه پیام واضح «سلف خاموش است» می‌گیرند.
         if not self.enabled and text not in (
-                "سلف روشن", "سلف خاموش", "پنل", "panel",
-                "راهنما", "help"):
+                "سلف روشن", "سلف خاموش", "سلف خاموش تایید",
+                "سلف خاموش لغو", "پنل", "panel"):
+            try:
+                await event.edit(
+                    "⚪ **سلف خاموش است** — هیچ قابلیتی کار نمی‌کند.\n"
+                    "روشن‌کردن: `.سلف روشن` یا `.پنل`")
+            except Exception:
+                pass
             return
         # ─── شش قابلیت تازه (user_features) ───────────────────────
         # پاسخ کلمه‌ای، پیام زمان‌بندی، ذخیره استوری/عکس پروفایل،
@@ -6622,7 +6627,7 @@ class SelfBot:
         # قبل از گیتِ گروه انجام می‌شود تا «پنل» اصلاً به returnِ ساکتِ
         # گیت نرسد؛ «پنل» عمداً به _GROUP_SAFE_CMDS اضافه نشده است.
         # «راهنما» هم همان پنل است و همین مسیرِ خصوصی را می‌رود.
-        if (event.is_group or event.is_channel) and text in ("پنل", "panel", "راهنما", "help"):
+        if (event.is_group or event.is_channel) and text in ("پنل", "panel", "راهنما", "help") and (self.enabled or text in ("پنل", "panel")):
             try:
                 await self._send_help_panel(
                     event, private=True,
@@ -6715,14 +6720,19 @@ class SelfBot:
         parts = text.split()
         cmd = parts[0]  # فقط برای parts[1] در «حذف N» و پیام خطای انتهای تابع
 
-        # سلف خاموش = هیچ دستور/قابلیتی اجرا نمی‌شود؛ فقط روشن‌کردن
-        # دوباره و پنل/راهنما (خواسته مالک 2026-12-14).
+        # سلف خاموش = هیچ دستور/قابلیتی اجرا نمی‌شود؛ فقط
+        # «.سلف روشن» و «.پنل» (خواسته مالک 2026-12-14).
         _ALWAYS_ALLOWED = {
-            "سلف روشن", "سلف خاموش",
-            "راهنما", "help",
-            "پنل", "panel",
+            "سلف روشن", "سلف خاموش", "سلف خاموش تایید",
+            "سلف خاموش لغو", "پنل", "panel",
         }
         if not self.enabled and text not in _ALWAYS_ALLOWED:
+            try:
+                await event.edit(
+                    "⚪ **سلف خاموش است** — هیچ قابلیتی کار نمی‌کند.\n"
+                    "روشن‌کردن: `.سلف روشن` یا `.پنل`")
+            except Exception:
+                pass
             return
 
         try:
@@ -7011,8 +7021,44 @@ class SelfBot:
                 return
 
             if text == "سلف خاموش":
+                if not self.enabled:
+                    await event.edit(
+                        "⚪ **سلف خاموش است** — روشن‌کردن: `.سلف روشن`")
+                    return
+                # خاموش‌کردن تایید می‌خواهد (مثل دکمه پنل/مینی‌اپ):
+                # اول پرسش، بعد «.سلف خاموش تایید» تا ۲ دقیقه.
+                self._self_off_confirm_at = time.time()
+                await event.edit(
+                    "⚠️ **سلف خاموش شود؟**\n"
+                    "با خاموش‌کردن، هیچ قابلیتی کار نمی‌کند تا دوباره "
+                    "روشنش کنی.\n"
+                    "✅ تایید: `.سلف خاموش تایید`\n"
+                    "❌ لغو: `.سلف خاموش لغو`")
+                return
+
+            if text == "سلف خاموش لغو":
+                self._self_off_confirm_at = 0
+                await event.edit(
+                    "✅ لغو شد — سلف روشن می‌ماند."
+                    if self.enabled else
+                    "⚪ **سلف خاموش است** — روشن‌کردن: `.سلف روشن`")
+                return
+
+            if text == "سلف خاموش تایید":
+                _asked = getattr(self, "_self_off_confirm_at", 0) or 0
+                self._self_off_confirm_at = 0
+                if not self.enabled:
+                    await event.edit(
+                        "⚪ **سلف خاموش است** — روشن‌کردن: `.سلف روشن`")
+                    return
+                if time.time() - _asked > 120:
+                    await event.edit(
+                        "⚠️ اول `.سلف خاموش` بزن و بعد تایید کن.")
+                    return
                 await self._power_off_full()
-                await event.edit("✅ سلف‌بات **خاموش** — تمام قابلیت‌ها غیرفعال شدند")
+                await event.edit(
+                    "✅ سلف‌بات **خاموش** — تمام قابلیت‌ها غیرفعال شدند.\n"
+                    "روشن‌کردن: `.سلف روشن` یا `.پنل`")
                 return
 
             # ─── مبنا و قالب ساعت: انتخاب واضح، نه سوییچ ───

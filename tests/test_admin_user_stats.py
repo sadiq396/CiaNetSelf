@@ -12,11 +12,11 @@ def test_miniapp_admin_users():
     assert "u.login_phone || u.phone" in APP and "phone_missing_reason" in APP
     assert "u.photo_url" in APP and "p.photo_url || u.photo_url" in APP
     assert "(u.phone || '')" in APP  # search by phone
-    assert "?v=74" in INDEX
+    assert "?v=75" in INDEX
 def test_bot_admin_users():
     for x in ["_admin_user_profile","get_tg_profile(DB_PATH","_admin_login_phone","موجودی:","بیو:"]: assert x in SAAS,x
     card=SAAS[SAAS.index("def _user_card_lines"):SAAS.index("def _sub_ui_state")]
-    assert "@{username}" in card and "`{uid}`" in card
+    assert "@{username}" in card and "`{plain_id(uid)}`" in card
     mgmt=SAAS[SAAS.index("def _build_user_management_view"):SAAS.index("async def _show_user_sub_admin")]
     assert "📱 شماره لاگین:" in mgmt and "@{username}" in mgmt and "کیف پول" in mgmt
 def test_phone_only_if_provided():

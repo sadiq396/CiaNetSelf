@@ -22,6 +22,7 @@ from datetime import timedelta
 from datetime import timezone
 
 # هسته‌ی مشترک — ثابت‌ها/توابع مشترک
+from cianet.miniapp_api import plain_id
 from cianet.core import (
     ACTIVATION_HELP_TEXT,
     SEND_PHONE_LABEL,
@@ -2796,7 +2797,8 @@ class SaaSBot:
         st = self._user_sub_status(uid)
         state = self._sub_ui_state(st)
         lines = [f"{UI.state_dot(state)} **{name}**"
-                 + (f" @{username}" if username else "") + f" — `{uid}`",
+                 + (f" @{username}" if username else "")
+                 + f" — `{plain_id(uid)}`",
                  f"   📱 شماره لاگین: `{self._admin_login_phone(uid) or prof.get('phone') or 'ثبت نشده'}`"
                  f" · 💰 موجودی: {get_wallet_balance(uid)} تومان"]
         if prof.get("bio"):
@@ -3530,7 +3532,7 @@ class SaaSBot:
             f"👤 نام: {name}",
             f"🔗 یوزرنیم: @{username}" if username
             else "🔗 یوزرنیم: ندارد",
-            f"🆔 آیدی عددی: `{u['user_id']}`",
+            f"🆔 آیدی عددی: `{plain_id(u['user_id'])}`",
             f"📝 بیو: {prof.get('bio') or 'ندارد'}",
             "📱 شماره لاگین: " + (
                 f"`{_login_phone}`" if _login_phone else "ثبت نشده"),
@@ -5913,7 +5915,7 @@ class SaaSBot:
         label = name or "کاربر"
         if username:
             label += f" (@{username})"
-        return f"{label} — آیدی عددی: `{int(user_id)}`"
+        return f"{label} — آیدی عددی: `{plain_id(user_id)}`"
 
     async def _notify_admins_ticket(self, ticket_id, user_id, text,
                                     sender=None, photo_path=None):

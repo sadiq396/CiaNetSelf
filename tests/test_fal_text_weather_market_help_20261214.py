@@ -34,7 +34,7 @@ def test_fal_text_blockquote_expanded_no_date():
            "interpretation": "تعبیر فال این است. جمله دوم."}
     html = fal_text_html(fal)
     assert html.startswith("<blockquote>") and "expandable" not in html
-    assert "مصراع یک" in html and "خلاصه فال" in html
+    assert "مصراع یک" in html and "تعبیر فال" in html
     assert "1405" not in html and "2026" not in html
 
 
@@ -46,10 +46,12 @@ def test_fal_fetch_retry_and_plain_text():
         calls.append(url)
         if len(calls) == 1:
             raise ValueError("empty reply")
-        return "مصراع اول غزل\nمصراع دوم غزل\nمصراع سوم غزل"
+        return [{"id": 7, "title": "نسیم صبحگاهی",
+                 "interpreter": "تعبیر فال است. جمله دوم."}]
 
+    hafez._reset_fal_cache()
     fal = hafez.fetch_fal(opener=flaky)
-    assert fal["ok"] and len(fal["verses"]) >= 2
+    assert fal["ok"] and fal["title"] == "نسیم صبحگاهی"
     assert calls == [hafez.FAL_API_URL] * 2  # only the user's one API
     assert "Mozilla" in _read("cianet/hafez.py")
 
@@ -83,17 +85,17 @@ def test_miniapp_never_cached_root_cause():
     panel = _read("web_panel.py")
     assert "_miniapp_no_cache" in panel and "no-store" in panel
     index = _read("web_static/miniapp/index.html")
-    assert "?v=74" in index and "?v=73" not in index
+    assert "?v=75" in index and "?v=73" not in index
 
 
 def test_market_live_ticking_in_place():
     app = _read("web_static/miniapp/app.js")
-    assert "tickInPlace" in app and "}, 3000);" in app
+    assert "tickInPlace" in app and "}, 1000);" in app
     assert 'data-sym="' in app and "js-toman-num" in app
     css = _read("web_static/miniapp/styles.css")
     assert "tickFlashUp" in css and "tickFlashDown" in css
     api = _read("cianet/miniapp_api.py")
-    assert "_MARKET_TTL_SEC = 5" in api
+    assert "_MARKET_TTL_SEC = 1" in api
 
 
 def test_help_rows_explain_what_it_does():

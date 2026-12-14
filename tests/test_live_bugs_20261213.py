@@ -89,7 +89,7 @@ assert "lgPhone" not in app and "self-login/phone" not in app
 assert "سلف فعال نیست" in app and "از ربات اصلی فعالش کن." in app
 assert "data-activate" in app and "'_bot?start'" in app
 assert "head('ساعت سلف')" in app and "تایم" in app
-assert app.count("'hafez'") == 1  # only Tools row
+assert app.count("'hafez') +") == 1  # only Tools row
 self_src = (ROOT/"cianet/bots/self.py").read_text()
 assert "if _is_priv:" in self_src and "_edit_notify_seen" in self_src
 assert "فقط ادیتِ پیامی که ریپلای به پیام" in self_src

@@ -154,7 +154,9 @@ def test_panel_ownership_blocks_others_not_owner():
 def test_self_off_gate_and_surfaces():
     self_src = _src("cianet/bots/self.py")
     assert 'if not self.enabled and text not in (' in self_src
-    assert '"سلف روشن", "سلف خاموش", "پنل", "panel"' in self_src
+    assert '"سلف روشن", "سلف خاموش", "سلف خاموش تایید"' in self_src
+    assert '"سلف خاموش لغو", "پنل", "panel"' in self_src
+    assert "سلف خاموش است" in self_src
     helper = _src("cianet/bots/helper.py")
     assert '"hf:sf:tgl:enabled"' in helper  # panel button
     panel = _src("web_panel.py")
@@ -243,7 +245,8 @@ def test_updater_defaults_preserve_clone_apply(tmp_path=None):
 
 def test_fal_single_api_and_games_slot():
     hafez = _src("cianet/hafez.py")
-    assert hafez.count("formessage.com/api/hafez/fal") >= 1
+    assert hafez.count("hafez-dxle.onrender.com/all") >= 1
+    assert "formessage" not in hafez
     for bad in ("api.hafez", "ganjoor", "fallback"):
         assert bad not in hafez.lower() or bad == "fallback"
     from cianet.core import parse_dice_target

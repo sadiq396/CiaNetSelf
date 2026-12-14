@@ -1,12 +1,18 @@
 # -*- coding: utf-8 -*-
-"""فال حافظ — فقط یک API (خواسته‌ی کاربر 2026-12-13 شب).
+"""فال حافظ — API کاربر (2026-12-14).
 
-تنها منبع فال: https://formessage.com/api/hafez/fal
-هیچ API جایگزین، کش یا غزل محلی وجود ندارد؛ اگر همین API جواب
-نداد، خطای واضح فارسی با امکان تلاش دوباره نشان داده می‌شود.
+تنها منبع فال: https://hafez-dxle.onrender.com/all
+پاسخ: لیست JSON از {id, title, interpreter} (۲۰۰ فال بررسی شد).
+مسیر /fal هم روی همان سرویس یک فال تصادفی تکی می‌دهد، ولی کش
+/all بهتر است: فال‌های بعدی فوری‌اند و تکرارِ پشت‌سرهم ندارد.
+لیست سمت سرور کش می‌شود (تازه‌سازی دوره‌ای) و هر بار یک فال
+تصادفیِ متفاوت از قبلی انتخاب می‌شود. هیچ غزل محلی/منبع دیگری
+نیست؛ اگر API جواب نداد و کشی هم نبود، خطای واضح فارسی با
+امکان تلاش دوباره برمی‌گردد (Render ممکن است خواب باشد و
+اولین درخواست تا ~۳۰ ثانیه طول بکشد).
 
-خروجی موفق: {ok: True, title, ghazal_no, verses, interpretation,
-summary, source: "formessage"}
+خروجی موفق: {ok: True, title, ghazal_no, verses: [],
+interpretation, summary, source: "hafez-dxle"}
 خروجی خطا:  {ok: False, verses: [], error: <متن فارسی>, ...}
 """
 from __future__ import annotations
@@ -15,15 +21,29 @@ import json
 import os
 import random
 import re
+import threading
+import time
 import urllib.request
 
 BOT_USERNAME = "@CiaNet_Self_bot"
 PROVIDER_FA = "ارائه‌دهنده محمدصادق افغان"
 PROVIDER_STYLED = "︎ ︎ ︎︎ ׄ𓏴︎ ︎︎ׄ︎︎︎𝑀𝑢ℎ𝑎𝑚𝑚𝑎𝑑𝒔𝒂𝒅𝒊𝒒 ︎ ͜︎ ︎ ͜ ⸝⸝︎𓀦𓊇"
 
-FAL_API_URL = "https://formessage.com/api/hafez/fal"
+FAL_API_URL = "https://hafez-dxle.onrender.com/all"
 FAL_ERROR_FA = ("🔮 فال حافظ فعلاً در دسترس نیست؛ "
-                "چند لحظه بعد دوباره تلاش کن.")
+                "سرور فال در حال آماده‌شدن است، چند لحظه بعد "
+                "دوباره تلاش کن.")
+# کش لیست فال‌ها: تازه‌سازی هر ۶ ساعت؛ در خطای تازه‌سازی، کش
+# قبلی سرو می‌شود تا فال هیچ‌وقت بی‌دلیل قطع نشود.
+_FAL_CACHE_TTL_SEC = 6 * 3600
+_FAL_CACHE = {"ts": 0.0, "items": [], "last_id": None}
+_FAL_LOCK = threading.Lock()
+
+
+def _reset_fal_cache():
+    """فقط برای تست‌ها: کش فال را خالی می‌کند."""
+    with _FAL_LOCK:
+        _FAL_CACHE.update({"ts": 0.0, "items": [], "last_id": None})
 
 
 def _clean_text(value, limit=4000):
@@ -110,14 +130,19 @@ def parse_fal_payload(data, source="api", rng=None):
             if len(verses) >= 2:
                 break
     title = _clean_text(_first(data, ("title", "name", "عنوان")), 120)
-    if not verses and title:
-        # مدل github-json: title خودش مصراع اول/عنوان غزل است
-        verses = _verses_from(title)
     interpretation = _clean_text(_first(data, (
         "interpretation", "interpreter", "tafsir", "meaning",
         "description", "desc", "explanation", "commentary",
-        "interpret", "تعبیر", "تفسیر", "معنی")), 1500)
-    if len(verses) < 1 or (len(verses) < 2 and not interpretation):
+        "interpret", "تعبیر", "تفسیر", "معنی")), 4000)
+    if not verses and title and not interpretation:
+        # مدل github-json: title خودش مصراع اول/عنوان غزل است.
+        # ولی در API کاربر ({id,title,interpreter}) عنوان فقط
+        # عنوان است و نباید به‌عنوان مصراع تکرار شود.
+        verses = _verses_from(title)
+    if not interpretation and (len(verses) < 1
+                               or (len(verses) < 2 and not title)):
+        return None
+    if interpretation and not verses and not title:
         return None
     no = _ghazal_no(data)
     if not title or len(title) > 60:
@@ -179,53 +204,92 @@ def _with_summary(fal):
     return fal
 
 
-def fetch_fal(timeout=8.0, opener=None):
-    """فال حافظ فقط از همان یک API کاربر گرفته می‌شود.
+def _fal_items_from_payload(data):
+    """پاسخ /all (لیست {id,title,interpreter}) → لیست فال تمیز."""
+    if isinstance(data, dict):
+        for key in ("data", "result", "fals", "items", "all"):
+            if isinstance(data.get(key), list):
+                data = data[key]
+                break
+        else:
+            data = [data]
+    items = []
+    if isinstance(data, list):
+        for raw in data:
+            fal = parse_fal_payload(raw, "hafez-dxle")
+            if fal:
+                items.append(fal)
+    return items
 
-    هیچ منبع جایگزین/کش/غزل محلی نیست. timeout هشت ثانیه است تا
-    مینی‌اپ و دستور گیر نکنند؛ خطا به‌صورت dict با ok=False و متن
-    فارسی برمی‌گردد تا هر سه سطح (مینی‌اپ، دستور، دکمه پنل)
-    پیام واضح + تلاش دوباره نشان بدهند.
+
+def _pick_fal(items, rng=None):
+    """یک فال تصادفی، متفاوت از فال قبلی (اگر بیش از یکی هست)."""
+    rng = rng or random
+    pool = items
+    last = _FAL_CACHE.get("last_id")
+    if len(items) > 1 and last is not None:
+        pool = [f for f in items if f.get("ghazal_no") != last] or items
+    fal = dict(rng.choice(pool))
+    _FAL_CACHE["last_id"] = fal.get("ghazal_no")
+    return _with_summary(fal)
+
+
+def fetch_fal(timeout=30.0, opener=None, rng=None):
+    """فال حافظ از API کاربر: https://hafez-dxle.onrender.com/all
+
+    لیست فال‌ها سمت سرور کش می‌شود (تازه‌سازی هر ۶ ساعت،
+    single-flight با قفل) و هر بار یک فال تصادفیِ متفاوت از
+    قبلی برمی‌گردد؛ فال‌های کش‌شده فوری‌اند. اولین واکشی روی
+    Render خواب ممکن است طول بکشد، پس تایم‌اوت پیش‌فرض ۳۰
+    ثانیه است. اگر تازه‌سازی خطا داد ولی کش قبلی هست، همان
+    کش سرو می‌شود؛ بدون کش، خطای واضح فارسی + تلاش دوباره.
     """
     get = opener or _http_get_json
-    fal = None
-    # یک بار تلاش دوباره روی پاسخ خالی/تایم‌اوت (سقف کلی ~۸ ثانیه)
-    for attempt in range(2):
-        try:
-            fal = parse_fal_payload(
-                get(FAL_API_URL, max(2.0, float(timeout) / 2)),
-                "formessage")
-        except Exception:
-            fal = None
-        if fal:
-            break
-    if fal:
-        return _with_summary(fal)
+    now = time.time()
+    with _FAL_LOCK:
+        items = _FAL_CACHE["items"]
+        if items and now - _FAL_CACHE["ts"] < _FAL_CACHE_TTL_SEC:
+            return _pick_fal(items, rng)
+        fresh = None
+        # یک تلاش دوباره روی پاسخ خالی/تایم‌اوت کوتاه (بیدارشدن
+        # Render)؛ سقف هر تلاش همان timeout درخواستی است.
+        for _attempt in range(2):
+            try:
+                fresh = _fal_items_from_payload(
+                    get(FAL_API_URL, max(2.0, float(timeout))))
+            except Exception:
+                fresh = None
+            if fresh:
+                break
+        if fresh:
+            _FAL_CACHE.update({"ts": time.time(), "items": fresh})
+            return _pick_fal(fresh, rng)
+        if items:  # کش کهنه بهتر از خطاست
+            return _pick_fal(items, rng)
     return {"ok": False, "title": "فال حافظ", "ghazal_no": None,
             "verses": [], "interpretation": "", "summary": "",
-            "source": "formessage", "error": FAL_ERROR_FA}
+            "source": "hafez-dxle", "error": FAL_ERROR_FA}
 
 
 def fal_text(fal) -> str:
-    """متن کامل و خوانای فال برای پیام متنی تلگرام (بدون عکس).
-
-    غزل خط‌به‌خط و تعبیر کامل می‌آید؛ برخلاف کپشن عکس، سقف ۱۰۲۴
-    کاراکتری ندارد و فقط به سقف پیام متنی تلگرام (۴۰۹۶) محدود است.
-    """
-    if not fal.get("ok", True) or not fal.get("verses"):
+    """متن فال برای پیام متنی تلگرام (بدون عکس، بدون تاریخ):
+    عنوان + تعبیر کامل. API کاربر غزل ندارد، پس مصراعی ساخته
+    نمی‌شود؛ اگر روزی verses آمد همان‌جا نشان داده می‌شود."""
+    if not fal.get("ok", True) or not (
+            fal.get("interpretation") or fal.get("verses")):
         return fal.get("error") or FAL_ERROR_FA
-    lines = [f"🔮 **فال حافظ** — {fal.get('title') or 'غزل حافظ'}", ""]
-    verses = [str(v).strip() for v in (fal.get("verses") or []) if str(v).strip()]
+    lines = [f"🔮 **فال حافظ** — {fal.get('title') or 'فال حافظ'}", ""]
+    verses = [str(v).strip() for v in (fal.get("verses") or [])
+              if str(v).strip()]
     for i, verse in enumerate(verses):
         lines.append(verse)
-        # فاصله بین بیت‌ها (هر دو مصراع) برای خوانایی
         if i % 2 == 1 and i != len(verses) - 1:
             lines.append("")
-    if fal_summary(fal):
-        lines += ["", "✨ **خلاصه فال:**", fal_summary(fal)]
+    if verses and fal.get("interpretation"):
+        lines.append("")
     if fal.get("interpretation"):
-        lines += ["", "📜 **تعبیر فال:**", str(fal["interpretation"]).strip()]
-    lines += ["", f"✨ {BOT_USERNAME}"]
+        lines += ["📜 **تعبیر فال:**",
+                  str(fal["interpretation"]).strip()]
     return "\n".join(lines)[:4096]
 
 
@@ -284,16 +348,20 @@ def fal_image_bytes(fal) -> bytes:
 
 
 def fal_caption(fal) -> str:
-    """کپشن عکس فال (زیر سقف 1024 تلگرام): عنوان، شعر، خلاصه.
-    هیچ تاریخ/ساعتی در فال نیست."""
-    if not fal.get("ok", True) or not fal.get("verses"):
+    """کپشن عکس فال در مینی‌اپ (زیر سقف 1024 تلگرام): عنوان +
+    خلاصه‌ی تعبیر. هیچ تاریخ/ساعتی در فال نیست."""
+    if not fal.get("ok", True) or not (
+            fal.get("interpretation") or fal.get("verses")):
         return fal.get("error") or FAL_ERROR_FA
-    lines = [f"🔮 **فال حافظ** — {fal.get('title') or 'غزل حافظ'}", ""]
+    lines = [f"🔮 **فال حافظ** — {fal.get('title') or 'فال حافظ'}", ""]
     verses = [str(v).strip() for v in (fal.get("verses") or [])
               if str(v).strip()][:8]
     lines += verses
-    if fal_summary(fal):
-        lines += ["", "✨ **خلاصه فال:**", fal_summary(fal)]
+    summary = fal_summary(fal)
+    if summary:
+        if verses:
+            lines.append("")
+        lines += ["✨ **خلاصه فال:**", summary]
     return "\n".join(lines)[:1024]
 
 

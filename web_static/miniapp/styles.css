@@ -953,3 +953,101 @@ html[data-theme="glass"] #view.admin-view .stat{
 .help-usage{margin:5px 0 8px;font-size:13.5px;line-height:1.95;color:var(--text);opacity:.92}
 .help-do{font-weight:900;color:var(--pink2,#ff7ab8)}
 .help-ex-label{font-size:11px;color:var(--muted);align-self:center}
+
+/* ══ نهایی ᵛ¹ˑ³ (2026-12-14): بازار نمونه‌ای، سرعت+توقف، ماشین‌حساب،
+   موقعیت آب‌وهوا، آیدی ساده/کپی، سلف کوچک+تأیید، فال ══ */
+/* کپی با ضربه */
+.copy-val{cursor:pointer;-webkit-tap-highlight-color:transparent;border-radius:6px}
+.copy-val:active{opacity:.65}
+.copy-val.copied{color:var(--green)}
+.copy-val.nowrap,.nowrap{white-space:nowrap}
+.panel-card .plate .copy-val{text-shadow:0 2px 10px #000}
+.kv>b{font-variant-numeric:tabular-nums}
+.stat b{white-space:nowrap;font-variant-numeric:tabular-nums}
+/* سوییچ سلف کوچک‌تر + وضعیت خاموش واضح */
+.switch.small{width:44px;height:26px}
+.switch.small .knob{width:20px;height:20px;top:3px;left:3px}
+.switch.small input:checked ~ .knob{transform:translateX(18px)}
+.self-switch-row{padding:11px 13px}
+.self-switch-row.is-off{border-color:rgba(255,84,112,.5)}
+.self-switch-row.is-off .muted{color:var(--red);font-weight:700}
+.self-switch-row.is-on .muted{color:var(--green);font-weight:700}
+#modal .sheet{backdrop-filter:blur(22px) saturate(1.2);-webkit-backdrop-filter:blur(22px) saturate(1.2)}
+.sheet-btns .btn{min-height:48px;border-radius:16px;font-weight:900}
+/* بازار: کارت نمونه (لوگو راست، ستاره چپ، اسپارک‌لاین، قرص درصد، باکس دلار/افغانی) */
+.coin.mkt-card{display:block;padding:14px;border-radius:24px;margin-bottom:10px;overflow:hidden}
+.mkt-top{display:flex;align-items:center;gap:10px}
+.mkt-top .coin-logo,.mkt-top .coin-fallback{width:46px;height:46px;border-radius:50%;flex:none;object-fit:cover;border:1px solid var(--line)}
+.mkt-top .coin-fallback{display:grid;place-items:center;background:var(--surface);font-weight:900;font-size:11px}
+.mkt-id{flex:1;min-width:0}
+.mkt-id .coin-name{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.mkt-id .coin-name b{font-size:17px;overflow:hidden;text-overflow:ellipsis}
+.mkt-id .coin-sym{flex:none;padding:2px 9px;border-radius:99px;border:1px solid var(--line);background:var(--surface);color:var(--muted);font-size:11px;font-weight:800;direction:ltr;letter-spacing:.4px}
+.mkt-en{display:block;margin-top:1px;color:var(--muted);font-size:12px;text-align:start}
+.mkt-top .fav-star{width:32px;height:32px;flex:none;background:none!important;border:none!important;box-shadow:none!important;backdrop-filter:none;-webkit-backdrop-filter:none;color:#8a8a8a;padding:3px}
+.mkt-top .fav-star svg{width:23px;height:23px;display:block}
+.mkt-top .fav-star.on{color:var(--gold)}
+.mkt-top .fav-star.on svg{fill:currentColor}
+.mkt-mid{display:flex;align-items:center;gap:10px;margin:12px 0 10px}
+.mkt-toman{flex:none;display:flex;align-items:baseline;gap:6px;min-width:0}
+.mkt-toman b{font-size:clamp(17px,5.4vw,22px);font-weight:900;white-space:nowrap;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+.mkt-toman b.up{color:var(--green)}.mkt-toman b.down{color:var(--red)}
+.mkt-toman small{color:var(--muted);font-size:12px;font-weight:700;flex:none}
+.mkt-spark{flex:1;min-width:56px;height:36px;display:block}
+.mkt-spark .spark{width:100%;height:100%;display:block}
+.spark.up{color:var(--green)}.spark.down{color:var(--red)}
+.spark polyline{stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.spark polygon{fill:currentColor;opacity:.15}
+.mkt-mid .chg{flex:none;padding:5px 10px;border-radius:99px;font-size:12.5px;font-weight:900;white-space:nowrap;font-variant-numeric:tabular-nums;border:1px solid transparent}
+.mkt-mid .chg.up{color:var(--green);background:rgba(46,229,157,.13);border-color:rgba(46,229,157,.35)}
+.mkt-mid .chg.down{color:var(--red);background:rgba(255,84,112,.13);border-color:rgba(255,84,112,.35)}
+.mkt-boxes{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mkt-box{display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid var(--line);border-radius:15px;padding:9px 12px;background:var(--surface);min-width:0}
+.mkt-box>small{color:var(--muted);font-size:12px;font-weight:700;flex:none}
+.mkt-box b{font-size:14.5px;font-weight:900;white-space:nowrap;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
+.mkt-box b small{color:var(--muted);font-size:10px;font-weight:800}
+#favOnly svg{width:14px;height:14px;vertical-align:-2px;color:var(--gold)}
+.conv-out b{display:block;white-space:nowrap;overflow-x:auto;font-variant-numeric:tabular-nums;padding-bottom:2px}
+@media(max-width:380px){.coin.mkt-card{padding:12px}.mkt-top .coin-logo,.mkt-top .coin-fallback{width:42px;height:42px}.mkt-id .coin-name b{font-size:15.5px}.mkt-spark{min-width:44px}.mkt-mid{gap:7px}.mkt-mid .chg{font-size:11px;padding:4px 7px}.mkt-box{padding:8px 9px}.mkt-box b{font-size:13px}}
+/* تست سرعت پرمیوم + توقف */
+.speed-card{padding:20px 16px 16px}
+.speed-gauge{max-width:320px;margin:0 auto}
+html .speed-card .gauge-fg{stroke:url(#spGrad);stroke-width:15;filter:drop-shadow(0 0 7px rgba(46,229,157,.45))}
+.speed-gauge .gauge-bg{stroke-width:15}
+.speed-num{font-size:54px;font-weight:900;line-height:1.05;margin-top:-64px;font-variant-numeric:tabular-nums;letter-spacing:-1px}
+.speed-scale{display:flex;justify-content:space-between;color:var(--muted);font-size:10px;font-weight:700;padding:2px 8px 0;font-variant-numeric:tabular-nums}
+#spPhase{margin-top:10px}
+.speed-bar{height:6px;border-radius:99px;background:var(--surface);border:1px solid var(--line);overflow:hidden;margin:12px 4px 0}
+.speed-bar span{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,var(--green),var(--gold));transition:width .25s ease}
+.speed-stats .stat{padding:12px 6px}
+.speed-stats .stat b{font-size:16px}
+.speed-jitter{display:block;color:var(--muted);font-size:10.5px;direction:ltr;min-height:14px}
+#spStop{margin-top:9px}
+/* ماشین‌حساب آیفونی شیشه‌ای */
+.calc-wrap{max-width:400px;margin:0 auto}
+.calc-display{position:relative;border-radius:22px;padding:18px 18px 14px;min-height:118px;display:flex;flex-direction:column;justify-content:flex-end}
+.calc-display .expr{font-size:16px;min-height:22px;color:var(--muted);font-variant-numeric:tabular-nums}
+.calc-display .val{font-size:56px;font-weight:800;line-height:1.12;letter-spacing:-1px;font-variant-numeric:tabular-nums;word-break:break-all}
+.calc-display .val.small{font-size:42px}
+.calc-display .val.tiny{font-size:32px}
+.calc-back{position:absolute;top:10px;inset-inline-start:12px;width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:18px;cursor:pointer}
+.calc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px}
+.calc-grid button{aspect-ratio:1;height:auto;border-radius:50%;font-size:25px;font-weight:700;display:grid;place-items:center;cursor:pointer}
+.calc-grid button:active{transform:scale(.92);filter:brightness(1.35)}
+.calc-grid button.fn{background:rgba(160,160,170,.55);color:#111;border:none}
+html[data-theme="light"] .calc-grid button.fn{background:rgba(20,20,30,.14);color:var(--text)}
+.calc-grid button.op{background:linear-gradient(150deg,#ffb03a,#f07f13);color:#fff;border:none;box-shadow:0 8px 20px rgba(240,127,19,.35)}
+.calc-grid button.zero{grid-column:span 2;aspect-ratio:auto;border-radius:99px;text-align:left;padding-inline-start:28px;justify-items:start}
+.calc-hist-head{display:flex;align-items:center;justify-content:space-between;max-width:400px;margin:6px auto 0}
+.calc-hist-head h2.sec{margin:14px 2px 8px}
+#calcHist{max-width:400px;margin:0 auto}
+.calc-hist-row{width:100%;background:none;border:none;border-bottom:1px solid var(--line);color:inherit;font:inherit;cursor:pointer;text-align:end;padding:10px 2px;font-variant-numeric:tabular-nums}
+/* آب‌وهوا: دکمه موقعیت کوچک + حالت رد اجازه */
+#wLoc{min-height:34px;padding:6px 13px;border-radius:99px;font-size:12.5px}
+.wx-denied{line-height:1.9}
+.wx-denied-btns{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px}
+/* فال: بنر + لودینگ بیدار شدن سرور */
+.fal-img,.fal-banner{border-radius:20px}
+.fal-loading .spin{margin:8px auto 4px}
+.fal-loading h2{margin:8px 0 2px}
+.admin-user-card .kv b{overflow-wrap:break-word;min-width:0}

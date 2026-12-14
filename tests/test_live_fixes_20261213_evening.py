@@ -50,15 +50,16 @@ def test_help_commands_only():
 
 def test_fal_more_apis_image_summary():
     # قانون جدید کاربر: فقط یک API فال حافظ، بدون جایگزین/محلی
-    from cianet.hafez import (FAL_API_URL, fal_image_bytes, fal_summary,
+    from cianet.hafez import (FAL_API_URL, _reset_fal_cache,
+                              fal_image_bytes, fal_summary,
                               fal_text, fetch_fal)
-    assert FAL_API_URL == "https://formessage.com/api/hafez/fal"
-    fal = fetch_fal(opener=lambda url, timeout: {
-        "title": "غزل ۱ حافظ", "ghazal_no": 1,
-        "verses": ["مصراع اول نمونه", "مصراع دوم نمونه"],
-        "interpretation": "تعبیر نمونه است. جمله دوم."})
-    assert fal["ok"] and fal["summary"] and fal["verses"]
-    assert "خلاصه فال" in fal_text(fal)
+    assert FAL_API_URL == "https://hafez-dxle.onrender.com/all"
+    _reset_fal_cache()
+    fal = fetch_fal(opener=lambda url, timeout: [{
+        "title": "صبح روز افزون", "id": 1,
+        "interpreter": "تعبیر نمونه است. جمله دوم."}])
+    assert fal["ok"] and fal["summary"] and fal["interpretation"]
+    assert "تعبیر فال" in fal_text(fal)
     assert fal_summary({"interpretation": ""}) == ""
     img = fal_image_bytes(fal)
     assert img[:8] == b"\x89PNG\r\n\x1a\n" and len(img) > 10000
@@ -115,7 +116,7 @@ def test_market_live_premium():
     import cianet.miniapp_api as m
     assert m._MARKET_TTL_SEC <= 15
     for token in ("live-dot", "tick-",
-                  "marketTimer", "3000", "convert()", "▲", "▼"):
+                  "marketTimer", "1000", "convert()", "▲", "▼"):
         assert token in APP, token
     assert "@keyframes tickUp" in CSS and "@keyframes tickDown" in CSS
     assert ".hero-price.up" in CSS and ".hero-price.down" in CSS
@@ -193,7 +194,7 @@ def test_button_editor_preview_and_toggle():
                 ".bot-btn.tone-red", ".bot-btn.tone-plain",
                 ".switch.big input:checked"):
         assert cls in CSS, cls
-    assert "?v=74" in INDEX
+    assert "?v=75" in INDEX
 
 
 if __name__ == "__main__":

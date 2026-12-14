@@ -35,6 +35,7 @@ import os
 import ipaddress
 import json
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -675,6 +676,19 @@ def markdown_to_blockquote_html(text, expandable=True):
     return "<{0}>{1}</blockquote>".format(tag, body)
 
 
+def plain_id(value) -> str:
+    """آیدی عددی همیشه ساده و بدون جداکننده: 6891242026.
+
+    هرگز با فرمت پول/هزارگان (6,891,242,026) یا ارقام فارسی
+    نشان داده نمی‌شود؛ اگر ورودی از قبل کاما/فاصله/ارقام فارسی
+    داشت، پاک و انگلیسی می‌شود. پول جداگانه جداکننده دارد."""
+    text = str(value if value is not None else "").strip()
+    text = text.translate(str.maketrans(
+        "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    text = text.replace(",", "").replace("٬", "").replace(" ", "")
+    return text
+
+
 def info_card_text(name, user_id, username=None, phone=None, bio=None,
                    photo_count=None, status=None, is_premium=False):
     """Premium .اطلاعات card text (username WITHOUT @, phone hidden
@@ -684,7 +698,7 @@ def info_card_text(name, user_id, username=None, phone=None, bio=None,
         "🪪 **اطلاعات کاربر**",
         "━━━━━━━━━━━━━━",
         f"👤 **نام:** {name or '—'}",
-        f"🆔 **آیدی عددی:** `{user_id}`",
+        f"🆔 **آیدی عددی:** `{plain_id(user_id)}`",
         f"🔖 **یوزرنیم:** {uname if uname else 'ندارد'}",
         f"📱 **شماره:** {phone if phone else 'مخفی 🔒'}",
     ]
@@ -1904,7 +1918,15 @@ _CG_IDS = ",".join(c[0] for c in COINS)
 _CG_BY_ID = {c[0]: c for c in COINS}
 
 _MARKET_CACHE = {"ts": 0.0, "data": None}
-_MARKET_TTL_SEC = 5  # بازار زنده لحظه‌ای: تازه‌سازی واقعی هر ~۵ ثانیه
+# بازار زنده لحظه‌ای (2026-12-14): فرانت هر ۱ ثانیه poll می‌کند؛
+# کش مشترک سرور ~۱ ثانیه + single-flight یعنی بالادست (CoinGecko/
+# Binance) حداکثر ~۱ بار در ثانیه زده می‌شود، نه به‌ازای هر کاربر.
+_MARKET_TTL_SEC = 1
+_MARKET_LOCK = threading.Lock()
+# تاریخچه‌ی قیمت انباشته از tickهای خودمان برای سکه‌هایی که
+# بالادست اسپارک‌لاین نمی‌دهد (طلا/دلار/پرشده‌ها).
+_PRICE_HISTORY = {}
+_SPARK_POINTS = 24
 _USDT_IRR_CACHE = {"ts": 0.0, "rate": None}
 _USD_AFN_CACHE = {"ts": 0.0, "rate": None}
 _HTTP_TIMEOUT_SEC = 10
@@ -1925,8 +1947,19 @@ def _free_usd_toman_sync():
     نرخ IRR منبع er-api نرخ آزاد نیست و مخلوط‌کردنش با قیمت آزاد
     تومان، افغانی را غلط (109 به‌جای ~66.9) می‌کرد."""
     try:
-        d = _http_get_json("https://api.nobitex.ir/v2/orderbook/usdtIRT")
+        d = _http_get_json("https://api.nobitex.ir/v2/orderbook/usdtIRT",
+                           timeout=4)
         last = float((d or {}).get("lastTradePrice") or 0)
+        if last >= 10000:
+            return last
+    except Exception:
+        pass
+    # والکس: همان منبع آزاد ربات قیمت؛ نوبیتکس از بعضی IPها
+    # نمی‌رسد و افتادن روی نرخ رسمی IRR تومان را غلط می‌کرد.
+    try:
+        d = _http_get_json("https://api.wallex.ir/v1/markets", timeout=5)
+        stats = d["result"]["symbols"]["USDTTMN"]["stats"]
+        last = float(stats.get("lastPrice") or 0)
         return last if last >= 10000 else None
     except Exception:
         return None
@@ -1942,7 +1975,9 @@ def _get_usd_to_toman():
     both lookups fail (caller then omits Toman prices).
     """
     now = time.time()
-    if _USDT_IRR_CACHE["rate"] and now - _USDT_IRR_CACHE["ts"] < _MARKET_TTL_SEC:
+    # نرخ تومان جدا از کش ۱ثانیه‌ای بازار ۱۵ ثانیه کش می‌شود تا
+    # poll یک‌ثانیه‌ای، نوبیتکس/CoinGecko را نکوبد.
+    if _USDT_IRR_CACHE["rate"] and now - _USDT_IRR_CACHE["ts"] < 15:
         return _USDT_IRR_CACHE["rate"]
     rate = _free_usd_toman_sync()
     try:
@@ -1969,6 +2004,19 @@ def _get_usd_to_toman():
     return _USDT_IRR_CACHE["rate"]
 
 
+def _sane_usd_afn(value):
+    """نرخ USD→AFN فقط در بازه‌ی معقول پذیرفته می‌شود (~66.9).
+
+    نرخ بیرون از بازه (مثل 109ِ باگ قدیمیِ مخلوط‌کردن نرخ آزاد
+    تومان با IRR رسمی) رد می‌شود تا قیمت افغانی غلط نشان داده
+    نشود؛ caller کش قبلی یا None را نشان می‌دهد."""
+    try:
+        rate = float(value or 0)
+    except (TypeError, ValueError):
+        return None
+    return rate if 35.0 <= rate <= 100.0 else None
+
+
 def _get_usd_to_afn():
     """USD -> Afghani (AFN) rate (cached 5 min, open.er-api.com).
 
@@ -1981,8 +2029,8 @@ def _get_usd_to_afn():
         return _USD_AFN_CACHE["rate"]
     try:
         data = _http_get_json("https://open.er-api.com/v6/latest/USD")
-        afn = float((data.get("rates") or {}).get("AFN") or 0)
-        if afn > 0:
+        afn = _sane_usd_afn((data.get("rates") or {}).get("AFN"))
+        if afn:
             _USD_AFN_CACHE.update({"ts": now, "rate": afn})
             return afn
     except Exception:
@@ -2154,7 +2202,7 @@ def _binance_items(symbols, usd_to_toman):
         try:
             klines = _http_get_json(
                 "https://data-api.binance.vision/api/v3/klines"
-                f"?symbol={symbol}USDT&interval=1d&limit=7"
+                f"?symbol={symbol}USDT&interval=1h&limit=24"
             )
             spark = [float(k[4]) for k in klines if len(k) > 4]
         except Exception:
@@ -2227,7 +2275,54 @@ def _simple_price_items(symbols, usd_to_toman):
     return items
 
 
-def fetch_market(usd_to_toman=None):
+def _downsample_spark(points, limit=_SPARK_POINTS):
+    """اسپارک‌لاین بالادست (CoinGecko: ۱۶۸ نقطه‌ی ساعتی ۷ روز)
+    → حداکثر ۲۴ نقطه‌ی هم‌فاصله با حفظ آخرین قیمت؛ payload
+    poll یک‌ثانیه‌ای سبک می‌ماند."""
+    pts = []
+    for v in points or []:
+        try:
+            if v is not None:
+                pts.append(float(v))
+        except (TypeError, ValueError):
+            continue
+    if len(pts) <= limit:
+        return pts
+    step = (len(pts) - 1) / float(limit - 1)
+    return [pts[round(i * step)] for i in range(limit)]
+
+
+def _attach_sparklines(items):
+    """برای هر سکه `sparkline` (≤۲۴ نقطه) + `sparkline_7d` هم‌معنا.
+
+    اول اسپارک‌لاین بالادست؛ اگر نبود/کوتاه بود، از تاریخچه‌ی
+    tickهای انباشته‌ی خودمان (هر واکشی بازار یک نقطه). قیمت
+    فعلی همیشه آخرین نقطه است تا حرکت زنده دیده شود."""
+    for it in items or []:
+        sym = str(it.get("symbol") or "").upper()
+        price = it.get("price_usd")
+        hist = _PRICE_HISTORY.setdefault(sym, []) if sym else []
+        if price is not None:
+            try:
+                hist.append(float(price))
+                del hist[:-48]
+            except (TypeError, ValueError):
+                pass
+        spark = _downsample_spark(it.get("sparkline_7d"))
+        if len(spark) < 2 and len(hist) >= 2:
+            spark = list(hist[-_SPARK_POINTS:])
+        if price is not None and spark:
+            try:
+                spark[-1] = float(price)
+            except (TypeError, ValueError):
+                pass
+        it["sparkline"] = spark
+        it["sparkline_7d"] = spark
+    return items
+
+
+
+def _fetch_market_fresh(usd_to_toman=None):
     """Fetch the crypto market snapshot (plan §6).
 
     Args:
@@ -2325,7 +2420,8 @@ def fetch_market(usd_to_toman=None):
             "logo": "$", "image": None, "price_usd": 1.0,
             "price_toman": round(usd_to_toman),
             "change_24h": 0.0, "high_24h": None, "low_24h": None,
-            "market_cap": None, "volume_24h": None, "sparkline_7d": [],
+            "market_cap": None, "volume_24h": None,
+            "sparkline_7d": [1.0] * _SPARK_POINTS,
         })
     gold_toman, gold_usd = _fetch_gold_sync(usd_to_toman)
     items.append({
@@ -2348,6 +2444,7 @@ def fetch_market(usd_to_toman=None):
         price = it.get("price_usd")
         it["price_afn"] = (round(float(price) * usd_to_afn)
                            if price is not None and usd_to_afn else None)
+    _attach_sparklines(items)
     payload = {
         "ok": True, "items": items, "usd_to_toman": usd_to_toman,
         "usd_to_afn": usd_to_afn,
@@ -2355,21 +2452,75 @@ def fetch_market(usd_to_toman=None):
                         if (usd_to_toman and usd_to_afn) else None,
         "source": source, "cached": False, "error": None,
         "missing_symbols": missing_symbols,
-        "updated_at": int(now),
+        "updated_at": int(time.time()),
     }
-    _MARKET_CACHE.update({"ts": now, "data": payload})
+    # ts از پایان واکشی حساب می‌شود؛ وگرنه واکشی چندثانیه‌ای
+    # کش ۱ثانیه‌ای را از همان اول کهنه تحویل می‌داد.
+    _MARKET_CACHE.update({"ts": time.time(), "data": payload})
     return dict(payload)
+
+
+def fetch_market(usd_to_toman=None):
+    """بازار زنده برای poll یک‌ثانیه‌ای فرانت، بدون کوبیدن بالادست.
+
+    کش مشترک ~۱ ثانیه‌ای: همه‌ی کاربرها همان snapshot را می‌گیرند.
+    کش کهنه ولی موجود = فوری همان برگردانده می‌شود و یک thread
+    پس‌زمینه‌ای (single-flight) تازه‌اش می‌کند؛ poll یک‌ثانیه‌ای
+    هیچ‌وقت منتظر واکشی چندثانیه‌ای بالادست نمی‌ماند. فقط اولین
+    واکشی (بدون هیچ کشی) همگام و single-flight است.
+    """
+    cached = _MARKET_CACHE["data"]
+    if cached and time.time() - _MARKET_CACHE["ts"] < _MARKET_TTL_SEC:
+        out = dict(cached)
+        out["cached"] = True
+        return out
+    if cached:
+        if _MARKET_LOCK.acquire(blocking=False):
+            def _refresh():
+                try:
+                    _fetch_market_fresh(usd_to_toman)
+                except Exception:
+                    pass
+                finally:
+                    _MARKET_LOCK.release()
+            threading.Thread(target=_refresh, daemon=True).start()
+        out = dict(cached)
+        out["cached"] = True
+        out["stale"] = True
+        return out
+    with _MARKET_LOCK:
+        cached = _MARKET_CACHE["data"]
+        if cached and time.time() - _MARKET_CACHE["ts"] \
+                < _MARKET_TTL_SEC:
+            out = dict(cached)
+            out["cached"] = True
+            return out
+        return _fetch_market_fresh(usd_to_toman)
 
 
 # ─── Gold (Iranian market, sync) ──────────────────────────────────────
 
+_GOLD_CACHE = {"ts": 0.0, "value": (None, None)}
+
+
 def _fetch_gold_sync(usd_to_toman):
     """Gold 18K gram price: (price_toman, price_usd) or (None, None).
+    Cached 60s so 1s market polling never hammers the gold feed.
 
     Primary: the same Navasan GitHub JSON the selfbot uses (Iranian
     market, Toman per gram of 18K gold, freshness-checked). Fallback:
     PAXG global price converted to an 18K gram. Never raises.
     """
+    if time.time() - _GOLD_CACHE["ts"] < 60 and \
+            _GOLD_CACHE["value"][0] is not None:
+        return _GOLD_CACHE["value"]
+    result = _fetch_gold_uncached(usd_to_toman)
+    if result[0] is not None:
+        _GOLD_CACHE.update({"ts": time.time(), "value": result})
+    return result
+
+
+def _fetch_gold_uncached(usd_to_toman):
     try:
         d = _http_get_json(
             "https://raw.githubusercontent.com/HosseinOdd/Navasan-API/main/data/gold.json")
@@ -2547,6 +2698,24 @@ def reverse_geocode(lat, lon):
                     "source": "reverse-geocode"}
     except Exception:
         pass
+    try:
+        d = _http_get_json(
+            "https://nominatim.openstreetmap.org/reverse?format=jsonv2"
+            f"&lat={float(lat)}&lon={float(lon)}&accept-language=fa",
+            timeout=4)
+        addr = (d or {}).get("address") or {}
+        city = (addr.get("city") or addr.get("town")
+                or addr.get("village") or addr.get("county")
+                or "").strip()
+        region = (addr.get("state") or "").strip()
+        country = (addr.get("country") or "").strip()
+        if city or region or country:
+            return {"name_en": city or region,
+                    "name_fa": city or region,
+                    "country": country, "region": region,
+                    "source": "reverse-geocode"}
+    except Exception:
+        pass
     return _nearest_known_city(lat, lon)
 
 
@@ -2654,6 +2823,10 @@ def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
     }
 
 
+WEATHER_ERROR_FA = ("🌦️ آب‌وهوا فعلاً در دسترس نیست؛ "
+                    "چند لحظه بعد دوباره تلاش کن.")
+
+
 def fetch_weather():
     """Current weather for Kabul and Tehran (Open-Meteo, 30-min cache).
 
@@ -2697,6 +2870,7 @@ def fetch_weather():
     if not cities:
         payload = {"ok": False, "cities": [], "cached": False,
                    "error": error or "no_weather_data",
+                   "error_fa": WEATHER_ERROR_FA,
                    "updated_at": int(now)}
         _WEATHER_CACHE.update({"fail_ts": now, "fail": payload})
         if cached:
@@ -2706,7 +2880,9 @@ def fetch_weather():
             return out
         return dict(payload)
     payload = {"ok": True, "cities": cities, "cached": False,
-               "error": error, "updated_at": int(now)}
+               "error": error,
+               "error_fa": WEATHER_ERROR_FA if error else None,
+               "updated_at": int(now)}
     _WEATHER_CACHE.update({"ts": now, "data": payload,
                            "fail_ts": 0.0, "fail": None})
     return dict(payload)
@@ -2770,6 +2946,7 @@ def fetch_weather_at(lat, lon, name="", region="", country=""):
             raise ValueError("coords out of range")
     except (TypeError, ValueError):
         return {"ok": False, "city": None, "error": "bad_coordinates",
+                "error_fa": "📍 موقعیت معتبر نیست؛ دوباره تلاش کن.",
                 "updated_at": int(time.time())}
     _key = (round(lat, 3), round(lon, 3))
     _ent = _WEATHER_AT_CACHE.get(_key) or {}
@@ -2794,6 +2971,7 @@ def fetch_weather_at(lat, lon, name="", region="", country=""):
     except Exception as e:
         payload = {"ok": False, "city": None,
                    "error": f"weather_failed: {type(e).__name__}",
+                   "error_fa": WEATHER_ERROR_FA,
                    "updated_at": int(time.time())}
         _WEATHER_AT_CACHE[_key] = {**_ent, "fail_ts": _now,
                                    "fail": payload}
@@ -2806,6 +2984,7 @@ def fetch_weather_at(lat, lon, name="", region="", country=""):
     if not city:
         payload = {"ok": False, "city": None,
                    "error": "no_weather_data",
+                   "error_fa": WEATHER_ERROR_FA,
                    "updated_at": int(time.time())}
         _WEATHER_AT_CACHE[_key] = {**_ent, "fail_ts": _now,
                                    "fail": payload}
@@ -2833,6 +3012,7 @@ def fetch_weather_at(lat, lon, name="", region="", country=""):
     if city.get("region") and city["region"] == city.get("name_fa"):
         city["region"] = ""
     payload = {"ok": True, "city": city, "error": None,
+               "error_fa": None,
                "updated_at": int(time.time())}
     _WEATHER_AT_CACHE[_key] = {"ts": time.time(), "data": payload,
                                "fail_ts": 0.0, "fail": None}
@@ -2874,7 +3054,7 @@ def fetch_fiat():
         if irr <= 0:
             raise ValueError("no IRR rate")
         usd_toman = _free_usd_toman_sync() or (irr / 10.0)
-        usd_afn = float(rates.get("AFN") or 0) or None
+        usd_afn = _sane_usd_afn(rates.get("AFN"))
         out_rates = []
         for code, name_fa, symbol in _FIAT_CODES:
             per_usd = float(rates.get(code) or 0)

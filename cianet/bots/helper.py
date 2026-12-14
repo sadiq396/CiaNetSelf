@@ -109,6 +109,35 @@ class HelperBot:
         except Exception:
             return False
 
+    @staticmethod
+    def _self_enabled(user_id) -> bool:
+        """سلف روشن است؟ همان bot_states["enabled"] مشترک دستور
+        نقطه‌دار/پنل/مینی‌اپ. ادمین مستثناست (پنل ادمین)."""
+        if not user_id:
+            return False
+        if HelperBot._is_admin(user_id):
+            return True
+        try:
+            from cianet import core as _core
+            tag = HelperBot._self_feature_tag(user_id)
+            if not tag:
+                return False
+            return bool((_core.get_all_state(tag) or {}).get("enabled"))
+        except Exception:
+            return False
+
+    # سلف خاموش: فقط این دکمه‌ها کار می‌کنند (خانه/زبان/بستن و
+    # صفحه‌ی سلف برای روشن‌کردن دوباره + تایید/لغو خاموش‌کردن).
+    _SELF_OFF_ALLOWED = {
+        "hclose", "hnoop", "nav:noop", "hf:sf",
+        "hf:sf:tgl:enabled", "hf:sf:offok", "hf:sf:offcancel",
+    }
+
+    @staticmethod
+    def _self_off_callback_allowed(data: str) -> bool:
+        return (data in HelperBot._SELF_OFF_ALLOWED
+                or data.startswith(("hh:", "hl:", "hpage:")))
+
     # ── مالکیت پنل: دکمه‌ها فقط برای کسی که پنل را باز کرده ──────
     # آیدی عددی مالک داخل callback data هر دکمه‌ی پنل رمزگذاری
     # می‌شود (o<owner_id>|<route>) و در هر کالبک با sender مقایسه
@@ -1038,6 +1067,9 @@ class HelperBot:
             lines.append("\n⚠️ سلفی برای شما فعال نشده است.")
         rows = []
         _en = bool(st.get("enabled", False))
+        if tag and not _en:
+            lines.append("⚪ **سلف خاموش است** — هیچ قابلیتی کار "
+                         "نمی‌کند؛ از همین‌جا روشنش کن.")
         lines.append(f"{'🟢' if _en else '⚪'} خود سلف — `.سلف روشن` / `.سلف خاموش`")
         rows.append([UI.toggle(f"سلف: {'روشن' if _en else 'خاموش'}",
                                _en, "hf:sf:tgl:enabled")])
@@ -1593,6 +1625,21 @@ class HelperBot:
                 await self._send_panel_message(event, "fa")
                 return
             text = (event.raw_text or "").strip()
+            # سلف خاموش: هیچ جریان قابلیتی در ربات اجرا نمی‌شود؛
+            # فقط پنل (.پنل) برای روشن‌کردن دوباره می‌آید.
+            if not self._self_enabled(event.sender_id):
+                _had_pending = self._pending.pop(
+                    event.sender_id, None) is not None
+                if _had_pending:
+                    _txt, _btns = self.self_features_page(
+                        event.sender_id)
+                    await event.respond(
+                        "⚪ **سلف خاموش است** — هیچ قابلیتی کار "
+                        "نمی‌کند.\n\n" + _txt, buttons=_btns)
+                elif _helper_is_trigger(
+                        _helper_normalize(event.raw_text or "")):
+                    await self._send_panel_message(event, "fa")
+                return
             # جریان حذف پیام‌هام: «چت [تعداد]» فرستاده شد -> تایید/لغو
             _pend_del = self._pending.get(event.sender_id)
             if _pend_del and _pend_del[0] == "delete_my_input":
@@ -1896,6 +1943,25 @@ class HelperBot:
                         self.locked_text(_lang, _name, _uid),
                         parse_mode=None,
                         buttons=self.locked_buttons(_lang))
+                    return
+                # سلف خاموش: هیچ دکمه‌ی قابلیتی کار نمی‌کند — فقط
+                # خانه/بستن و صفحه‌ی سلف (روشن‌کردن دوباره).
+                if not self._self_off_callback_allowed(data) \
+                        and not self._self_enabled(event.sender_id):
+                    try:
+                        await event.answer(
+                            "⚪ سلف خاموش است — هیچ قابلیتی کار "
+                            "نمی‌کند.", alert=True)
+                    except Exception:
+                        pass
+                    _txt, _btns = self.self_features_page(
+                        event.sender_id)
+                    try:
+                        await event.edit(
+                            "⚪ **سلف خاموش است** — هیچ قابلیتی کار "
+                            "نمی‌کند.\n\n" + _txt, buttons=_btns)
+                    except Exception:
+                        pass
                     return
                 if data in ("hclose",):
                     await event.edit("✅ بسته شد. برای باز کردن دوباره: /start")
@@ -2292,18 +2358,42 @@ class HelperBot:
                                        if _act == "font"
                                        else self.clock_page(_uid))
                         await event.edit(_txt, buttons=_btns)
+                    elif _feat == "sf" and _act in ("offok", "offcancel"):
+                        # تایید/لغو خاموش‌کردن سلف از پنل
+                        if _act == "offok":
+                            from cianet import core as _core
+                            _tag = self._self_feature_tag(_uid)
+                            if _tag:
+                                _core.set_state(_tag, "enabled", False)
+                        _txt, _btns = self.self_features_page(_uid)
+                        await event.edit(_txt, buttons=_btns)
                     elif _feat == "sf" and _act == "tgl" and _arg in (
                             "auto_read_pv", "auto_read_group",
                             "auto_read_channel", "silence_all",
                             "login_code_guard", "enabled"):
                         from cianet import core as _core
                         _tag = self._self_feature_tag(_uid)
-                        if _tag:
-                            _st = _core.get_all_state(_tag) or {}
-                            _core.set_state(
-                                _tag, _arg, not bool(_st.get(_arg, False)))
-                        _txt, _btns = self.self_features_page(_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        _st = (_core.get_all_state(_tag) or {}
+                               if _tag else {})
+                        if _arg == "enabled" and _st.get("enabled"):
+                            # خاموش‌کردن تایید می‌خواهد؛ تا تایید
+                            # نشده هیچ تغییری نمی‌کند.
+                            await event.edit(
+                                "⚠️ **سلف خاموش شود؟**\n"
+                                "با خاموش‌کردن، هیچ قابلیتی کار "
+                                "نمی‌کند تا دوباره روشنش کنی.",
+                                buttons=[[
+                                    UI.confirm("✅ تایید خاموش‌کردن",
+                                               "hf:sf:offok"),
+                                    UI.danger("❌ لغو",
+                                              "hf:sf:offcancel")]])
+                        else:
+                            if _tag:
+                                _core.set_state(
+                                    _tag, _arg,
+                                    not bool(_st.get(_arg, False)))
+                            _txt, _btns = self.self_features_page(_uid)
+                            await event.edit(_txt, buttons=_btns)
                     elif _feat == "kw" and _act == "tgl":
                         _cur = _uf.kw_get_settings(DB_PATH, _uid)["enabled"]
                         _uf.kw_set_enabled(DB_PATH, _uid, not _cur)

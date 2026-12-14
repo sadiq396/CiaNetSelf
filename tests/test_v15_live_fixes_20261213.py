@@ -105,7 +105,7 @@ def test_fal_html_safe_and_single_api():
     assert "<b>فال حافظ</b>" in cap
     assert "*با*" in cap  # escaped, cannot break the parser
     assert len(cap) <= 1100
-    assert "<b>خلاصه فال:</b>" in fal_text_html(fal)
+    assert "<b>تعبیر فال:</b>" in fal_text_html(fal)
     helper = _src("cianet/bots/helper.py")
     self_src = _src("cianet/bots/self.py")
     assert "fal_text_html" in helper and "fal_text_html" in self_src  # fal text-only in bot 2026-12-14
@@ -162,7 +162,7 @@ def test_fal_html_safe_and_single_api():
     assert "<b>فال حافظ</b>" in cap
     assert "*با*" in cap  # escaped, cannot break the parser
     assert len(cap) <= 1100
-    assert "<b>خلاصه فال:</b>" in fal_text_html(fal)
+    assert "<b>تعبیر فال:</b>" in fal_text_html(fal)
     helper = _src("cianet/bots/helper.py")
     self_src = _src("cianet/bots/self.py")
     assert "fal_text_html" in helper and "fal_text_html" in self_src  # fal text-only in bot 2026-12-14

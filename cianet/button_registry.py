@@ -414,6 +414,8 @@ BUTTONS = [
     {'id': 'hf:of:del:*', 'section': 'helper_tools', 'text': 'حذف متن آفلاین', 'icon': '🗑', 'tone': 'red', 'dynamic': True},
     {'id': 'hf:of:edit:*', 'section': 'helper_tools', 'text': 'ویرایش متن آفلاین', 'icon': '✏️', 'tone': 'blue', 'dynamic': True},
     {'id': 'hf:sc:cancel:*', 'section': 'helper_tools', 'text': 'لغو زمان\u200cبندی', 'icon': '🚫', 'tone': 'red', 'dynamic': True},
+    {'id': 'hf:sf:offok', 'section': 'helper_tools', 'text': 'تأیید خاموش‌کردن سلف', 'icon': '⚪', 'tone': 'red', 'dynamic': True},
+    {'id': 'hf:sf:offcancel', 'section': 'helper_tools', 'text': 'لغو خاموش‌کردن سلف', 'icon': '↩️', 'tone': 'plain', 'dynamic': True},
     {'id': 'hf:sf:tgl:*', 'section': 'helper_tools', 'text': 'تیک/سکوت/محافظ', 'icon': '⚡', 'tone': 'blue', 'dynamic': True},
     {'id': 'hfmtset:*:*', 'section': 'helper_tools', 'text': 'قالب پیام', 'icon': '🎨', 'tone': 'blue', 'dynamic': True},
     {'id': 'hrtadd:*', 'section': 'helper_tools', 'text': 'افزودن متن پاسخ', 'icon': '➕', 'tone': 'green', 'dynamic': True},

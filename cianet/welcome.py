@@ -375,8 +375,9 @@ def build_panel_caption(name, user_id) -> str:
     راهنما/پشتیبانی دیگری به پیام پنل چسبانده نمی‌شود.
     """
     display_name = str(name or "").strip() or "کاربر"
+    from cianet.miniapp_api import plain_id
     return (
-        f"{display_name} • {user_id}\n\n"
+        f"{display_name} • {plain_id(user_id)}\n\n"
         "پنل مدیریت CiaNet Self ᵛ¹ˑ³\n"
         "گزینه‌های زیر را انتخاب بکن"
     )
@@ -388,7 +389,8 @@ def build_panel_caption_html(name, user_id, lang="fa") -> str:
     نه جمع‌شده) و ایتالیک. نام escape می‌شود."""
     import html as _html
     display_name = _html.escape(str(name or "").strip() or "کاربر")
-    uid = _html.escape(str(user_id if user_id is not None else ""))
+    from cianet.miniapp_api import plain_id
+    uid = _html.escape(plain_id(user_id))
     if lang == "en":
         body = ("CiaNet Self ᵛ¹ˑ³ management panel\n"
                 "Choose an option below")

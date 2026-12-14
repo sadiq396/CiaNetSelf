@@ -97,7 +97,7 @@ def test_format_clear_persian_labels_english_digits():
     detail = APP[APP.index("PAGES.adminUser ="):]
     detail = detail[:detail.index("PAGES.adminTickets")]
     assert "j.role_fa || 'کاربر'" in detail
-    assert "enNum(uid)" in detail and "enNum(j.wallet_balance)" in detail
+    assert "plainId(uid)" in detail and "enNum(j.wallet_balance)" in detail
     assert "faNum(uid" not in detail and "faNum(j.wallet_balance" not in detail
     assert "phone_missing_reason" in detail
     assert "'مخفی'" not in detail

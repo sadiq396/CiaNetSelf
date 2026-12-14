@@ -411,6 +411,35 @@ def _miniapp_path_needs_activation(path: str, method: str = "GET") -> bool:
                for p in _MINIAPP_SELF_CONTROL_PREFIXES)
 
 
+# سلف خاموش (2026-12-14): هیچ قابلیتی در مینی‌اپ کار نمی‌کند —
+# فقط وضعیت/روشن‌کردن دوباره (me + self-toggle)، زبان و تمِ
+# خواندنی (برای رندر صفحه‌ی قفل)، فعال‌سازی و پنل ادمین.
+_MINIAPP_SELF_OFF_ALLOWED = (
+    "/api/miniapp/me",
+    "/api/miniapp/ui-lang",
+    "/api/miniapp/self-toggle",
+    "/api/miniapp/self-login",
+    "/api/miniapp/admin",
+)
+
+
+def _miniapp_path_blocked_when_self_off(path: str,
+                                       method: str = "GET") -> bool:
+    """True یعنی این endpoint وقتی سلف خاموش است باید 403 بگیرد."""
+    path = str(path or "")
+    if not path.startswith("/api/miniapp/"):
+        return False
+    if any(path == p or path.startswith(p + "/")
+           for p in _MINIAPP_SELF_OFF_ALLOWED):
+        return False
+    # خواندن حالت اتصال/تم برای صفحه‌ی قفل لازم است؛ تغییرشان نه.
+    if path in ("/api/miniapp/connection-mode",
+                "/api/miniapp/theme") \
+            and (method or "GET").upper() == "GET":
+        return False
+    return True
+
+
 def _miniapp_admin_ids(m) -> set:
     """Admin/owner Telegram IDs for the Mini App, read LIVE.
 
@@ -531,11 +560,21 @@ def _miniapp_auth(request: Request) -> dict:
         # market, help, redeem and self-login stay open so an inactive
         # user can subscribe, get support and activate.
         _path = getattr(getattr(request, "url", None), "path", "") or ""
+        _method = getattr(request, "method", "GET")
         if not is_admin and _miniapp_path_needs_activation(
-                    _path, getattr(request, "method", "GET")) \
+                    _path, _method) \
                 and not _miniapp_self_logged_in(uid):
             raise HTTPException(
                 403, "سلف هنوز فعال نیست — اول سلف را فعال کن")
+        # سلف خاموش = هیچ قابلیتی کار نمی‌کند (مینی‌اپ/پنل/دستور
+        # یک state مشترک دارند)؛ فقط toggle/status و پنل ادمین.
+        if not is_admin and _miniapp_path_blocked_when_self_off(
+                _path, _method):
+            _state = _miniapp_self_state(uid)
+            if _state["self_logged_in"] and not _state["self_enabled"]:
+                raise HTTPException(
+                    403, "سلف خاموش است — هیچ قابلیتی کار نمی‌کند؛ "
+                         "اول سلف را روشن کن")
         return {"user_id": uid, "user": user, "role": role,
                 "is_admin": bool(is_admin), "is_owner": bool(is_owner),
                 "auth_via": "init_data"}
@@ -2057,8 +2096,10 @@ async def miniapp_send_message(chat_id: int, req: MiniappSendRequest, request: R
 
 @app.get("/api/miniapp/market")
 async def miniapp_market(request: Request):
-    """Crypto market snapshot (plan §6): CoinGecko with 60s cache and
-    Binance fallback. Fails soft — never crashes the panel."""
+    """Crypto market snapshot: shared ~1s server cache +
+    single-flight upstream fetch (safe for 1s frontend polling),
+    CoinGecko with Binance fallback, sparkline per coin.
+    Fails soft — never crashes the panel."""
     _ctx = _miniapp_auth(request)
     return await asyncio.to_thread(_miniapp_api().fetch_market)
 
@@ -2081,17 +2122,22 @@ async def miniapp_weather(request: Request, lat: float = None,
 async def miniapp_weather_search(request: Request, q: str = ""):
     """City search for the weather page (Open-Meteo geocoding)."""
     _ctx = _miniapp_auth(request)
-    return {"ok": True, "results": await asyncio.to_thread(
-        _miniapp_api().search_cities, q)}
+    results = await asyncio.to_thread(_miniapp_api().search_cities, q)
+    return {"ok": True, "results": results,
+            "error_fa": (None if results or len((q or "").strip()) < 2
+                         else "🔎 شهری با این نام پیدا نشد؛ "
+                              "اسم شهر را درست بنویس.")}
 
 
 @app.get("/api/miniapp/hafez")
 async def miniapp_hafez(request: Request):
-    """فال حافظ: فقط API کاربر (formessage.com/api/hafez/fal).
+    """فال حافظ: فقط API کاربر (hafez-dxle.onrender.com/all،
+    لیست کش‌شده سمت سرور؛ هر بار فال تصادفی متفاوت).
 
-    خروجی موفق {ok: True, title, ghazal_no, verses, interpretation,
-    summary, image_base64} و خطا {ok: False, error, verses: []} است؛
-    هیچ منبع جایگزین یا غزل محلی وجود ندارد.
+    خروجی موفق {ok: True, title, ghazal_no, verses: [],
+    interpretation, summary, image_base64} و خطا
+    {ok: False, error, verses: []} است؛ هیچ منبع جایگزین یا
+    غزل محلی وجود ندارد. عکس بنر فقط در مینی‌اپ است.
     """
     _ctx = _miniapp_auth(request)
     from cianet.hafez import fal_image_bytes, fetch_fal

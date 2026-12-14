@@ -213,7 +213,9 @@ def test_market_no_big_card_persian_labels():
 
 
 def test_fal_never_hangs_fallback_with_photo():
-    from cianet.hafez import fal_caption, fal_image_bytes, fetch_fal
+    from cianet.hafez import (_reset_fal_cache, fal_caption,
+                              fal_image_bytes, fetch_fal)
+    _reset_fal_cache()
 
     # فقط یک API: خطا = پیام واضح + تلاش دوباره، نه فال محلی/جایگزین
     def boom(url, timeout):
@@ -224,12 +226,13 @@ def test_fal_never_hangs_fallback_with_photo():
     assert time.time() - t0 < 4.5
     assert fal["ok"] is False and fal["verses"] == []
     assert "دوباره تلاش" in fal["error"]
-    fal = fetch_fal(opener=lambda url, timeout: {
-        "title": "غزل ۹۴ حافظ", "ghazal_no": 94,
+    _reset_fal_cache()
+    fal = fetch_fal(opener=lambda url, timeout: [{
+        "title": "غزل ۹۴ حافظ", "id": 94,
         "verses": ["یوسف گم‌گشته بازآید به کنعان غم مخور",
                    "کلبه احزان شود روزی گلستان غم مخور"],
-        "interpretation": "غم مخور؛ گشایش نزدیک است. صبر کن."})
-    assert fal["ok"] and fal["verses"] and fal["summary"]
+        "interpreter": "غم مخور؛ گشایش نزدیک است. صبر کن."}])
+    assert fal["ok"] and fal["interpretation"] and fal["summary"]
     cap = fal_caption(fal)
     assert "خلاصه فال" in cap and len(cap) <= 1024
     assert not any(y in cap for y in ("1405", "2026-"))

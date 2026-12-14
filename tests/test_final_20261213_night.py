@@ -87,7 +87,7 @@ img = Image.open(io.BytesIO(fal_image_bytes(fal)))
 assert img.size == (720, 277), img.size
 txt = fal_text(fal)
 assert "140" not in txt and "عصر" not in txt and "شب |" not in txt
-assert "خلاصه فال" in txt
+assert "الا یا ایها الساقی" in txt
 
 # ── premium price caption: Persian labels, English digits ────
 rows = [("قیمت دلار", "$1.0005"), ("قیمت تومان", "294,490 تومان"),
