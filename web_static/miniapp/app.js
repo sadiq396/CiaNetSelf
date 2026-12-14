@@ -710,7 +710,9 @@
         var opts = [['USD', 'دلار'], ['AFN', 'افغانی'], ['IRT', 'تومان']];
         items().forEach(function (c) {
           var sym = String(c.symbol || '').toUpperCase();
-          if (sym && c.price_usd) opts.push([sym, (COIN_FA[sym] || c.name || sym) + ' (' + sym + ')']);
+          if (sym && c.price_usd && ['USD', 'AFN', 'IRT'].indexOf(sym) < 0) {
+            opts.push([sym, (COIN_FA[sym] || c.name || sym) + ' (' + sym + ')']);
+          }
         });
         return opts.map(function (o) {
           return '<option value="' + esc(o[0]) + '"' + (o[0] === sel ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
@@ -763,15 +765,16 @@
           esc(sym) + '" aria-label="علاقه‌مندی" aria-pressed="' + on + '">' +
           ICON.star + '</button></div>' +
           '<div class="mkt-mid">' +
-          '<span class="mkt-toman"><b class="js-toman"><span class="tick-arrow">·</span>' +
-          '<span class="js-toman-num">' + enNum(pr.toman, 0) + '</span></b>' +
-          '<small>تومان</small></span>' +
+          '<span class="mkt-usd"><b class="js-usd-big" dir="ltr">' +
+          '<span class="tick-arrow"></span><span class="js-usd">$' +
+          enNum(pr.usd, pr.usd != null && pr.usd < 1 ? 4 : 2) +
+          '</span></b><small>دلار</small></span>' +
           '<span class="mkt-spark js-spark">' + sparkSvg(c) + '</span>' +
           chgPill(c.change_24h) +
           '</div>' +
           '<div class="mkt-boxes">' +
-          '<span class="mkt-box"><small>دلار</small><b dir="ltr" class="js-usd">$' +
-          enNum(pr.usd, pr.usd != null && pr.usd < 1 ? 4 : 2) + '</b></span>' +
+          '<span class="mkt-box"><small>تومان</small><b dir="ltr" class="js-toman-num">' +
+          enNum(pr.toman, 0) + '</b></span>' +
           '<span class="mkt-box"><small>افغانی</small><b dir="ltr">' +
           '<span class="js-afn">' + enNum(pr.afn, pr.afn != null && pr.afn < 100 ? 2 : 0) +
           '</span> <small>AFN</small></b></span>' +
@@ -834,7 +837,10 @@
         var names = { USD: 'دلار', AFN: 'افغانی', IRT: 'تومان' };
         items().forEach(function (c) {
           var sym = String(c.symbol || '').toUpperCase();
-          if (sym && c.price_usd) { val[sym] = c.price_usd; names[sym] = COIN_FA[sym] || c.name || sym; }
+          /* فیات‌ها اسم فارسی خودشان را نگه می‌دارند؛ «US Dollar» نه */
+          if (sym && c.price_usd && ['USD', 'AFN', 'IRT'].indexOf(sym) < 0) {
+            val[sym] = c.price_usd; names[sym] = COIN_FA[sym] || c.name || sym;
+          }
         });
         var from = $('cvFrom').value, to = $('cvTo').value;
         var out = (val[from] && val[to]) ? amt * val[from] / val[to] : null;
@@ -893,7 +899,7 @@
           prev[sym] = c.price_usd;
           var pr = prices(c, fresh);
           var u = row.querySelector('.js-usd'), a = row.querySelector('.js-afn'),
-              t = row.querySelector('.js-toman-num'), b = row.querySelector('.js-toman'),
+              t = row.querySelector('.js-toman-num'), b = row.querySelector('.js-usd-big'),
               arrow = row.querySelector('.tick-arrow'),
               pill = row.querySelector('.js-chg'),
               spark = row.querySelector('.js-spark');
@@ -1007,7 +1013,9 @@
       var b64 = fal && fal.image_base64;
       if (b64) img = /^data:/.test(b64) ? b64 : 'data:image/png;base64,' + b64;
       if (img) return '<img class="fal-img" alt="فال حافظ" src="' + esc(img) + '">';
-      return '<div class="fal-banner">' + WX_ICON.moon + '<b>فال حافظ</b></div>';
+      /* بدون عکس واقعی بنر جدا نمی‌آید؛ کارت فال خودش لوگو دارد و
+         دو کارت «فال حافظ» روی هم نمی‌افتد. */
+      return '';
     }
     function versesOf(fal) {
       var v = fal.verses || fal.poem || fal.text || fal.ghazal || [];
@@ -1628,7 +1636,7 @@
       }).join('') : '<div class="empty">هنوز محاسبه‌ای نیست.</div>';
     }
     view.innerHTML = head('ماشین‌حساب') +
-      '<div class="calc-wrap"><div class="calc-display">' +
+      '<div class="calc-wrap" dir="ltr"><div class="calc-display">' +
       '<button class="calc-back" type="button" id="calcBack" aria-label="حذف رقم آخر">⌫</button>' +
       '<div class="expr" id="calcExpr" dir="ltr"></div>' +
       '<div class="val" id="calcVal" dir="ltr">0</div></div>' +
