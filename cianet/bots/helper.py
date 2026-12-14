@@ -133,12 +133,15 @@ class HelperBot:
 
     @staticmethod
     def _check_panel_owner(data: str, sender_id):
-        """(مجاز؟, route داخلی) — فقط مالک پنل مجاز است."""
+        """(مجاز؟, route داخلی) — مالک پنل (و ادمین/مالک سیستم) مجاز است."""
         owner, inner = HelperBot._decode_owner_callback(data)
         try:
             allowed = owner is not None and int(sender_id) == owner
         except (TypeError, ValueError):
             allowed = False
+        if not allowed and owner is not None and sender_id:
+            # ادمین/مالک سیستم روی پنل خودش یا دیگران قفل نمی‌شود.
+            allowed = HelperBot._is_admin(sender_id)
         return allowed, inner
 
     @staticmethod
@@ -158,8 +161,19 @@ class HelperBot:
         if isinstance(buttons, (list, tuple)):
             return [HelperBot._own_buttons(b, owner_id)
                     for b in buttons]
+        # دو شکل دکمه: telethon قدیمی data/url روی خود دکمه است؛
+        # telethon جدید (>=1.46) آن‌ها را داخل btn.type گذاشته
+        # (InlineButtonTypeCallback.data / InlineButtonTypeUrl.url).
+        # خواندن فقط btn.data یعنی مهر مالک اصلاً نمی‌خورد و قفل
+        # پنل حتی خودِ صاحب پنل را هم رد می‌کرد.
+        btn_type = getattr(buttons, "type", None)
         data = getattr(buttons, "data", None)
-        if data is None or getattr(buttons, "url", None):
+        if data is None and btn_type is not None:
+            data = getattr(btn_type, "data", None)
+        url = getattr(buttons, "url", None)
+        if not url and btn_type is not None:
+            url = getattr(btn_type, "url", None)
+        if data is None or url:
             return buttons
         if isinstance(data, bytes):
             try:
@@ -172,7 +186,14 @@ class HelperBot:
             # ولی اگر بود بدون مهر فرستاده نمی‌شود تا قفل نشکند.
             return buttons
         btn = copy.copy(buttons)
-        btn.data = encoded.encode()
+        if getattr(buttons, "data", None) is not None:
+            btn.data = encoded.encode()
+        elif btn_type is not None and getattr(btn_type, "data", None) is not None:
+            new_type = copy.copy(btn_type)
+            new_type.data = encoded.encode()
+            btn.type = new_type
+        else:
+            btn.data = encoded.encode()
         return btn
 
     @staticmethod

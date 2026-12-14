@@ -411,6 +411,58 @@ def _miniapp_path_needs_activation(path: str, method: str = "GET") -> bool:
                for p in _MINIAPP_SELF_CONTROL_PREFIXES)
 
 
+def _env_file_values(names) -> dict:
+    """Read ONLY the named keys from the known config files, live.
+
+    The panel (uvicorn) service may start without EnvironmentFile, or
+    with stale values, while the bots get their tokens from the config
+    file the owner actually filled in (project/.env, /etc/cianet.env,
+    /etc/selfbot.env, project/cianet.env — and project/.env.example,
+    which on the owner's server holds his real config; it is only
+    READ here, never modified). Without this, Mini App initData was
+    validated against empty/stale tokens and every entry failed with
+    «initData نامعتبر است» even though the bots worked.
+    Values are returned to the caller only — never logged/returned.
+    """
+    wanted = set(names)
+    found = {}
+    for cand in (_PROJECT_DIR / ".env", Path("/etc/cianet.env"),
+                 Path("/etc/selfbot.env"), _PROJECT_DIR / "cianet.env",
+                 _PROJECT_DIR / ".env.example"):
+        try:
+            if not cand.is_file():
+                continue
+            for line in cand.read_text(encoding="utf-8",
+                                       errors="ignore").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, val = line.partition("=")
+                key = key.strip()
+                if key.startswith("export "):
+                    key = key[7:].strip()
+                if key in wanted and key not in found:
+                    val = val.strip().strip('"').strip("'")
+                    if val:
+                        found[key] = val
+        except Exception:
+            pass
+    return found
+
+
+def _miniapp_bot_tokens(m) -> list:
+    """Both bot tokens from every live source (module, env, files)."""
+    tokens = []
+    file_vals = _env_file_values(("ADMIN_BOT_TOKEN", "HELPER_BOT_TOKEN"))
+    for _name in ("ADMIN_BOT_TOKEN", "HELPER_BOT_TOKEN"):
+        for _val in (getattr(m, _name, ""), os.environ.get(_name, ""),
+                     file_vals.get(_name, "")):
+            _val = (_val or "").strip()
+            if _val and _val not in tokens:
+                tokens.append(_val)
+    return tokens
+
+
 def _miniapp_admin_ids(m) -> set:
     """Admin/owner Telegram IDs for the Mini App, read LIVE.
 
@@ -440,7 +492,8 @@ def _miniapp_admin_ids(m) -> set:
     # that hid «پنل ادمین» from the real admin while other owners
     # were recognised. Only the two ID keys are read, never secrets.
     for cand in (_PROJECT_DIR / ".env", Path("/etc/cianet.env"),
-                 Path("/etc/selfbot.env")):
+                 Path("/etc/selfbot.env"), _PROJECT_DIR / "cianet.env",
+                 _PROJECT_DIR / ".env.example"):
         try:
             if not cand.is_file():
                 continue
@@ -470,13 +523,10 @@ def _miniapp_auth(request: Request) -> dict:
         # bot too, so BOTH tokens must validate — checking only the
         # admin token made every helper-bot entry fail with
         # "initData نامعتبر است" and the UI showed fake data.
-        import os as _os
-        _tokens = []
-        for _name in ("ADMIN_BOT_TOKEN", "HELPER_BOT_TOKEN"):
-            for _val in (getattr(m, _name, ""), _os.environ.get(_name, "")):
-                _val = (_val or "").strip()
-                if _val and _val not in _tokens:
-                    _tokens.append(_val)
+        # Tokens also read live from the config files: the panel
+        # service may lack EnvironmentFile / hold stale values while
+        # the bots run on the owner's filled-in config file.
+        _tokens = _miniapp_bot_tokens(m)
         user = _miniapp_api().validate_init_data(init_data, _tokens)
         if user is None:
             raise HTTPException(401, "initData نامعتبر است")
@@ -5327,14 +5377,8 @@ def _bot_api_call(token: str, method: str, params: dict):
 
 
 def _admin_bot_token(m) -> str:
-    for val in (getattr(m, "ADMIN_BOT_TOKEN", ""),
-                os.environ.get("ADMIN_BOT_TOKEN", ""),
-                getattr(m, "HELPER_BOT_TOKEN", ""),
-                os.environ.get("HELPER_BOT_TOKEN", "")):
-        val = (val or "").strip()
-        if val:
-            return val
-    return ""
+    tokens = _miniapp_bot_tokens(m)
+    return tokens[0] if tokens else ""
 
 
 @app.get("/api/miniapp/admin/self-backup")

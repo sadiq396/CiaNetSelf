@@ -1551,7 +1551,11 @@ class SaaSBot:
         slots, themed = [], []
         for r, row in enumerate(buttons):
             for c, btn in enumerate(row):
-                bid = route_id.get(getattr(btn, "data", None))
+                _d = getattr(btn, "data", None)
+                if _d is None:  # telethon جدید: data داخل btn.type است
+                    _d = getattr(getattr(btn, "type", None),
+                                 "data", None)
+                bid = route_id.get(_d)
                 if bid and bid in order:
                     slots.append((r, c))
                     themed.append((order[bid], btn))
