@@ -128,9 +128,25 @@ def _install_stubs():
     welcome = types.ModuleType("cianet.welcome")
     welcome.DEFAULT_WELCOME_FRAME = ""
     welcome.build_panel_caption = lambda n, i: f"{n} • {i}"
+    welcome.build_panel_caption_html = lambda n, i, lang="fa": f"{n} • {i}"
     welcome.build_panel_card = lambda *a, **kw: None
     welcome.panel_display_name = lambda f, l=None: f or "کاربر"
     sys.modules["cianet.welcome"] = welcome
+
+    # updater: never hit the real GitHub repo in simulation
+    updater = types.ModuleType("cianet_updater")
+    updater.get_version_info = lambda: {
+        "repo": "https://github.com/sadiq396/CiaNetSelf.git",
+        "branch": "main", "local_commit": None, "remote_commit": None,
+        "update_available": False, "error": "offline in simulation",
+        "pending_commits": [], "update_source_configured": True,
+        "has_local_mods": False, "rolled_back": False,
+        "rolled_back_at": 0, "rollback_reason": "",
+        "last_check": 0, "last_update_at": 0}
+    updater.apply_update = lambda *a, **kw: (
+        False, "❌ به مخزن گیت‌هاب دسترسی نیست")
+    updater.check_for_update = lambda: None
+    sys.modules["cianet_updater"] = updater
 
 
 class FakeEvent:

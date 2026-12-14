@@ -129,12 +129,12 @@ print("test_price_card: PASS")
 
 # ── 4) ᵛ¹ˑ³ caption table: monospace, English digits, 24h stats ──
 cap = core.format_price_caption("USDT", ROWS, candles=flat)
-assert "```text" in cap and "قیمت تومان" in cap and "294,619 تومان" in cap, cap
-assert "آمار 24 ساعته" in cap and "سقف" in cap and "کف" in cap, cap
-assert "حجم معاملات" in cap and "$141.4M" in cap, cap
+assert "```" not in cap and "قیمت:" in cap and "294,619 تومان" in cap, cap
+assert "تغییرات 24 ساعت" in cap and "**تتر** | USDT" in cap and "> **" not in cap, cap
+assert "حجم معاملات" in cap and "141.4M$" in cap, cap
 assert not any("۰" <= ch <= "۹" for ch in cap), cap
 import re as _re
-assert _re.search(r"\d{2}:\d{2}:\d{2} \| 14\d{2}/\d{2}/\d{2}", cap), cap
+assert _re.search(r"^\d{2}:\d{2}:\d{2}$", cap, _re.M), cap
 # black background corners
 assert img.getpixel((2, 2))[0] < 12 and img.getpixel((1277, 717))[0] < 12
-print("test_price_card v1.3 caption: PASS")
+print("test_price_card v1.5 caption: PASS")

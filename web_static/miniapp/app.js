@@ -32,19 +32,23 @@
   try { if (tg) { tg.ready(); tg.expand(); } } catch (e) {}
 
   var $ = function (id) { return document.getElementById(id); };
+  function enNum(n) {  /* اعداد انگلیسی با جداکننده — قالب ادمین/قیمت */
+    if (n == null || n === '' || isNaN(Number(n))) return '—';
+    return Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 });
+  }
+  function enDigits(s) {  /* ارقام فارسی/عربی متن -> انگلیسی */
+    return String(s == null ? '' : s)
+      .replace(/[۰-۹]/g, function (c) { return '۰۱۲۳۴۵۶۷۸۹'.indexOf(c); })
+      .replace(/[٠-٩]/g, function (c) { return '٠١٢٣٤٥٦٧٨٩'.indexOf(c); });
+  }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
   function faNum(n, dec) {
-    if (n == null || n === '' || isNaN(Number(n))) return '—';
-    try {
-      return Number(n).toLocaleString(
-        (window.CiaUI && window.CiaUI.lang === 'en') ? 'en-US' : 'fa-IR', {
-        minimumFractionDigits: dec || 0, maximumFractionDigits: dec == null ? 2 : dec
-      });
-    } catch (e) { return String(n); }
+    /* ارقام همه‌جا انگلیسی، برچسب‌ها فارسی (خواسته مالک) */
+    return enNum(n, dec);
   }
   function enNum(n, dec) {
     if (n == null || n === '' || isNaN(Number(n))) return '—';
@@ -59,8 +63,10 @@
     clearTimeout(t._h); t._h = setTimeout(function () { t.classList.add('hidden'); }, 2800);
   }
   var confirmCb = null;
-  function askConfirm(title, text, cb) {
+  function askConfirm(title, text, cb, yesLabel, noLabel) {
     $('modalTitle').textContent = title; $('modalText').textContent = text;
+    $('modalYes').textContent = yesLabel || 'تأیید';
+    $('modalNo').textContent = noLabel || 'لغو';
     confirmCb = cb; $('modal').classList.remove('hidden');
   }
   $('modalYes').addEventListener('click', function () {
@@ -112,8 +118,8 @@
 
   /* آیکون‌های خطی تک‌رنگ */
   function ic(p) {
-    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-      'stroke-linecap="round" stroke-linejoin="round">' + p + '</svg>';
+    return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + '</svg>';
   }
   var ICON = {
     home: ic('<path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/>'),
@@ -217,6 +223,7 @@
     state.page = page;
     view.classList.toggle('admin-view', isAdminPage(page));
     clearInterval(state.clockTimer); state.clockTimer = null;
+    clearInterval(state.reporterTimer); state.reporterTimer = null;
     renderNav();
     window.scrollTo(0, 0);
     syncTelegramBack();
@@ -232,6 +239,7 @@
     state.page = prev;
     view.classList.toggle('admin-view', isAdminPage(prev));
     clearInterval(state.clockTimer); state.clockTimer = null;
+    clearInterval(state.reporterTimer); state.reporterTimer = null;
     renderNav(); window.scrollTo(0, 0);
     syncTelegramBack();
     (PAGES[prev] || PAGES.home)();
@@ -289,9 +297,9 @@
     return '<div class="provider-footer">ارائه‌دهنده محمدصادق افغان' +
       '<span class="styled">MuhammadSadiq</span></div>';
   }
-  function switchRow(id, title, subText, on) {
+  function switchRow(id, title, subText, on, subId) {
     return '<div class="card switch-row"><span class="grow"><b>' + esc(title) + '</b>' +
-      (subText ? '<small class="muted" style="display:block;margin-top:2px">' + esc(subText) + '</small>' : '') +
+      (subText ? '<small class="muted"' + (subId ? ' id="' + subId + '"' : '') + ' style="display:block;margin-top:2px">' + esc(subText) + '</small>' : '') +
       '</span><span class="switch"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') +
       ' aria-label="' + esc(title) + '"><span class="track"></span><span class="knob"></span></span></div>';
   }
@@ -308,7 +316,7 @@
       }).formatToParts(new Date());
       var o = {}; p.forEach(function (x) { o[x.type] = Number(x.value); });
       var h = hour12 ? (o.hour % 12 || 12) : o.hour;
-      var pad = (window.CiaUI && window.CiaUI.lang === 'en') ? '0' : '۰';
+      var pad = '0';
       return faNum(h, 0).padStart(2, pad) + ':' + faNum(o.minute, 0).padStart(2, pad);
     } catch (e) { return '--:--'; }
   }
@@ -338,7 +346,7 @@
     html += '<button class="clock-strip" type="button" data-go="clock">' +
       '<span>کابل <b id="ckKabul">' + clockText('Asia/Kabul') + '</b></span>' +
       '<span>تهران <b id="ckTehran">' + clockText('Asia/Tehran') + '</b></span>' +
-      '<span class="fmt">۲۴ ساعته</span></button>';
+      '<span class="fmt">24 ساعته</span></button>';
     html += '<div class="panel-card"><div class="shade"></div>' +
       '<div class="ava" id="cardAva">' + avatarInner(me, name) + '</div>' +
       '<div class="plate"><b>' + esc(name) + '</b><span>' +
@@ -348,6 +356,10 @@
       '<div class="stat"><b>' + (me.self_logged_in ? 'فعال' : 'غیرفعال') + '</b><small>وضعیت سلف</small></div>' +
       '<div class="stat"><b>' + (sub.active ? faNum(sub.days_left, 0) + ' روز' : '—') + '</b><small>اشتراک</small></div>' +
       '<div class="stat"><b>' + faNum(me.wallet_balance, 0) + '</b><small>موجودی کیف پول</small></div></div>';
+    if (me.self_logged_in) {
+      var selfOn = !!(me.self_enabled != null ? me.self_enabled : me.self_running);
+      html += switchRow('homeSelfOn', 'سلف', selfOn ? 'روشن است — دستورها و قابلیت‌ها کار می‌کنند' : 'خاموش است — دستورهای سلف اجرا نمی‌شوند', selfOn, 'homeSelfState');
+    }
     html += row(ICON.wallet, 'gold', 'موجودی من', 'کیف پول، خرید اشتراک و کد هدیه', 'wallet');
     html += row(ICON.bolt, 'green', 'سلف', 'روشن/خاموش، قالب پیام، حضور و ترجمه', 'self');
     html += row(ICON.clock, 'purple', 'ساعت سلف', 'تایم کابل/تهران، فونت ساعت و ترجمه', 'clock');
@@ -359,6 +371,20 @@
     html += providerFooter();
     view.innerHTML = html;
     wireRows(); wireActivate();
+    var homeSelf = $('homeSelfOn');
+    if (homeSelf) homeSelf.addEventListener('change', function (e) {
+      var want = e.target.checked;
+      e.target.disabled = true;
+      api('/api/miniapp/self-toggle', { method: 'POST', body: { enabled: want } })
+        .then(function () {
+          e.target.disabled = false;
+          if (state.me) { state.me.self_enabled = want; state.me.self_running = want; }
+          var st = $('homeSelfState');
+          if (st) st.textContent = want ? 'روشن است — دستورها و قابلیت‌ها کار می‌کنند' : 'خاموش است — دستورهای سلف اجرا نمی‌شوند';
+          toast(want ? 'سلف روشن شد' : 'سلف خاموش شد');
+        })
+        .catch(function (err) { e.target.disabled = false; e.target.checked = !want; toast(err.message); });
+    });
     state.clockTimer = setInterval(function () {
       var k = $('ckKabul'), t = $('ckTehran');
       if (k) k.textContent = clockText('Asia/Kabul');
@@ -389,14 +415,19 @@
       if (me && me.user_id) me._verified = true;
       state.me = me;
       view.innerHTML = head('کنترل سلف') +
-        switchRow('selfOn', 'سلف روشن باشد', me.self_logged_in ? 'سلف فعال است' : 'سلف هنوز فعال نشده',
-          !!(me.self_enabled != null ? me.self_enabled : me.self_running)) +
+        switchRow('selfOn', 'سلف', !me.self_logged_in ? 'سلف هنوز فعال نشده — اول از ربات اصلی فعالش کن'
+            : ((me.self_enabled != null ? me.self_enabled : me.self_running) ? 'روشن است' : 'خاموش است'),
+          !!(me.self_enabled != null ? me.self_enabled : me.self_running), 'selfOnState') +
         (me.self_logged_in ? '' :
           '<button class="btn primary block" type="button" data-go="login">فعال‌سازی سلف</button>');
       wireBack(); wireRows();
       $('selfOn').addEventListener('change', function (e) {
         api('/api/miniapp/self-toggle', { method: 'POST', body: { enabled: e.target.checked } })
-          .then(function () { toast(e.target.checked ? 'سلف روشن شد' : 'سلف خاموش شد'); })
+          .then(function () {
+            if (state.me) { state.me.self_enabled = e.target.checked; state.me.self_running = e.target.checked; }
+            var st = $('selfOnState'); if (st) st.textContent = e.target.checked ? 'روشن است' : 'خاموش است';
+            toast(e.target.checked ? 'سلف روشن شد' : 'سلف خاموش شد');
+          })
           .catch(function (err) { e.target.checked = !e.target.checked; toast(err.message); });
       });
     });
@@ -488,7 +519,7 @@
     }).then(function (j) {
       var fonts = arr(j, ['fonts']);
       view.innerHTML = head('ساعت سلف') +
-        '<div class="card center"><b>🕐 تایم</b><p class="muted">ساعت کابل و تهران، فونت ساعت و قالب ۱۲/۲۴ همین‌جا داخل ساعت سلف است.</p></div>' +
+        '<div class="card center"><b>تایم</b><p class="muted">ساعت کابل و تهران، فونت ساعت و قالب 12/24 همین‌جا داخل ساعت سلف است.</p></div>' +
         '<div class="stat-grid" style="grid-template-columns:1fr 1fr">' +
         '<div class="stat"><b id="bigKabul">' + clockText('Asia/Kabul', j.hour12) + '</b><small>افغانستان — کابل</small></div>' +
         '<div class="stat"><b id="bigTehran">' + clockText('Asia/Tehran', j.hour12) + '</b><small>ایران — تهران</small></div></div>' +
@@ -499,8 +530,8 @@
         '<button type="button" data-v="kabul" class="' + (j.base === 'kabul' ? 'active' : '') + '">افغانستان — کابل</button>' +
         '<button type="button" data-v="tehran" class="' + (j.base !== 'kabul' ? 'active' : '') + '">ایران — تهران</button></div>' +
         '<h2 class="sec">قالب ساعت</h2><div class="seg" id="ckHour">' +
-        '<button type="button" data-v="0" class="' + (!j.hour12 ? 'active' : '') + '">۲۴ ساعته</button>' +
-        '<button type="button" data-v="1" class="' + (j.hour12 ? 'active' : '') + '">۱۲ ساعته</button></div>' +
+        '<button type="button" data-v="0" class="' + (!j.hour12 ? 'active' : '') + '">24 ساعته</button>' +
+        '<button type="button" data-v="1" class="' + (j.hour12 ? 'active' : '') + '">12 ساعته</button></div>' +
         (fonts.length
           ? '<h2 class="sec">فونت رقم‌های ساعت</h2><div class="font-grid" id="ckFonts">' +
             fonts.map(function (f) {
@@ -557,7 +588,7 @@
 
   /* ── بازار و مبدل ──
      چیدمان تمیز: لوگو | نام و نماد و قیمت دلار/افغانی | قیمت تومان و
-     تغییر ۲۴ ساعته | ستاره علاقه‌مندی. یوزرنیم ربات داخل مینی‌اپ
+     تغییر 24 ساعته | ستاره علاقه‌مندی. یوزرنیم ربات داخل مینی‌اپ
      هیچ‌جا نشان داده نمی‌شود. */
   var COIN_FA = {
     BTC: 'بیت‌کوین', ETH: 'اتریوم', USDT: 'تتر', TON: 'تون‌کوین', TRX: 'ترون',
@@ -585,72 +616,30 @@
                  (String(b.symbol || '').toUpperCase() === 'USDT' ? 1 : 0);
         });
       }
+      function convOptions(sel) {
+        var opts = [['USD', 'دلار'], ['AFN', 'افغانی'], ['IRT', 'تومان']];
+        items().forEach(function (c) {
+          var sym = String(c.symbol || '').toUpperCase();
+          if (sym && c.price_usd) opts.push([sym, (COIN_FA[sym] || c.name || sym) + ' (' + sym + ')']);
+        });
+        return opts.map(function (o) {
+          return '<option value="' + esc(o[0]) + '"' + (o[0] === sel ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+        }).join('');
+      }
       view.innerHTML = head('بازار') +
         '<div class="market-head"><div class="market-title">' +
         '<h2 class="sec">قیمت لحظه‌ای ارز دیجیتال ' +
         '<span class="live-dot"></span><span class="live-txt">زنده</span></h2></div>' +
         '<button class="chip fav-only" type="button" id="favOnly" aria-pressed="false">فقط علاقه‌مندی‌ها</button></div>' +
-        '<div id="btcHero"></div>' +
-        '<div class="field"><label>مبدل ارز</label><div class="conv-row">' +
-        '<input class="input" id="cvAmt" inputmode="decimal" value="100">' +
-        '<select class="input" id="cvFrom">' +
-        '<option value="USD">دلار</option><option value="AFN">افغانی</option><option value="IRT">تومان</option></select>' +
-        '<select class="input" id="cvTo">' +
-        '<option value="AFN">افغانی</option><option value="USD">دلار</option><option value="IRT">تومان</option></select>' +
+        '<div class="field"><label>مبدل ارز — دلار، افغانی، تومان و کریپتو</label><div class="conv-row">' +
+        '<input class="input" id="cvAmt" inputmode="decimal" value="100" aria-label="مبلغ">' +
+        '<select class="input" id="cvFrom" aria-label="از ارز">' + convOptions('USD') + '</select>' +
+        '<button class="btn ghost small conv-swap" type="button" id="cvSwap" aria-label="جابه‌جایی جهت تبدیل">' + ICON.swap + '</button>' +
+        '<select class="input" id="cvTo" aria-label="به ارز">' + convOptions('AFN') + '</select>' +
         '</div><div class="card center" id="cvOut" style="margin-top:9px"><b>—</b></div></div>' +
         '<div id="coinList"></div>' +
         '<p class="muted center" id="mktUpdated"></p>';
       wireBack();
-      function sparkSvg(points, up) {
-        var pts = (points || []).filter(function (x) { return x != null; });
-        if (pts.length < 2) return '';
-        var min = Math.min.apply(null, pts), max = Math.max.apply(null, pts);
-        var span = (max - min) || 1;
-        var coords = pts.map(function (v, i) {
-          return (i / (pts.length - 1) * 320).toFixed(1) + ',' +
-            (64 - (v - min) / span * 54).toFixed(1);
-        }).join(' ');
-        var col = up ? 'var(--green)' : 'var(--red)';
-        return '<svg class="hero-chart" viewBox="0 0 320 72" preserveAspectRatio="none">' +
-          '<polyline points="' + coords + '" fill="none" stroke="' + col +
-          '" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/></svg>';
-      }
-      function renderHero() {
-        var btc = items().filter(function (c) {
-          return String(c.symbol).toUpperCase() === 'BTC';
-        })[0];
-        var el = $('btcHero'); if (!el) return;
-        if (!btc || btc.price_usd == null) { el.innerHTML = ''; return; }
-        var ch = btc.change_24h, up = ch == null || ch >= 0;
-        var dir = ticks.BTC;
-        var hist = (btc.sparkline_7d || []).concat(
-          ticks._btcHist || []);
-        el.innerHTML = '<div class="card hero-coin' +
-          (dir ? ' tick-' + dir : '') + '">' +
-          '<div class="hero-top">' +
-          (btc.image ? '<img class="coin-logo" src="' + esc(btc.image) +
-            '" alt="" onerror="this.remove()">' : '') +
-          '<span class="grow"><b>بیت‌کوین</b> <span class="coin-sym">BTC</span>' +
-          '<small class="coin-sub">قیمت زنده • تومان / دلار / افغانی</small></span>' +
-          (ch == null ? '' : '<span class="chg ' + (up ? 'up' : 'down') + '">' +
-            (up ? '▲ +' : '▼ −') + faNum(Math.abs(ch), 2) + '٪</span>') +
-          '</div>' +
-          '<div class="hero-price' + (dir ? ' ' + dir : '') + '" dir="ltr">' +
-          enNum(btc.price_toman, 0) + ' <small>IRT</small></div>' +
-          '<div class="hero-sub" dir="ltr">$' + enNum(btc.price_usd, 2) + ' • ' +
-          enNum(btc.price_afn, 0) + ' AFN' +
-          (dir ? ' • ' + (dir === 'up' ? '▲ بالا رفت' : '▼ پایین آمد') : '') +
-          '</div>' + sparkSvg(hist.slice(-60), up) +
-          '<div class="hero-stats" dir="ltr">' +
-          '<span><small>24h Change</small><b class="' + (up ? 'up' : 'down') + '">' +
-          (ch == null ? '—' : (ch >= 0 ? '+' : '') + enNum(ch, 2) + '%') + '</b></span>' +
-          '<span><small>24h High</small><b>$' + enNum(btc.high_24h, 2) + '</b></span>' +
-          '<span><small>24h Low</small><b>$' + enNum(btc.low_24h, 2) + '</b></span>' +
-          '<span><small>Volume</small><b>' + (btc.volume_24h == null ? '—' :
-            '$' + enNum(btc.volume_24h >= 1e9 ? btc.volume_24h / 1e9 :
-                         btc.volume_24h / 1e6, 2) +
-            (btc.volume_24h >= 1e9 ? 'B' : 'M')) + '</b></span></div></div>';
-      }
       function coinRow(c) {
         var sym = String(c.symbol || '').toUpperCase();
         var ch = c.change_24h, usd = c.price_usd;
@@ -659,20 +648,32 @@
         var afn = c.price_afn != null ? c.price_afn
           : (usd != null && j.usd_to_afn ? usd * j.usd_to_afn : null);
         var on = !!favs[sym], dir = ticks[sym];
+        function usdFmt(v) { return v == null ? '—' : '$' + enNum(v, v < 1 ? 4 : 2); }
+        function volFmt(v) {
+          if (v == null) return '—';
+          if (v >= 1e9) return '$' + enNum(v / 1e9, 2) + 'B';
+          if (v >= 1e6) return '$' + enNum(v / 1e6, 2) + 'M';
+          return '$' + enNum(v, 0);
+        }
         return '<div class="coin' + (dir ? ' tick-' + dir : '') + '">' +
           (c.image ? '<img class="coin-logo" src="' + esc(c.image) + '" alt="" loading="lazy" onerror="this.outerHTML=\'<span class=coin-fallback>' + esc(sym || '?') + '</span>\'">'
                    : '<span class="coin-fallback">' + esc(sym || '?') + '</span>') +
           '<span class="coin-main"><span class="coin-name"><b>' +
           esc(COIN_FA[sym] || c.name || sym) + '</b>' +
           '<span class="coin-sym">' + esc(sym) + '</span></span>' +
-          '<small class="coin-sub" dir="ltr">$' + enNum(usd, usd != null && usd < 1 ? 4 : 2) +
-          ' • ' + enNum(afn, afn != null && afn < 100 ? 2 : 0) + ' AFN</small></span>' +
+          '<small class="coin-sub"><span dir="ltr">$' + enNum(usd, usd != null && usd < 1 ? 4 : 2) +
+          '</span> • <span dir="ltr">' + enNum(afn, afn != null && afn < 100 ? 2 : 0) + '</span> <span>افغانی</span></small>' +
+          '<small class="coin-detail">تغییرات 24 ساعته: ' +
+          (ch == null ? '—' : '<span dir="ltr" class="' + (ch >= 0 ? 'up' : 'down') + '">' + (ch >= 0 ? '+' : '−') + enNum(Math.abs(ch), 2) + '%</span>') +
+          ' • سقف <span dir="ltr">' + usdFmt(c.high_24h) + '</span>' +
+          ' • کف <span dir="ltr">' + usdFmt(c.low_24h) + '</span>' +
+          ' • حجم معاملات <span dir="ltr">' + volFmt(c.volume_24h) + '</span></small></span>' +
           '<span class="coin-price"><b class="' + (dir || '') + '">' +
-          (dir ? (dir === 'up' ? '▲ ' : '▼ ') : '') + enNum(toman, 0) +
-          ' <small>IRT</small></b>' +
+          '<span class="tick-arrow">' + (dir === 'up' ? '▲' : dir === 'down' ? '▼' : '·') + '</span>' + enNum(toman, 0) +
+          ' <small>تومان</small></b>' +
           (ch == null ? '<span class="chg">—</span>'
             : '<span class="chg ' + (ch >= 0 ? 'up' : 'down') + '">' +
-            (ch >= 0 ? '▲ +' : '▼ −') + faNum(Math.abs(ch), 2) + '٪</span>') +
+            (ch >= 0 ? '▲ +' : '▼ −') + enNum(Math.abs(ch), 2) + '%</span>') +
           '</span>' +
           '<button class="fav-star' + (on ? ' on' : '') + '" type="button" data-fav="' +
           esc(sym) + '" aria-label="علاقه‌مندی" aria-pressed="' + on + '">' +
@@ -685,7 +686,10 @@
         var el = $('coinList'); if (!el) return;
         el.innerHTML = list.length ? list.map(coinRow).join('')
           : '<div class="empty">' + (items().length
-              ? 'کوین ستاره‌داری نیست.' : 'قیمت‌ها فعلا در دسترس نیست.') + '</div>';
+              ? 'کوین ستاره‌داری نیست.'
+              : 'قیمت‌ها فعلا در دسترس نیست.<br><button class="btn ghost small" type="button" id="mktRetry">تلاش دوباره</button>') + '</div>';
+        var mr = $('mktRetry');
+        if (mr) mr.addEventListener('click', function () { PAGES.market(); });
         Array.prototype.forEach.call(el.querySelectorAll('[data-fav]'), function (b) {
           b.addEventListener('click', function () {
             var sym = b.dataset.fav, was = !!favs[sym];
@@ -708,21 +712,30 @@
         var upd = $('mktUpdated');
         if (upd && j.updated_at) {
           upd.textContent = 'آخرین به‌روزرسانی: ' +
-            new Date(j.updated_at * 1000).toLocaleTimeString('fa-IR');
+            new Date(j.updated_at * 1000).toLocaleTimeString('en-GB');
         }
       }
       function convert() {
         if (!$('cvAmt')) return;
-        var amt = parseFloat(String($('cvAmt').value).replace(/[^\d.]/g, '')) || 0;
-        var rates = { USD: 1, IRT: j.usd_to_toman || 0, AFN: j.usd_to_afn || 0 };
-        var from = $('cvFrom').value, to = $('cvTo').value;
-        var out = (rates[from] && rates[to]) ? amt / rates[from] * rates[to] : null;
+        var amt = parseFloat(enDigits(String($('cvAmt').value)).replace(/[^\d.]/g, '')) || 0;
+        /* ارزش هر واحد به دلار: فیات از نرخ دلار، کریپتو از قیمت دلاری کوین */
+        var val = { USD: 1,
+          AFN: j.usd_to_afn ? 1 / j.usd_to_afn : 0,
+          IRT: j.usd_to_toman ? 1 / j.usd_to_toman : 0 };
         var names = { USD: 'دلار', AFN: 'افغانی', IRT: 'تومان' };
+        items().forEach(function (c) {
+          var sym = String(c.symbol || '').toUpperCase();
+          if (sym && c.price_usd) { val[sym] = c.price_usd; names[sym] = COIN_FA[sym] || c.name || sym; }
+        });
+        var from = $('cvFrom').value, to = $('cvTo').value;
+        var out = (val[from] && val[to]) ? amt * val[from] / val[to] : null;
+        var dec = out == null ? 0 : (out !== 0 && Math.abs(out) < 1 ? 6 : Math.abs(out) < 100 ? 2 : 0);
         $('cvOut').innerHTML = out == null ? '<b>نرخ در دسترس نیست</b>'
-          : '<b dir="ltr">' + enNum(amt) + ' ' + names[from] + ' = ' +
-            enNum(out, out < 1 ? 4 : 0) + ' ' + names[to] + '</b>';
+          : '<b><span dir="ltr">' + enNum(amt, amt % 1 ? 2 : 0) + '</span> ' + esc(names[from] || from) +
+            ' = <span dir="ltr">' + enNum(out, dec) +
+            '</span> ' + esc(names[to] || to) + '</b>';
       }
-      function paint() { renderHero(); renderCoins(); convert(); }
+      function paint() { renderCoins(); convert(); }
       items().forEach(function (c) {
         prev[String(c.symbol).toUpperCase()] = c.price_usd;
       });
@@ -737,7 +750,11 @@
         $(id).addEventListener('input', convert);
         $(id).addEventListener('change', convert);
       });
-      /* بازار زنده: هر ۵ ثانیه قیمت واقعی تازه (کش سرور ۱۵ ثانیه)؛
+      $('cvSwap').addEventListener('click', function () {
+        var f = $('cvFrom').value; $('cvFrom').value = $('cvTo').value; $('cvTo').value = f;
+        convert();
+      });
+      /* بازار زنده: هر 5 ثانیه قیمت واقعی تازه (کش سرور 15 ثانیه)؛
          جهت حرکت هر کوین سبز/قرمز چشمک می‌زند و مبدل هم‌گام می‌شود. */
       if (state.marketTimer) clearInterval(state.marketTimer);
       state.marketTimer = setInterval(function () {
@@ -746,7 +763,7 @@
         }
         apiSoft('/api/miniapp/market', null).then(function (fresh) {
           if (!fresh || !arr(fresh, ['items']).length) return;
-          ticks = { _btcHist: ticks._btcHist || [] };
+          ticks = {};
           arr(fresh, ['items']).forEach(function (c) {
             var sym = String(c.symbol || '').toUpperCase();
             if (prev[sym] != null && c.price_usd != null &&
@@ -754,10 +771,6 @@
               ticks[sym] = c.price_usd > prev[sym] ? 'up' : 'down';
             }
             if (c.price_usd != null) prev[sym] = c.price_usd;
-            if (sym === 'BTC' && c.price_usd != null) {
-              ticks._btcHist.push(c.price_usd);
-              ticks._btcHist = ticks._btcHist.slice(-30);
-            }
           });
           j = fresh; state.market = j;
           paint();
@@ -769,7 +782,7 @@
   /* ── ابزارها ── */
   PAGES.tools = function () {
     view.innerHTML = head('ابزارها') +
-      row(ICON.clock, 'purple', 'تایم', 'ساعت کابل/تهران، فونت ساعت و قالب ۱۲/۲۴', 'clock') +
+      row(ICON.clock, 'purple', 'ساعت و زمان', 'ساعت کابل و تهران، فونت ساعت و قالب 12/24', 'clock') +
       row(ICON.cloud, 'blue', 'آب‌وهوا', 'جستجوی شهر و موقعیت من', 'weather') +
       row(ICON.star, 'gold', 'فال حافظ', 'غزل و تعبیر فال', 'hafez') +
       row(ICON.bolt, 'green', 'تست سرعت اینترنت', 'پینگ، دانلود، آپلود و امنیت آی‌پی', 'speedTest') +
@@ -778,8 +791,8 @@
       row(ICON.copy, 'blue', 'کپی محتوا', 'لینک را بده، کپی به پیوی ربات', 'copy') +
       row(ICON.trash, 'red', 'حذف پیام‌هام', 'حذف پیام‌های خودت از هر چت', 'deleteMy') +
       row(ICON.trash, 'red', 'پاکسازی حذف‌شده‌ها', 'حذف چت‌ها و مخاطب‌های حساب حذف‌شده', 'deletedCleanup') +
-      row(ICON.send, 'red', 'حذف کانال‌های بی‌فعالیت', 'خروج از کانال‌هایی که ۲ ماه فعالیت نداشتند', 'inactiveChannels') +
-      row(ICON.users, 'red', 'حذف گروه‌های بی‌فعالیت', 'خروج از گروه‌هایی که ۲ ماه فعالیت نداشتند', 'inactiveGroups') +
+      row(ICON.send, 'red', 'حذف کانال‌های بی‌فعالیت', 'خروج از کانال‌هایی که 2 ماه فعالیت نداشتند', 'inactiveChannels') +
+      row(ICON.users, 'red', 'حذف گروه‌های بی‌فعالیت', 'خروج از گروه‌هایی که 2 ماه فعالیت نداشتند', 'inactiveGroups') +
       row(ICON.eyeOff, '', 'ضدحذف و ضدویرایش', 'نگهبان پیام‌های پیوی و گروه', 'tracker') +
       row(ICON.users, '', 'دوست و دشمن', 'متن‌های پاسخ قابل ویرایش', 'replyTexts') +
       row(ICON.clock, '', 'پاسخ آفلاین', 'متن‌های پاسخ وقتی آفلاینی', 'offline') +
@@ -825,14 +838,14 @@
 
   /* ── فال حافظ: عکس کارت + شعر + خلاصه ── */
   PAGES.hafez = function () {
-    function render(fal, taken) {
+    function render(fal, taken, errText) {
       view.innerHTML = head('فال حافظ') +
         (taken
           ? (fal.image_base64
               ? '<img class="fal-img" alt="فال حافظ" src="data:image/png;base64,' +
                 fal.image_base64 + '">'
-              : '') +
-            '<div class="card fal-card"><div class="fal-orb">🔮</div>' +
+              : '<div class="fal-banner">' + WX_ICON.moon + '<b>فال حافظ</b></div>') +
+            '<div class="card fal-card"><div class="fal-orb">' + WX_ICON.moon + '</div>' +
             '<h2>فال حافظ</h2><div class="fal-title">' + esc(fal.title || 'غزل حافظ') + '</div>' +
             '<div class="fal-rule"></div>' +
             (fal.verses || []).map(function (v) {
@@ -844,21 +857,25 @@
               ? '<div class="fal-interp"><b>تعبیر فال</b><br>' +
                 esc(fal.interpretation) + '</div>' : '') +
             '</div>'
-          : '<div class="card fal-card"><div class="fal-orb">🔮</div>' +
-            '<h2>فال حافظ</h2><p class="muted">نیت کن و فال بگیر</p></div>') +
+          : '<div class="card fal-card"><div class="fal-orb">' + WX_ICON.moon + '</div>' +
+            '<h2>فال حافظ</h2><p class="muted">' +
+            esc(errText || 'نیت کن و فال بگیر') + '</p></div>') +
         '<button class="btn primary block" type="button" id="falGo">' +
-        (taken ? 'فال دیگر' : 'گرفتن فال') + '</button>' +
+        (taken ? 'فال دیگر' : (errText ? 'تلاش دوباره' : 'گرفتن فال')) + '</button>' +
         '<p class="muted center">دستور در هر چت: <span class="cmd" data-copy=".فال حافظ">.فال حافظ</span></p>' +
         providerFooter();
       wireBack(); wireCopy();
       $('falGo').addEventListener('click', function () {
         $('falGo').disabled = true;
         $('falGo').textContent = 'در حال گرفتن فال…';
-        apiSoft('/api/miniapp/hafez', null).then(function (j) {
-          if (j && j.verses) render(j, true);
-          else { toast('فال فعلا در دسترس نیست'); render(null, false); }
+        Promise.race([apiSoft('/api/miniapp/hafez', null),
+          new Promise(function (res) {
+            setTimeout(function () { res(null); }, 12000);
+          })]).then(function (j) {
+          if (j && j.ok && j.verses && j.verses.length) render(j, true);
+          else { var msg = (j && j.error) || 'فال حافظ فعلاً در دسترس نیست؛ چند لحظه بعد دوباره تلاش کن.'; toast(msg); render(null, false, msg); }
         }).catch(function (e) {
-          if (!state.authError) { toast(e.message); render(null, false); }
+          if (!state.authError) { var msg2 = 'فال حافظ فعلاً در دسترس نیست؛ چند لحظه بعد دوباره تلاش کن.'; toast(msg2); render(null, false, msg2); }
         });
       });
     }
@@ -885,37 +902,95 @@
     }).join('') + '</div>';
   }
 
+
+  /* آیکون‌های آب‌وهوا: خطی نازک تک‌رنگ، بدون ایموجی رنگی. */
+  function wxSvg(paths) {
+    return '<svg class="wx-svg" viewBox="0 0 24 24" fill="none" ' +
+      'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" ' +
+      'stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
+  }
+  var WX_CLOUD = '<path d="M6.5 18a4 4 0 1 1 .6-7.96A5.5 5.5 0 0 1 17.8 8.6 4.5 4.5 0 0 1 18 18z"/>';
+  var WX_ICON = {
+    sun: wxSvg('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5 5l1.7 1.7M17.3 17.3L19 19M19 5l-1.7 1.7M6.7 17.3L5 19"/>'),
+    moon: wxSvg('<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>'),
+    partly: wxSvg('<circle cx="8" cy="8" r="3.2"/><path d="M8 2.2v1.8M2.2 8h1.8M4 4l1.3 1.3M12 4l-1.3 1.3"/><path d="M10 20.5a3.6 3.6 0 1 1 .5-7.16A5 5 0 0 1 20.2 15 4 4 0 0 1 19.5 20.5z"/>'),
+    cloud: wxSvg(WX_CLOUD),
+    fog: wxSvg(WX_CLOUD + '<path d="M5 20.6h14M8 22.8h8"/>'),
+    rain: wxSvg(WX_CLOUD + '<path d="M8.5 20.5l-.8 2M12.5 20.5l-.8 2M16.5 20.5l-.8 2"/>'),
+    snow: wxSvg(WX_CLOUD + '<path d="M8.5 20.8h.01M12.5 20.8h.01M16.5 20.8h.01M10.5 23h.01M14.5 23h.01"/>'),
+    thunder: wxSvg(WX_CLOUD + '<path d="M12.5 17.5 10 21h3l-1.5 2.5"/>')
+  };
+  function wxIconFor(cond, isDay) {
+    cond = String(cond || '');
+    if (cond === 'clear-night') return WX_ICON.moon;
+    if (cond === 'clear') return isDay === 0 ? WX_ICON.moon : WX_ICON.sun;
+    if (cond === 'mainly-clear' || cond === 'partly-cloudy')
+      return isDay === 0 ? WX_ICON.moon : WX_ICON.partly;
+    if (cond === 'fog') return WX_ICON.fog;
+    if (/thunder/.test(cond)) return WX_ICON.thunder;
+    if (/snow/.test(cond)) return WX_ICON.snow;
+    if (/rain|drizzle|shower/.test(cond)) return WX_ICON.rain;
+    return WX_ICON.cloud;
+  }
+
   PAGES.weather = function () {
     view.innerHTML = head('آب‌وهوا') +
       '<div class="flex search"><input class="input" id="wQ" placeholder="جستجوی شهر… مثلا هرات">' +
       '<button class="btn primary" type="button" id="wGo">جستجو</button></div>' +
-      '<button class="btn ghost block" type="button" id="wLoc">📍 موقعیت من</button>' +
+       '<div class="wx-loc-row"><button class="btn ghost small" type="button" id="wLoc">' + ICON.pin + ' موقعیت من</button></div>' +
       '<div id="wOut"><div class="loading"><div class="spin"></div></div></div>';
     wireBack();
     function placeCard(p) {
       var cur = p.current || p;
       var temp = cur.temp_c != null ? cur.temp_c
         : (cur.temp != null ? cur.temp : cur.temperature);
+      var feels = p.feels_c != null ? p.feels_c : cur.feels_c;
+      var hum = p.humidity != null ? p.humidity : cur.humidity;
+      var wind = p.wind_kmh != null ? p.wind_kmh : cur.wind;
+      var city = p.name_fa || p.name || p.city || '';
+      var where = [p.region, p.country].filter(function (x) { return x && x !== city; }).join('، ');
+      var desc = p.desc_fa || cur.desc_fa || cur.condition_fa || '';
+      if (p.is_day === 0 && /آفتابی/.test(desc)) desc = 'آسمان صاف (شب)';
+      var WD = ['یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه', 'شنبه'];
       var fc = (p.forecast || []).map(function (f) {
-        return '<div class="wx-day"><span>' + esc(f.icon || '🌤️') + '</span>' +
-          '<small>' + esc(String(f.date || '').slice(5)) + '</small>' +
-          '<b>' + faNum(f.max_c, 0) + '°</b><small>' + faNum(f.min_c, 0) +
-          '°</small></div>';
+        var wd = f.weekday_fa || (f.date ? WD[new Date(String(f.date).slice(0, 10) + 'T12:00:00').getDay()] : '');
+        return '<div class="wx-day"><b>' + esc(wd || '') +
+          '</b><span class="wx-day-icon">' + wxIconFor(f.condition, 1) +
+          '</span><small>' + esc(f.desc_fa || '') + '</small>' +
+          '<span class="wx-hilo">بیشینه <b dir="ltr">' + enNum(f.max_c, 0) +
+          '°</b></span><span class="wx-hilo">کمینه <b dir="ltr">' +
+          enNum(f.min_c, 0) + '°</b></span></div>';
       }).join('');
-      return '<div class="card wx-card"><div class="wx-top"><b>' +
-        esc(p.name_fa || p.name || p.city || 'شهر') + '</b>' +
-        '<span class="wx-icon">' + esc(p.icon || cur.icon || '🌤️') + '</span></div>' +
-        '<div class="wx-temp">' + faNum(temp, 0) + '°</div>' +
-        '<span class="muted">' +
-        esc(p.desc_fa || cur.desc_fa || cur.condition_fa || cur.condition || '') +
-        (p.feels_c != null ? ' • حس واقعی ' + faNum(p.feels_c, 0) + '°' : '') +
-        ((p.humidity != null ? p.humidity : cur.humidity) != null
-          ? ' • رطوبت ' + faNum(p.humidity != null ? p.humidity : cur.humidity, 0) + '٪' : '') +
-        ((p.wind_kmh != null ? p.wind_kmh : cur.wind) != null
-          ? ' • باد ' + faNum(p.wind_kmh != null ? p.wind_kmh : cur.wind, 0) + ' کیلومتر' : '') +
-        '</span>' + (fc ? '<div class="wx-days">' + fc + '</div>' : '') + '</div>';
+      function stat(label, val) {
+        return '<span class="wx-stat"><small>' + label + '</small><b>' +
+          val + '</b></span>';
+      }
+      return '<div class="card wx-card">' +
+        '<div class="wx-head"><span class="wx-place">' +
+        (city ? '<b class="wx-city">' + esc(city) + '</b>' +
+          (where ? '<small>' + esc(where) + '</small>' : '')
+          : '<b class="wx-city">نام منطقه پیدا نشد</b>' +
+            '<small>شهر را جستجو کن تا دقیق نشان داده شود</small>') +
+        '</span><span class="wx-icon">' +
+        wxIconFor(p.condition || cur.condition, p.is_day) + '</span></div>' +
+        '<div class="wx-temp" dir="ltr">' + enNum(temp, 0) +
+        '<small>°C</small></div>' +
+        '<div class="wx-cond">' + esc(desc) + '</div>' +
+        '<div class="wx-stats">' +
+        ((p.forecast || [])[0] ? stat('بیشینه / کمینه امروز',
+          '<span dir="ltr">' + enNum(p.forecast[0].max_c, 0) + '° / ' +
+          enNum(p.forecast[0].min_c, 0) + '°</span>') : '') +
+        (feels != null ? stat('حس واقعی', '<span dir="ltr">' +
+          enNum(feels, 0) + '°</span>') : '') +
+        (hum != null ? stat('رطوبت', '<span dir="ltr">' +
+          enNum(hum, 0) + '%</span>') : '') +
+        (wind != null ? stat('سرعت باد', '<span dir="ltr">' +
+          enNum(wind, 0) + '</span> کیلومتر بر ساعت') : '') +
+        '</div>' +
+        (fc ? '<div class="wx-fc-title">پیش‌بینی روزهای آینده</div>' +
+          '<div class="wx-days">' + fc + '</div>' : '') + '</div>';
     }
-    function show(j) {
+    function show(j, retryFn) {
       var places = arr(j, ['cities', 'places', 'items']);
       if (!places.length && j && j.city) places = [j.city];
       if (!places.length && j && (j.current || j.temp_c != null || j.temp != null)) places = [j];
@@ -924,7 +999,7 @@
         : '<div class="empty">آب‌وهوا در دسترس نیست. شهر را جستجو کن یا دوباره تلاش کن.' +
           '<br><button class="btn ghost small" type="button" id="wRetry">تلاش دوباره</button></div>';
       var r = $('wRetry');
-      if (r) r.addEventListener('click', loadDefault);
+      if (r) r.addEventListener('click', retryFn || loadDefault);
     }
     function loadDefault() {
       var out = $('wOut');
@@ -933,40 +1008,98 @@
         .catch(function () { show(null); });
     }
     loadDefault();
+    function loadPlace(r, q) {
+      $('wOut').innerHTML = '<div class="loading"><div class="spin"></div>در حال گرفتن آب‌وهوای ' +
+        esc(r.name_fa || r.name || q) + '…</div>';
+      return api('/api/miniapp/weather?lat=' + r.lat + '&lon=' + r.lon +
+        '&name=' + encodeURIComponent(r.name_fa || r.name || q) +
+        '&region=' + encodeURIComponent(r.admin1 || r.region || '') +
+        '&country=' + encodeURIComponent(r.country || ''))
+        .then(function (j) { show(j, function () { loadPlace(r, q); }); })
+        .catch(function (e) {
+          $('wOut').innerHTML = '<div class="empty">' + esc(e.message || 'آب‌وهوا گرفته نشد') +
+            '<br><button class="btn ghost small" type="button" id="wRetry2">تلاش دوباره</button></div>';
+          $('wRetry2').addEventListener('click', function () { loadPlace(r, q); });
+        });
+    }
     function search() {
       var q = $('wQ').value.trim(); if (!q) return;
-      $('wOut').innerHTML = '<div class="loading"><div class="spin"></div></div>';
+      $('wOut').innerHTML = '<div class="loading"><div class="spin"></div>در حال جستجوی شهر…</div>';
       api('/api/miniapp/weather/search?q=' + encodeURIComponent(q)).then(function (j) {
-        var r = arr(j, ['results'])[0];
-        if (!r) { toast('شهر پیدا نشد'); loadDefault(); return; }
-        return api('/api/miniapp/weather?lat=' + r.lat + '&lon=' + r.lon +
-          '&name=' + encodeURIComponent(r.name_fa || r.name || q)).then(show);
-      }).catch(function (e) { toast(e.message); loadDefault(); });
+        var results = arr(j, ['results']);
+        if (!results.length) {
+          $('wOut').innerHTML = '<div class="empty">شهری با این نام پیدا نشد؛ اسم شهر را دقیق‌تر بنویس.' +
+            '<br><button class="btn ghost small" type="button" id="wRetry3">نمایش کابل و تهران</button></div>';
+          $('wRetry3').addEventListener('click', loadDefault);
+          return;
+        }
+        if (results.length === 1) { loadPlace(results[0], q); return; }
+        $('wOut').innerHTML = '<h2 class="sec">شهر موردنظر را انتخاب کن</h2>' +
+          results.slice(0, 8).map(function (r, i) {
+            return '<button class="row" type="button" data-wx="' + i + '">' +
+              '<span class="tile">' + ICON.pin + '</span><span class="grow"><b>' +
+              esc(r.name_fa || r.name || q) + '</b><small>' +
+              esc([r.admin1 || r.region, r.country].filter(Boolean).join('، ')) +
+              '</small></span><span class="chev">‹</span></button>';
+          }).join('');
+        Array.prototype.forEach.call($('wOut').querySelectorAll('[data-wx]'), function (b) {
+          b.addEventListener('click', function () { loadPlace(results[Number(b.dataset.wx)], q); });
+        });
+      }).catch(function (e) {
+        $('wOut').innerHTML = '<div class="empty">' + esc(e.message || 'جستجو انجام نشد') +
+          '<br><button class="btn ghost small" type="button" id="wRetry4">تلاش دوباره</button></div>';
+        $('wRetry4').addEventListener('click', search);
+      });
     }
     $('wGo').addEventListener('click', search);
     $('wQ').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') search();
     });
     $('wLoc').addEventListener('click', function () {
+      var btn = $('wLoc'), out = $('wOut'), done = false;
+      var old = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spin wx-spin"></span> در حال جستجوی موقعیت شما';
+      if (out) out.innerHTML = '<div class="loading"><div class="spin"></div>' +
+        'در حال جستجوی موقعیت شما…</div>';
+      function finish() {
+        if (done) return; done = true;
+        btn.disabled = false; btn.innerHTML = old;
+      }
+      function fail(msg) {
+        finish();
+        if (out) out.innerHTML = '<div class="empty">' + esc(msg) +
+          '<br><button class="btn ghost small" type="button" id="wLocRetry">تلاش دوباره</button></div>';
+        var r = $('wLocRetry');
+        if (r) r.addEventListener('click', function () { btn.click(); });
+        toast(msg);
+      }
       function got(lat, lon) {
-        api('/api/miniapp/weather?lat=' + Number(lat).toFixed(2) +
-            '&lon=' + Number(lon).toFixed(2))
-          .then(show).catch(function (e) { toast(e.message); });
+        api('/api/miniapp/weather?lat=' + Number(lat).toFixed(4) +
+            '&lon=' + Number(lon).toFixed(4))
+          .then(function (j) { finish(); show(j, function () { btn.click(); }); })
+          .catch(function (e) { fail(e.message || 'آب‌وهوا گرفته نشد'); });
       }
       var lm = tg && tg.LocationManager;
       if (lm && lm.getLocation) {
-        lm.init(function () {
-          lm.getLocation(function (loc) {
-            if (loc) got(loc.latitude, loc.longitude);
-            else toast('اجازه موقعیت داده نشد');
+        var timer = setTimeout(function () {
+          fail('موقعیت پیدا نشد؛ اجازه موقعیت را بررسی کن');
+        }, 10000);
+        try {
+          lm.init(function () {
+            lm.getLocation(function (loc) {
+              clearTimeout(timer);
+              if (loc) got(loc.latitude, loc.longitude);
+              else fail('اجازه موقعیت داده نشد');
+            });
           });
-        });
+        } catch (e) { clearTimeout(timer); fail('اجازه موقعیت داده نشد'); }
         return;
       }
-      if (!navigator.geolocation) { toast('موقعیت در این دستگاه در دسترس نیست'); return; }
+      if (!navigator.geolocation) { fail('موقعیت در این دستگاه در دسترس نیست'); return; }
       navigator.geolocation.getCurrentPosition(function (pos) {
         got(pos.coords.latitude, pos.coords.longitude);
-      }, function () { toast('اجازه موقعیت داده نشد'); },
+      }, function () { fail('اجازه موقعیت داده نشد'); },
       { timeout: 10000, maximumAge: 300000 });
     });
   };
@@ -982,7 +1115,7 @@
       '<div class="speed-gauge"><svg viewBox="0 0 200 120">' +
       '<path class="gauge-bg" d="M20 105 A85 85 0 0 1 180 105"/>' +
       '<path class="gauge-fg" id="spArc" d="M20 105 A85 85 0 0 1 180 105"/></svg>' +
-      '<div class="speed-num" id="spNum">۰</div>' +
+      '<div class="speed-num" id="spNum">0</div>' +
       '<div class="muted">مگابیت بر ثانیه</div>' +
       '<div class="pill green" id="spPhase">آماده تست</div></div>' +
       '<div class="speed-stats">' +
@@ -1142,7 +1275,7 @@
         esc((d.flag ? d.flag + ' ' : '') + (d.ip || '—')) + '</div>' +
         '<span class="pill ' + pillCls + '">' +
         esc(d.security_level_fa || d.verdict_fa || '—') +
-        (score == null ? '' : ' • امتیاز امنیت ' + faNum(score, 0) + '/۱۰۰') +
+        (score == null ? '' : ' • امتیاز امنیت ' + faNum(score, 0) + '/100') +
         '</span>' +
         ((d.security_risks_fa || []).length
           ? '<div class="muted" style="margin-top:8px">' +
@@ -1458,7 +1591,7 @@
   function inactivePage(page, kind, title, noun) {
     PAGES[page] = function () {
       view.innerHTML = head(title) +
-        '<p class="muted">' + noun + 'هایی که ۲ ماه (۶۰ روز) هیچ فعالیتی نداشتند پیدا می‌شوند؛ اول اسکن و فهرست با آخرین فعالیت را می‌بینی و فقط بعد از تایید تو از آن‌ها خارج می‌شوی. خروج برگشت ندارد.</p>' +
+        '<p class="muted">' + noun + 'هایی که 2 ماه (60 روز) هیچ فعالیتی نداشتند پیدا می‌شوند؛ اول اسکن و فهرست با آخرین فعالیت را می‌بینی و فقط بعد از تایید تو از آن‌ها خارج می‌شوی. خروج برگشت ندارد.</p>' +
         '<button class="btn primary block" type="button" id="icScan">اسکن کن</button>' +
         '<div id="icOut"><div class="loading"><div class="spin"></div></div></div>';
       wireBack();
@@ -1777,7 +1910,7 @@
     });
   };
 
-  /* ── برابری مینی‌اپ با پنل/دستور: صفحات فاز۲ روی بک‌اند مشترک ──
+  /* ── برابری مینی‌اپ با پنل/دستور: صفحات فاز2 روی بک‌اند مشترک ──
      هر صفحه به همان /api/miniapp/p2/* وصل است که دستور نقطه‌دار و
      دکمه پنل هم از همان جدول‌ها می‌خوانند؛ هیچ state جدا ساخته نمی‌شود. */
   function cmdHint(cmd) {
@@ -2050,8 +2183,8 @@
       api('/api/miniapp/p2/discounts/validate', { method: 'POST', body: { code: code } })
         .then(function (j) {
           $('dcOut').innerHTML = '<div class="card">' + (j.valid
-            ? '✅ کد معتبر است: ' + faNum(j.percent, 0) + '٪ تخفیف'
-            : '❌ ' + esc(j.error || 'کد معتبر نیست')) + '</div>';
+            ? 'کد معتبر است: ' + faNum(j.percent, 0) + '% تخفیف'
+            : '' + esc(j.error || 'کد معتبر نیست')) + '</div>';
         }).catch(function (e) { toast(e.message); });
     });
   };
@@ -2103,7 +2236,7 @@
     loading();
     apiSoft('/api/miniapp/p2/2fa/status', { enabled: false }).then(function (j) {
       view.innerHTML = head('ورود دومرحله‌ای') +
-        '<div class="card center"><b>' + (j.enabled ? '🟢 فعال است' : '⚪ غیرفعال است') +
+        '<div class="card center"><b>' + (j.enabled ? 'فعال است' : 'غیرفعال است') +
         '</b><p class="muted">با اپ Authenticator کد تایید بگیر.</p></div>' +
         '<button class="btn primary block" type="button" id="tfSetup">فعال‌سازی / ساخت کلید</button>' +
         '<div id="tfOut"></div>' +
@@ -2279,8 +2412,8 @@
   PAGES.convertPhoto = function () {
     view.innerHTML = head('تبدیل عکس') +
       '<p class="muted">در تلگرام روی عکس ریپلای بزن و یکی از این دستورها را بفرست؛ خروجی در همان چت می‌آید.</p>' +
-      [['.تبدیل به دایره', 'ویدیوی دایره‌ای ۳ ثانیه‌ای'],
-       ['.تبدیل به استیکر', 'استیکر WEBP سایز ۵۱۲'],
+      [['.تبدیل به دایره', 'ویدیوی دایره‌ای 3 ثانیه‌ای'],
+       ['.تبدیل به استیکر', 'استیکر WEBP سایز 512'],
        ['.تبدیل به گیف', 'گیف متحرک با زوم آرام']].map(function (c) {
         return '<div class="card flex" style="align-items:center"><span style="flex:1"><b>' +
           esc(c[1]) + '</b></span><span class="cmd" data-copy="' + esc(c[0]) + '">' +
@@ -2293,7 +2426,7 @@
     loading();
     apiSoft('/api/miniapp/tabchi', { enabled: false, interval: 5 }).then(function (j) {
       view.innerHTML = head('تبچی') +
-        '<p class="muted">ارسال تکراری کنترل‌شده با فاصله مجاز ۵ تا ۱۴۴۰ دقیقه. اول روی پیام موردنظر ریپلای بزن و «.انتخاب تبچی 10» را بفرست؛ بعد همین‌جا روشن/خاموشش کن — وضعیت با پنل و دستور نقطه‌دار یکی است.</p>' +
+        '<p class="muted">ارسال تکراری کنترل‌شده با فاصله مجاز 5 تا 1440 دقیقه. اول روی پیام موردنظر ریپلای بزن و «.انتخاب تبچی 10» را بفرست؛ بعد همین‌جا روشن/خاموشش کن — وضعیت با پنل و دستور نقطه‌دار یکی است.</p>' +
         switchRow('tbOn', 'تبچی روشن باشد',
           j.has_message ? 'پیام انتخاب شده است' : 'هنوز پیامی انتخاب نشده',
           !!j.enabled) +
@@ -2336,14 +2469,14 @@
   PAGES.games = function () {
     view.innerHTML = head('بازی‌ها') +
       '<p class="muted">بازی‌های تضمینی؛ دستور را در چت خودت بفرست، روی هر دستور بزنی کپی می‌شود.</p>' +
-      cmdCards([['.تاس', 'تاس — همیشه ۶'], ['.دارت', 'دارت — وسط هدف'],
+      cmdCards([['.تاس', 'تاس — همیشه 6'], ['.دارت', 'دارت — وسط هدف'],
         ['.بسکتبال', 'بسکتبال — سه امتیازی'], ['.فوتبال', 'فوتبال — گل'],
-        ['.اسلات', 'اسلات — ۷۷۷']]);
+        ['.اسلات', 'اسلات — 777']]);
     wireBack(); wireCopy();
   };
   PAGES.userBroadcast = function () {
     view.innerHTML = head('ارسال دسته‌جمعی') +
-      '<p class="muted">روی پیام موردنظر ریپلای بزن و دستور را بفرست؛ فقط در Saved Messages یا پیوی خودت کار می‌کند، بین هر ارسال وقفه ضدبن هست و سقف هر بار ۱۰۰۰ چت است.</p>' +
+      '<p class="muted">روی پیام موردنظر ریپلای بزن و دستور را بفرست؛ فقط در Saved Messages یا پیوی خودت کار می‌کند، بین هر ارسال وقفه ضدبن هست و سقف هر بار 1000 چت است.</p>' +
       cmdCards([['.ارسال به پیوی', 'فوروارد به همه پیوی‌های خودت'],
         ['.ارسال به گروه', 'فوروارد به همه گروه‌های خودت']]);
     wireBack(); wireCopy();
@@ -2361,7 +2494,7 @@
         ck = res[3] || {}, tb = res[4] || {};
       function st(label, on) {
         return '<div class="kv"><span>' + esc(label) + '</span><b>' +
-          (on ? '🟢 روشن' : '⚪ خاموش') + '</b></div>';
+          (on ? 'روشن' : 'خاموش') + '</b></div>';
       }
       view.innerHTML = head('وضعیت سلف') +
         '<p class="muted">همان وضعیت مشترک مینی‌اپ، پنل ربات و دستور «.وضعیت».</p>' +
@@ -2521,21 +2654,24 @@
       Array.prototype.forEach.call(view.querySelectorAll('[data-del]'), function (b) {
         b.addEventListener('click', function (e) {
           e.stopPropagation();
-          api('/api/miniapp/notifications/delete',
-            { method: 'POST', body: { key: b.dataset.del } })
-            .then(function () { toast('اعلان حذف شد'); PAGES.notifications(); })
-            .catch(function (err) { toast(err.message); });
+          /* حذف اعلان فقط بعد از تأیید در دیالوگ شیشه‌ای؛ لغو = می‌ماند */
+          askConfirm('مطمئنی؟', 'این اعلان حذف شود؟', function () {
+            api('/api/miniapp/notifications/delete',
+              { method: 'POST', body: { key: b.dataset.del } })
+              .then(function () { toast('اعلان حذف شد'); PAGES.notifications(); })
+              .catch(function (err) { toast(err.message); });
+          }, 'تأیید', 'لغو');
         });
       });
       var delAll = $('notifDelAll');
       if (delAll) delAll.addEventListener('click', function () {
-        askConfirm('حذف همه اعلان‌ها', 'همه اعلان‌ها حذف شوند؟', function () {
+        askConfirm('مطمئنی؟', 'همه اعلان‌ها حذف شوند؟', function () {
           api('/api/miniapp/notifications/delete',
             { method: 'POST', body: { all: true } })
             .then(function () { toast('همه اعلان‌ها حذف شد'); paintBell(0);
               PAGES.notifications(); })
             .catch(function (err) { toast(err.message); });
-        });
+        }, 'تأیید', 'لغو');
       });
       Array.prototype.forEach.call(view.querySelectorAll('[data-redeem]'), function (b) {
         b.addEventListener('click', function () {
@@ -2690,20 +2826,59 @@
       /* Examples may list several commands (، or / separated) or carry a
          short prefix such as «در گروه:». Split them so each chip copies
          only its own exact command. URLs are never split on slashes. */
-      var parts = /https?:\/\//.test(example)
-        ? [example] : example.split(/\s*[،/]\s*/);
+      var parts = [];
+      example.split(/\s*،\s*/).forEach(function (chunk) {
+        if (/https?:\/\//.test(chunk)) parts.push(chunk);
+        else chunk.split(/\s*\/\s*/).forEach(function (p) { parts.push(p); });
+      });
       parts.forEach(function (part) {
-        var m = part.trim().match(/(?:^|:\s*)(\..+|\/start)$/);
+        var m = part.trim().match(/(?:^|:\s*|\+\s*)(\..+|\/start)$/);
         if (m) add(m[1]);
       });
     }
     return out;
   }
+  function helpSections(data) {
+    /* یک دستور = یک ردیف: ردیف‌های تکراری (مثل .کپی لینک/ریپلای) ادغام
+       می‌شوند و کاربرد هر دو می‌ماند؛ ریپورتر اگر در داده سرور نبود
+       همین‌جا اضافه می‌شود تا راهنما کامل باشد. */
+    var sections = JSON.parse(JSON.stringify(data.sections || []));
+    var hasReporter = sections.some(function (sec) {
+      return (sec.items || []).some(function (it) {
+        return it.key === 'reporter' || /ریپورتر/.test(it.title_fa || '');
+      });
+    });
+    if (!hasReporter) {
+      var tools = sections.filter(function (sec) { return sec.category === 'ابزارها'; })[0];
+      if (!tools) { tools = { category: 'ابزارها', items: [] }; sections.push(tools); }
+      tools.items.push({ key: 'reporter', category: 'ابزارها',
+        title_fa: 'ریپورتر — گزارش اکانت جعلی و کلاهبردار',
+        dot_command: '.ریپورتر',
+        usage_fa: 'کانال، گروه یا اکانت جعلی و کلاهبردار را گزارش می‌کند؛ هدف و دلیل (کلاهبرداری یا جعلی) را انتخاب کن و وضعیت گزارش را همین‌جا ببین. در مینی‌اپ از ابزارها ← ریپورتر و در پنل ربات هم هست.',
+        example: '.ریپورتر @username' });
+    }
+    sections.forEach(function (sec) {
+      var byCmd = {}, merged = [];
+      (sec.items || []).forEach(function (it) {
+        if (!it.dot_command) return;
+        var prev = byCmd[it.dot_command];
+        if (!prev) { byCmd[it.dot_command] = it; merged.push(it); return; }
+        if (it.usage_fa && prev.usage_fa.indexOf(it.usage_fa) < 0)
+          prev.usage_fa = prev.usage_fa + ' ' + it.usage_fa;
+        if (it.example && prev.example !== it.example)
+          prev.example = (prev.example ? prev.example + '، ' : '') + it.example;
+      });
+      sec.items = merged;
+    });
+    return sections;
+  }
   PAGES.help = function () {
-    var data = state.help || window.CIANET_HELP || { sections: [], total: 0 };
+    var raw = state.help || window.CIANET_HELP || { sections: [], total: 0 };
+    var data = { sections: helpSections(raw) };
+    data.total = data.sections.reduce(function (n, sec) { return n + sec.items.length; }, 0);
     view.innerHTML = head('راهنما') +
-      '<p class="muted">' + faNum(data.total || 57, 0) +
-      ' دستور. روی هر دستور بزن تا کپی شود؛ دستورها فقط با نقطه کار می‌کنند.</p>' +
+      '<p class="muted">' + enNum(data.total, 0) +
+      ' دستور. زیر هر دستور نوشته شده به چه کاری می‌آید؛ روی دستور بزن تا فقط خودش کپی شود.</p>' +
       '<div class="field search"><input class="input" id="helpQ" placeholder="جستجو در راهنما…"></div>' +
       '<div id="helpList"></div>';
     wireBack();
@@ -2716,7 +2891,8 @@
           if (!it.dot_command) return false;
           var he = en && window.CiaUI.helpEn[it.key];
           return !q || (it.title_fa + ' ' + (it.dot_command || '') + ' ' +
-            (it.example || '') + ' ' + (he ? he[0] : '')).toLowerCase()
+            (it.usage_fa || '') + ' ' + (it.example || '') + ' ' +
+            (he ? he[0] : '')).toLowerCase()
             .indexOf(q.toLowerCase()) >= 0;
         });
         if (!items.length) return;
@@ -2726,10 +2902,12 @@
             var he = en && window.CiaUI.helpEn[it.key];
             var cmds = helpCommands(it);
             return '<div class="help-item"><b>' + esc(he ? he[0] : it.title_fa) + '</b>' +
+              (it.usage_fa ? '<p class="help-usage">' + esc(it.usage_fa) + '</p>' : '') +
               (cmds.length
-                ? '<div class="help-cmds">' + cmds.map(function (cmd) {
-                    return '<button class="cmd help-cmd" type="button" data-copy="' +
-                      esc(cmd) + '" title="کپی دستور">' + esc(cmd) + '</button>';
+                ? '<div class="help-cmds">' + cmds.map(function (cmd, ci) {
+                    return (ci === 1 ? '<span class="help-ex-label">مثال:</span>' : '') +
+                      '<button class="cmd help-cmd" type="button" data-copy="' +
+                      esc(cmd) + '" title="کپی دستور">' + esc(enDigits(cmd)) + '</button>';
                   }).join('') + '</div>'
                 : '') + '</div>';
           }).join('') + '</div>';
@@ -2762,10 +2940,10 @@
           '</b><p class="muted">' + desc + '</p></button>';
       }
       view.innerHTML = head('نوع اتصال تلگرام') +
-        opt('unofficial', '⚠️ API غیررسمی تلگرام',
+        opt('unofficial', 'API غیررسمی تلگرام',
           'سلف‌بات با Telethon وصل می‌ماند و کنترل کامل سلف فعال است؛ ' +
           'تلگرام خودش هشدار کلاینت غیررسمی را به مخاطبین نشان می‌دهد.') +
-        opt('official', '✅ API رسمی تلگرام',
+        opt('official', 'API رسمی تلگرام',
           'سشن سلف قطع/پایان داده می‌شود و فقط ربات رسمی با Bot API ' +
           'می‌ماند؛ کنترل سلف خاموش می‌شود. زمان پاک شدن هشدار دست ' +
           'تلگرام است و فوری تضمین نمی‌شود. api_id رسمی جعل نمی‌شود.') +
@@ -2822,7 +3000,9 @@
         ? '<h2 class="sec">ویرایش اطلاعات سلف</h2>' +
           '<div class="field"><label>نام</label><input class="input" id="pfName" value="' +
           esc(me.first_name || '') + '"></div>' +
-          '<div class="field"><label>بیو</label><input class="input" id="pfBio" value="' +
+          '<div class="field"><label>بیو <small class="muted" id="pfBioCount" dir="ltr">' +
+          enNum((me.bio || '').length, 0) + '/70</small></label>' +
+          '<input class="input" id="pfBio" maxlength="70" value="' +
           esc(me.bio || '') + '"></div>' +
           '<button class="btn primary block" type="button" id="pfSave">ذخیره اطلاعات</button>'
         : '') +
@@ -2837,11 +3017,22 @@
         : '') +
       '<p class="muted center">CiaNet Self ᵛ¹ˑ³ — مینی‌اپ شیشه‌ای</p>' + providerFooter();
     wireBack(); wireRows(); wireActivate();
+    var pfBio = $('pfBio');
+    if (pfBio) pfBio.addEventListener('input', function () {
+      var c = $('pfBioCount');
+      if (c) c.textContent = enNum(pfBio.value.length, 0) + '/70';
+    });
     var pfSave = $('pfSave');
     if (pfSave) pfSave.addEventListener('click', function () {
       postForm('/api/miniapp/profile',
         { first_name: $('pfName').value.trim(), bio: $('pfBio').value.trim() },
-        'اطلاعات سلف ذخیره شد');
+        'اطلاعات سلف ذخیره شد', function () {
+          if (state.me) {
+            state.me.first_name = $('pfName').value.trim();
+            state.me.bio = $('pfBio').value.trim();
+          }
+          paintHeader();
+        });
     });
   };
 
@@ -2867,12 +3058,17 @@
     apiSoft('/api/miniapp/admin/stats', {}).then(function (j) {
       view.innerHTML = head('پنل ادمین') +
         '<div class="stat-grid admin-stats">' +
-        '<div class="stat"><b>' + faNum(j.users, 0) + '</b><small>کاربران</small></div>' +
-        '<div class="stat"><b>' + faNum(j.accounts, 0) + '</b><small>سلف‌ها</small></div>' +
-        '<div class="stat"><b>' + faNum(j.revenue, 0) + '</b><small>درآمد</small></div>' +
-        '<div class="stat"><b>' + faNum(j.open_tickets, 0) + '</b><small>تیکت باز</small></div></div>' +
+        '<div class="stat"><b>' + enNum(j.users, 0) + '</b><small>کاربران</small></div>' +
+        '<div class="stat"><b>' + enNum(j.accounts, 0) + '</b><small>سلف‌ها</small></div>' +
+        '<div class="stat"><b>' + enNum(j.revenue, 0) + '</b><small>درآمد</small></div>' +
+        '<div class="stat"><b>' + enNum(j.open_tickets, 0) + '</b><small>تیکت باز</small></div></div>' +
         '<h2 class="sec admin-sec">کاربران و پشتیبانی</h2><div class="admin-grid">' +
         row(ICON.users, 'blue', 'کاربران ثبت‌شده', 'مشخصات، بن/رفع بن، اشتراک و کیف پول', 'adminUsers') +
+        '<button class="row" type="button" data-go="adminUsers">' +
+        '<span class="tile gold">' + ICON.crown + '</span>' +
+        '<span class="grow"><b>اشتراک‌های مستقیم</b>' +
+        '<small>کنترل کامل هر کاربر: اشتراک، کیف پول، بن و پیام</small></span>' +
+        '<span class="chev">‹</span></button>' +
         row(ICON.ticket, '', 'تیکت‌ها', 'انتخاب کاربر، پاسخ و بستن تیکت', 'adminTickets') +
         row(ICON.send, 'green', 'پیام همگانی', 'ارسال به همه کاربران و تاریخچه', 'adminBroadcast') +
         '</div><h2 class="sec admin-sec">مالی و فروش</h2><div class="admin-grid">' +
@@ -2916,7 +3112,7 @@
         var list = users.filter(function (u) {
           if (!q) return true;
           return ((u.first_name || '') + ' ' + (u.last_name || '') + ' ' +
-            (u.username || '') + ' ' + (u.user_id || '') + ' ' + (u.phone || '')).toLowerCase()
+            (u.username || '') + ' ' + (u.user_id || '') + ' ' + (u.phone || '') + ' ' + (u.login_phone || '')).toLowerCase()
             .indexOf(q.toLowerCase()) >= 0;
         });
         $('auList').innerHTML = list.length ? list.map(function (u) {
@@ -2925,11 +3121,13 @@
             (u.photo_url ? '<img src="' + esc(u.photo_url) + '" alt="" style="width:44px;height:44px;border-radius:50%;object-fit:cover;float:right;margin-left:10px">' : '') + '<b>' +
             esc([u.first_name, u.last_name].filter(Boolean).join(' ') || 'کاربر') + '</b>' +
             '<p class="muted">' + (u.username ? '@' + esc(u.username) + ' • ' : '') +
-            'آیدی: ' + faNum(u.user_id, 0) +
-            ' • شماره لاگین: ' + esc(u.login_phone || u.phone || 'مخفی') + '</p>' +
-            (u.login_at_text ? '<p class="muted">تاریخ لاگین سلف: ' + esc(u.login_at_text) + '</p>' : '') +
-            '<p class="muted">اشتراک: ' + esc(u.subscription || '—') +
-            ' • موجودی: ' + faNum(u.wallet_balance, 0) + ' تومان</p>' +
+            'آیدی عددی: <span dir="ltr">' + enNum(u.user_id, 0) + '</span>' +
+            ' • شماره لاگین: <span dir="ltr">' + esc(enDigits(u.login_phone || u.phone ||
+              u.phone_missing_reason || 'ثبت نشده')) + '</span></p>' +
+            (u.login_at_text ? '<p class="muted">تاریخ لاگین سلف: ' + esc(enDigits(u.login_at_text)) + '</p>' : '') +
+            '<p class="muted">اشتراک: ' + esc(enDigits(u.subscription || '—')) +
+            ' • موجودی: ' + enNum(u.wallet_balance) + ' تومان' +
+            (u.session_status ? ' • سلف: ' + esc(u.session_status) : '') + '</p>' +
             (u.bio ? '<p class="muted">' + esc(u.bio) + '</p>' : '') + '</button>';
         }).join('') : '<div class="empty">کاربری پیدا نشد.</div>';
         Array.prototype.forEach.call($('auList').querySelectorAll('[data-au]'), function (b) {
@@ -2951,20 +3149,32 @@
       var u = j.user || {}, p = j.profile || {}, subInfo = j.subscription || {};
       var name = [u.first_name || p.first_name, u.last_name || p.last_name]
         .filter(Boolean).join(' ') || 'کاربر';
+      var uname = u.username || p.username || '';
+      var photo = p.photo_url || u.photo_url || '';
+      function kv(label, val) {
+        return '<div class="kv"><span>' + label + '</span><b>' + val + '</b></div>';
+      }
       view.innerHTML = head(name) +
-        '<div class="card">' +
-        ((p.photo_url || u.photo_url) ? '<img src="' + esc(p.photo_url || u.photo_url) + '" alt="" style="width:64px;height:64px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 8px">' : '') +
-        '<p class="muted">' +
-        ((u.username || p.username) ? '@' + esc(u.username || p.username) + ' • ' : '') +
-        'آیدی: ' + faNum(uid, 0) + ' • نقش: ' + esc(j.role || 'user') + '</p>' +
-        '<p class="muted">شماره لاگین: ' + esc(j.login_phone || p.phone || u.phone || 'مخفی') + '</p>' +
-        (j.login_at_text ? '<p class="muted">تاریخ لاگین سلف: ' + esc(j.login_at_text) + '</p>' : '') +
-        (p.bio ? '<p class="muted">بیو: ' + esc(p.bio) + '</p>' : '') +
-        '<p class="muted">اشتراک: ' + esc(subInfo.plan || 'ندارد') +
-        (subInfo.expires_at ? ' • تا ' + esc(subInfo.expires_at) : '') + '</p>' +
-        '<p class="muted">موجودی کیف پول: ' + faNum(j.wallet_balance, 0) + ' تومان</p>' +
+        '<div class="card admin-user-card">' +
+        (photo
+          ? '<img src="' + esc(photo) + '" alt="" style="width:72px;height:72px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 8px">'
+          : '<div class="admin-user-ava">' + esc((name || '؟').slice(0, 1)) + '</div>') +
+        kv('نام', esc(name)) +
+        kv('یوزرنیم', uname ? '<span dir="ltr">@' + esc(uname) + '</span>' : 'ندارد') +
+        kv('آیدی عددی', '<span dir="ltr">' + enNum(uid) + '</span>') +
+        kv('بیو', (p.bio || u.bio) ? esc(p.bio || u.bio) : 'ندارد') +
+        kv('شماره لاگین', '<span dir="ltr">' + esc(enDigits(j.login_phone || u.login_phone || p.phone || u.phone ||
+          j.phone_missing_reason || 'ثبت نشده')) + '</span>') +
+        kv('تاریخ لاگین سلف', j.login_at_text ? esc(enDigits(j.login_at_text)) : 'ثبت نشده') +
+        kv('نقش', esc(j.role_fa || 'کاربر')) +
+        kv('اشتراک', esc(enDigits(subInfo.plan || 'ندارد')) +
+          (subInfo.expires_at ? ' • تا ' + esc(enDigits(subInfo.expires_at)) : '')) +
+        kv('موجودی کیف پول', enNum(j.wallet_balance) + ' تومان') +
+        kv('وضعیت سلف', esc(j.session_status || 'فعال نشده')) +
         '<span class="pill ' + (j.blocked ? 'red' : 'green') + '">' +
-        (j.blocked ? 'مسدود' : 'فعال') + '</span></div>' +
+        (j.blocked ? 'مسدود' : 'فعال') + '</span> ' +
+        '<span class="pill ' + (j.self_active && !j.self_disabled ? 'green' : 'red') + '">' +
+        'سلف: ' + esc(j.session_status || 'فعال نشده') + '</span></div>' +
         (j.blocked
           ? '<button class="btn green block" type="button" id="auUnban">رفع بن کاربر</button>'
           : '<button class="btn danger block" type="button" id="auBan">بن کاربر</button>') +
@@ -2976,6 +3186,19 @@
         '<div class="field"><label>مبلغ</label><input class="input" id="auAmount" inputmode="numeric"></div>' +
         '<button class="btn green block" type="button" id="auCredit">شارژ کیف پول</button>' +
         '<button class="btn ghost block" type="button" id="auDebit">کم کردن از کیف پول</button>' +
+        '<h2 class="sec">کنترل سلف و پیام</h2>' +
+        '<div class="field"><label>پیام مستقیم به کاربر</label>' +
+        '<input class="input" id="auMsg" placeholder="متن پیام…"></div>' +
+        '<button class="btn primary block" type="button" id="auSend">ارسال پیام به کاربر</button>' +
+        '<button class="btn ghost block" type="button" id="auRelogin">درخواست ورود دوباره سلف</button>' +
+        '<button class="btn danger block" type="button" id="auForceOff">قطع اجباری سلف و سشن</button>' +
+        '<h2 class="sec">تیکت‌های کاربر</h2>' +
+        (arr(j, ['tickets']).length ? arr(j, ['tickets']).map(function (t) {
+          return '<button class="card" type="button" data-aut="' + esc(t.id) +
+            '" style="display:block;width:100%;text-align:right">' + 'تیکت #' +
+            enNum(t.id) + ' • ' + esc(t.unit || '') + ' • ' +
+            esc(t.status === 'open' ? 'باز' : 'بسته') + '</button>';
+        }).join('') : '<div class="empty">تیکتی ندارد.</div>') +
         '<h2 class="sec">سفارش‌ها</h2>' +
         (arr(j, ['orders']).length ? arr(j, ['orders']).map(function (o) {
           return '<div class="kv"><span>' + esc(o.plan || o.id || '') + '</span><b>' +
@@ -3013,6 +3236,30 @@
           { action: 'debit', amount: Number($('auAmount').value) || 0 },
           'از کیف پول کم شد', reload);
       });
+      $('auSend').addEventListener('click', function () {
+        admPost('/api/miniapp/admin/users/' + uid + '/message',
+          { text: $('auMsg').value }, 'پیام در صف ارسال قرار گرفت', reload);
+      });
+      var relogin = $('auRelogin');
+      if (relogin) relogin.addEventListener('click', function () {
+        admPost('/api/miniapp/admin/users/' + uid + '/request-relogin',
+          {}, 'درخواست ورود دوباره ارسال شد', reload);
+      });
+      $('auForceOff').addEventListener('click', function () {
+        askConfirm('قطع اجباری سلف',
+          'سلف و سشن این کاربر قطع شود؟ برای فعال‌سازی دوباره باید از ربات اصلی وارد شود.',
+          function () {
+            admPost('/api/miniapp/admin/users/' + uid + '/force-deactivate',
+              {}, 'سلف کاربر قطع شد', reload);
+          });
+      });
+      Array.prototype.forEach.call(view.querySelectorAll('[data-aut]'),
+        function (b) {
+          b.addEventListener('click', function () {
+            state.adminTicketId = Number(b.dataset.aut);
+            sub('adminTicket');
+          });
+        });
     });
   };
 
@@ -3058,10 +3305,10 @@
             '<span class="grow"><b>' + esc(t.name || 'کاربر') + '</b>' +
             '<small class="muted">' +
             (t.username ? '@' + esc(t.username) + ' • ' : '') +
-            'آیدی عددی: ' + faNum(uid, 0) + ' • تیکت #' + faNum(t.id, 0) +
+            'آیدی عددی: ' + enNum(uid, 0) + ' • تیکت #' + enNum(t.id, 0) +
             '</small>' +
             (t.last ? '<small class="ticket-last">' +
-              (t.last_role === 'admin' ? '🛠 ' : '👤 ') + esc(t.last) +
+              (t.last_role === 'admin' ? 'پشتیبانی: ' : 'کاربر: ') + esc(t.last) +
               '</small>' : '') + '</span>' +
             (t.needs_reply ? '<span class="pill pink">منتظر پاسخ</span>'
               : '<span class="pill ' +
@@ -3100,7 +3347,7 @@
         esc((u.name || '؟').charAt(0)) + '</span><span class="grow"><b>' +
         esc(u.name || 'کاربر') + '</b><small class="muted">' +
         (u.username ? '@' + esc(u.username) + ' • ' : '') +
-        'آیدی عددی: ' + faNum(u.user_id || t.user_id, 0) + '</small></span>' +
+        'آیدی عددی: ' + enNum(u.user_id || t.user_id, 0) + '</small></span>' +
         '<span class="pill ' + (t.status === 'open' ? 'green' : 'red') +
         '">' + (t.status === 'open' ? 'باز' : 'بسته') + '</span></div>' +
         (msgs.length ? msgs.map(function (m) {
@@ -3108,9 +3355,9 @@
           var q = m.reply_to_message_id && byId[m.reply_to_message_id];
           return '<div class="msg' + (admin ? ' mine' : '') + '">' +
             (q ? '<div class="msg-quote">↩ ' +
-              esc((q.text || '📷 عکس').slice(0, 160)) + '</div>' : '') +
+              esc((q.text || 'عکس').slice(0, 160)) + '</div>' : '') +
             esc(m.text || m.body || '') +
-            (m.has_photo ? '<br><small>📷 عکس ضمیمه دارد</small>' : '') +
+            (m.has_photo ? '<br><small>عکس ضمیمه دارد</small>' : '') +
             '<br><small>' + esc(m.sender_name || (admin ? 'پشتیبانی' : 'کاربر')) +
             (m.created_at ? ' • ' + esc(m.created_at) : '') + '</small>' +
             (!admin && t.status === 'open'
@@ -3121,7 +3368,7 @@
         (t.status === 'open'
           ? '<div id="atQuote" class="hidden"></div>' +
             '<div class="field"><label>پاسخ به ' + esc(u.name || 'کاربر') +
-            ' (آیدی ' + faNum(u.user_id || t.user_id, 0) + ')</label>' +
+            ' (آیدی ' + enNum(u.user_id || t.user_id, 0) + ')</label>' +
             '<textarea class="input" id="atText"></textarea></div>' +
             '<div class="admin-actions">' +
             '<button class="btn primary" type="button" id="atReply">ارسال پاسخ</button>' +
@@ -3134,7 +3381,7 @@
         if (!replyTo) { box.className = 'hidden'; box.innerHTML = ''; return; }
         var q = byId[replyTo] || {};
         box.className = 'msg-quote replying';
-        box.innerHTML = '↩ در پاسخ به: ' + esc((q.text || '📷 عکس').slice(0, 160)) +
+        box.innerHTML = '↩ در پاسخ به: ' + esc((q.text || 'عکس').slice(0, 160)) +
           ' <button class="btn ghost small" type="button" id="atQuoteX">لغو</button>';
         $('atQuoteX').addEventListener('click', function () {
           replyTo = null; paintQuote();
@@ -3184,7 +3431,7 @@
         '<div class="field"><label>مدت اشتراک (روز)</label><input class="input" id="arDays" inputmode="numeric" value="30"></div>' +
         '<div class="field"><label>سقف استفاده کل</label><input class="input" id="arMax" inputmode="numeric" value="100"></div>' +
         '<div class="field"><label>سقف هر کاربر</label><input class="input" id="arPer" inputmode="numeric" value="1"></div>' +
-        '<div class="field"><label>انقضای کد (روز، ۰ = بدون انقضا)</label><input class="input" id="arExp" inputmode="numeric" value="0"></div></div>' +
+        '<div class="field"><label>انقضای کد (روز، 0 = بدون انقضا)</label><input class="input" id="arExp" inputmode="numeric" value="0"></div></div>' +
         '<button class="btn primary block" type="button" id="arMake">ساخت کد</button>' +
         '<div class="chips">' + chip('all', 'همه') + chip('active', 'فعال') +
         chip('inactive', 'غیرفعال') + '</div>' +
@@ -3213,14 +3460,14 @@
             '<span class="cmd" data-copy="' + esc(c.code) + '">' +
             esc(c.code) + '</span>' +
             '<span class="pill ' + (on ? 'green' : 'red') + '">' +
-            (on ? '🟢 فعال' : '⚫ غیرفعال') + '</span></div>' +
+            (on ? 'فعال' : 'غیرفعال') + '</span></div>' +
             '<p class="muted">' + esc(c.title || '') + ' • ' +
-            faNum(c.duration_days, 0) + ' روز • استفاده: ' +
-            faNum(c.used_count || c.uses, 0) + '/' + faNum(c.max_uses, 0) +
-            ' • باقی: ' + faNum(c.remaining, 0) +
+            enNum(c.duration_days, 0) + ' روز • استفاده: ' +
+            enNum(c.used_count || c.uses, 0) + '/' + enNum(c.max_uses, 0) +
+            ' • باقی: ' + enNum(c.remaining, 0) +
             (c.expires_at ? ' • تا ' + esc(c.expires_at) : '') +
             (c.expired ? ' • منقضی' : '') +
-            (c.show_in_bell ? ' • 🔔 زنگوله' : ' • 🔕 بدون زنگوله') + '</p>' +
+            (c.show_in_bell ? ' • زنگوله' : ' • بدون زنگوله') + '</p>' +
             '<div class="admin-actions">' +
             '<button class="btn ' + (on ? 'danger' : 'green') +
             ' small" type="button" data-rt="' + esc(c.id) + '">' +
@@ -3291,8 +3538,8 @@
       var orders = arr(res[3], ['orders']);
       var pendingPay = arr(res[3], ['pending_payments']);
       view.innerHTML = head('قیمت‌ها، کیف پول و مالی') +
-        '<p class="muted">درآمد تاییدشده: ' + faNum(res[4].revenue, 0) +
-        ' تومان • تراکنش: ' + faNum(res[4].transactions, 0) + '</p>' +
+        '<p class="muted">درآمد تاییدشده: ' + enNum(res[4].revenue, 0) +
+        ' تومان • تراکنش: ' + enNum(res[4].transactions, 0) + '</p>' +
         '<h2 class="sec">قیمت‌ها (قابل ویرایش)</h2>' +
         (items.length ? items.map(function (p, i) {
           return '<div class="card"><b>' + esc(p.label_fa || p.title || p.plan || p.key) + '</b>' +
@@ -3319,24 +3566,24 @@
         '<button class="btn primary block" type="button" id="awSave">ذخیره کیف پول</button>' +
         '<h2 class="sec">فاکتورهای کریپتو در انتظار</h2>' +
         (pendingInv.length ? pendingInv.map(function (inv) {
-          return '<div class="card"><b>فاکتور #' + faNum(inv.id, 0) + '</b>' +
-            '<p class="muted">کاربر: ' + faNum(inv.user_id, 0) + ' • ' +
-            faNum(inv.amount_usdt, 2) + ' USDT • ' + esc(inv.network || '') + '</p>' +
+          return '<div class="card"><b>فاکتور #' + enNum(inv.id, 0) + '</b>' +
+            '<p class="muted">کاربر: ' + enNum(inv.user_id, 0) + ' • ' +
+            enNum(inv.amount_usdt, 2) + ' USDT • ' + esc(inv.network || '') + '</p>' +
             '<button class="btn green small" type="button" data-ic="' + esc(inv.id) + '">تایید دستی</button> ' +
             '<button class="btn danger small" type="button" data-ix="' + esc(inv.id) + '">لغو</button></div>';
         }).join('') : '<div class="empty">فاکتور در انتظاری نیست.</div>') +
         '<h2 class="sec">پرداخت‌های در انتظار بررسی</h2>' +
         (pendingPay.length ? pendingPay.map(function (pay) {
-          return '<div class="card"><b>پرداخت #' + faNum(pay.id, 0) + '</b>' +
-            '<p class="muted">کاربر: ' + faNum(pay.user_id, 0) + ' • ' +
-            faNum(pay.amount, 0) + ' تومان</p>' +
+          return '<div class="card"><b>پرداخت #' + enNum(pay.id, 0) + '</b>' +
+            '<p class="muted">کاربر: ' + enNum(pay.user_id, 0) + ' • ' +
+            enNum(pay.amount, 0) + ' تومان</p>' +
             '<button class="btn green small" type="button" data-pa="' + esc(pay.id) + '">تایید</button> ' +
             '<button class="btn danger small" type="button" data-pr="' + esc(pay.id) + '">رد</button></div>';
         }).join('') : '<div class="empty">پرداخت در انتظاری نیست.</div>') +
         '<h2 class="sec">سفارش‌های اخیر</h2>' +
         (orders.length ? orders.slice(0, 20).map(function (o) {
           return '<div class="kv"><span>' + esc(o.plan || ('#' + o.id)) + ' • کاربر ' +
-            faNum(o.user_id, 0) + '</span><b>' + esc(o.status_fa || o.status || '') + '</b></div>';
+            enNum(o.user_id, 0) + '</span><b>' + esc(o.status_fa || o.status || '') + '</b></div>';
         }).join('') : '<div class="empty">سفارشی نیست.</div>');
       wireBack();
       function reload() { PAGES.adminPricing(); }
@@ -3437,69 +3684,58 @@
       apiSoft('/api/miniapp/admin/settings', {})
     ]).then(function (res) {
       var theme = (res[0] && res[0].theme) || {};
+      var registry = (res[0] && res[0].registry) || {};
+      var sections = Array.isArray(registry.sections) && registry.sections.length
+        ? registry.sections
+        : [{ id: 'main_menu', title: 'ربات اصلی — منو و کاربر' }];
+      var defaults = Array.isArray(registry.buttons) && registry.buttons.length
+        ? registry.buttons : BOT_BTN_DEFAULTS;
+      var ICON_MAP = registry.icons || {};
+      var LEGACY = { login: 'user_login_account', buy: 'user_renew',
+        reporter: 'user_reporter', activate_license: 'user_activate_license',
+        gift: 'user_redeem', account: 'user_account',
+        reseller: 'user_reseller_info', support: 'user_support',
+        help: 'user_help' };
       var saved = Array.isArray(theme.buttons) ? theme.buttons : [];
-      var btns = BOT_BTN_DEFAULTS.map(function (d) {
-        var s = null;
-        saved.forEach(function (b) { if (b && b.id === d.id) s = b; });
-        return s ? { id: d.id, text: s.text || d.text,
-          tone: s.tone || d.tone, icon: s.icon || d.icon,
-          visible: s.visible !== false } : d;
+      var savedById = {};
+      saved.forEach(function (b) {
+        if (b && b.id) savedById[LEGACY[b.id] || b.id] = b;
+      });
+      var secIdx = {};
+      sections.forEach(function (s, i) { secIdx[s.id] = i; });
+      var btns = defaults.map(function (d, i) {
+        var s = savedById[d.id] || {};
+        return { id: d.id, section: d.section || 'main_menu',
+          text: s.text || d.text, tone: s.tone || d.tone || 'blue',
+          icon: s.icon != null ? s.icon : (d.icon || ''),
+          visible: s.visible !== false,
+          order: typeof s.order === 'number' ? s.order : i,
+          def: d, defOrder: i };
       });
       btns.sort(function (a, b) {
-        var ia = saved.findIndex(function (x) { return x && x.id === a.id; });
-        var ib = saved.findIndex(function (x) { return x && x.id === b.id; });
-        return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+        return (secIdx[a.section] - secIdx[b.section]) ||
+          (a.order - b.order) || (a.defOrder - b.defOrder);
       });
-      var BTN_ICONS = [['bolt','⚡'],['wallet','💰'],['shield','🛡️'],['lock','🔒'],
-        ['gift','🎁'],['users','👥'],['headset','🛟'],['chat','💬'],['chart','📈'],
-        ['book','📖'],['ticket','🎫'],['gear','⚙️'],['clock','🕐'],['globe','🌐'],
-        ['bell','🔔'],['crown','👑'],['star','⭐'],['tools','🧰']];
+      var selectedId = (btns.filter(function (b) {
+        return b.id === 'user_login_account';
+      })[0] || btns[0] || {}).id;
       var st = res[1] || {};
       view.innerHTML = head('تنظیمات و دکمه‌ها') +
-        '<h2 class="sec">دکمه‌های شیشه‌ای ربات</h2>' +
-        '<p class="muted">متن، رنگ و نمایش هر دکمه فقط دست ادمین است و بدون تغییر سورس روی ربات اعمال می‌شود.</p>' +
-        '<h2 class="sec">تم‌های آماده</h2>' +
-        '<div class="flex" style="gap:8px;flex-wrap:wrap">' +
-        [['glass', 'شیشه‌ای خنثی'], ['blue', 'آبی شیشه‌ای'], ['green', 'سبز تایید'], ['red', 'قرمز']].map(function (pr) {
-          return '<button class="btn ghost small" type="button" data-preset="' +
-            pr[0] + '">' + pr[1] + '</button>';
-        }).join('') + '</div>' +
-        '<h2 class="sec">پیش‌نمایش زنده دکمه‌های ربات</h2>' +
-        '<div class="card bot-preview"><div class="bot-preview-grid" id="botPreview"></div>' +
-        '<p class="muted center">دقیقاً مثل منوی ربات؛ هر تغییری همین‌جا زنده دیده می‌شود.</p></div>' +
-        btns.map(function (b, i) {
-          return '<div class="card"><b>' + esc(b.id) + '</b>' +
-            '<div class="field"><label>متن دکمه</label><input class="input" id="btT' + i +
-            '" value="' + esc(b.text) + '"></div>' +
-            '<div class="field"><label>رنگ</label><select class="input" id="btC' + i + '">' +
-            [['plain', 'ساده'], ['blue', 'آبی'], ['green', 'سبز'], ['red', 'قرمز']]
-              .map(function (o) {
-                return '<option value="' + o[0] + '"' +
-                  (b.tone === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
-              }).join('') + '</select></div>' +
-            '<div class="field"><label>آیکون</label><select class="input" id="btI' + i + '">' +
-            BTN_ICONS.map(function (o) {
-              return '<option value="' + o[0] + '"' +
-                (b.icon === o[0] ? ' selected' : '') + '>' + o[1] + ' ' + o[0] + '</option>';
-            }).join('') + '</select></div>' +
-            '<div class="card switch-row vis-row"><span class="grow"><b>نمایش دکمه</b>' +
-            '<small class="muted vis-state" id="btVS' + i + '" style="display:block;margin-top:2px">' +
-            (b.visible ? '🟢 نمایش داده می‌شود' : '⚫ پنهان است') + '</small></span>' +
-            '<span class="switch big"><input type="checkbox" id="btV' + i + '"' +
-            (b.visible ? ' checked' : '') + ' aria-label="نمایش دکمه">' +
-            '<span class="track"></span><span class="knob"></span></span></div>' +
-            '<div class="bt-order">' +
-            '<button class="btn ghost small" type="button" data-bt-up="' + i + '">↑ بالا</button>' +
-            '<button class="btn ghost small" type="button" data-bt-down="' + i + '">↓ پایین</button>' +
-            '</div></div>';
-        }).join('') +
-        '<button class="btn primary block" type="button" id="btSave">ذخیره دکمه‌ها</button>' +
+        '<h2 class="sec">ویرایشگر همه دکمه‌های ربات</h2>' +
+        '<p class="muted">همه ' + enNum(btns.length, 0) +
+        ' دکمه ربات اصلی، ربات کمکی، پنل ادمین و بقیه اینجاست. روی هر دکمه بزن تا رنگ، متن، آیکون، نمایش و ترتیبش را عوض کنی؛ ذخیره روی ربات واقعی اعمال می‌شود.</p>' +
+        '<div class="field"><input class="input" id="btSearch" placeholder="جستجوی دکمه: اسم یا بخش…"></div>' +
+        '<div id="btEditor"></div>' +
+        '<div class="flex" style="gap:7px;margin:8px 0">' +
+        '<button class="btn primary" type="button" id="btSave" style="flex:1">ذخیره دکمه‌ها</button>' +
+        '<button class="btn ghost" type="button" id="btResetAll">بازنشانی همه</button></div>' +
+        '<div id="btList"></div>' +
         '<h2 class="sec">تنظیمات سیستم</h2>' +
         switchRow('stTrial', 'اشتراک آزمایشی کاربران جدید', '', !!st.trial_enabled) +
         '<div class="field"><label>روزهای آزمایشی</label><input class="input" id="stTrialDays" inputmode="numeric" value="' +
         esc(st.trial_days == null ? 3 : st.trial_days) + '"></div>' +
         switchRow('stGroup', 'اشتراک گروهی', '', !!st.group_sub_enabled) +
-        '<div class="field"><label>درصد تخفیف اشتراک دسته‌جمعی (۰ تا ۵۰)</label>' +
+        '<div class="field"><label>درصد تخفیف اشتراک دسته‌جمعی (0 تا 50)</label>' +
         '<input class="input" id="stGroupDisc" inputmode="numeric" value="' +
         esc(st.group_discount_percent == null ? 15 : st.group_discount_percent) + '"></div>' +
         '<button class="btn primary block" type="button" id="stSave">ذخیره تنظیمات</button>' +
@@ -3514,72 +3750,142 @@
         '<button class="btn ghost block" type="button" id="rcSave">افزودن عضویت اجباری</button>';
       wireBack();
       function reload() { PAGES.adminTheme(); }
-      Array.prototype.forEach.call(view.querySelectorAll('[data-preset]'), function (b) {
-        b.addEventListener('click', function () {
-          var tones = { glass: ['plain', 'plain', 'plain', 'plain'],
-            blue: ['blue', 'blue', 'plain', 'plain'],
-            green: ['green', 'plain', 'green', 'plain'],
-            red: ['red', 'plain', 'plain', 'red'] }[b.dataset.preset];
-          btns.forEach(function (_btn, i) {
-            $('btC' + i).value = tones[i % tones.length];
+      function sel() {
+        return btns.filter(function (b) { return b.id === selectedId; })[0] || btns[0];
+      }
+      function iconEmoji(b) { return ICON_MAP[b.icon] != null ? ICON_MAP[b.icon] : (b.icon || ''); }
+      function paintList() {
+        var q = (($('btSearch') || {}).value || '').trim().toLowerCase();
+        var html = '';
+        sections.forEach(function (sec) {
+          var items = btns.filter(function (b) {
+            return b.section === sec.id &&
+              (!q || (b.text + ' ' + b.id + ' ' + sec.title).toLowerCase().indexOf(q) >= 0);
           });
-          paintPreview();
-          toast('تم آماده اعمال شد؛ ذخیره کن تا منتشر شود');
+          if (!items.length) return;
+          html += '<h2 class="sec admin-sec">' + esc(sec.title) +
+            ' <small class="muted">(' + enNum(items.length, 0) + ' دکمه)</small></h2>' +
+            '<div class="bot-preview-grid bt-grid">' + items.map(function (b) {
+              return '<button type="button" class="bot-btn tone-' + esc(b.tone) +
+                (b.visible ? '' : ' hidden-btn') +
+                (b.id === selectedId ? ' bt-selected' : '') +
+                '" data-bt="' + esc(b.id) + '">' +
+                esc(iconEmoji(b)) + ' ' + esc(b.text) +
+                (b.visible ? '' : '<small>پنهان</small>') + '</button>';
+            }).join('') + '</div>';
         });
-      });
-      var ICON_EMOJI = {};
-      BTN_ICONS.forEach(function (o) { ICON_EMOJI[o[0]] = o[1]; });
-      function paintPreview() {
-        var el = $('botPreview'); if (!el) return;
-        el.innerHTML = collectBtns().map(function (b) {
-          return '<button type="button" class="bot-btn tone-' + esc(b.tone) +
-            (b.visible ? '' : ' hidden-btn') + '">' +
-            esc(ICON_EMOJI[b.icon] || '') + ' ' + esc(b.text) +
-            (b.visible ? '' : '<small>پنهان</small>') + '</button>';
+        $('btList').innerHTML = html || '<div class="empty">دکمه‌ای پیدا نشد.</div>';
+        Array.prototype.forEach.call($('btList').querySelectorAll('[data-bt]'), function (el) {
+          el.addEventListener('click', function () {
+            selectedId = el.dataset.bt; paintEditor(); paintList();
+            var ed = $('btEditor');
+            if (ed) ed.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          });
+        });
+      }
+      function paintEditor() {
+        var b = sel(); if (!b) return;
+        var iconOpts = Object.keys(ICON_MAP).map(function (k) {
+          return '<option value="' + esc(ICON_MAP[k]) + '"' +
+            (iconEmoji(b) === ICON_MAP[k] ? ' selected' : '') + '>' +
+            esc(ICON_MAP[k] || 'بدون آیکون') + ' ' + esc(k) + '</option>';
         }).join('');
-        btns.forEach(function (_b, i) {
-          var st = $('btVS' + i), inp = $('btV' + i);
-          if (st && inp) st.textContent = inp.checked
-            ? '🟢 نمایش داده می‌شود' : '⚫ پنهان است';
+        $('btEditor').innerHTML =
+          '<div class="card bt-editor"><b>ویرایش دکمه: ' + esc(b.text) + '</b>' +
+           '<small class="muted" dir="ltr" style="display:block">' + esc(b.id) + '</small>' +
+          (b.def.dynamic ? '<p class="muted">متن این دکمه عدد/نام زنده دارد؛ اگر متنش را عوض کنی ثابت می‌شود.</p>' : '') +
+          '<div class="field"><label>متن دکمه</label><input class="input" id="btText" value="' +
+          esc(b.text) + '"></div>' +
+          '<div class="field"><label>رنگ دکمه</label><div class="flex" style="gap:6px;flex-wrap:wrap">' +
+          [['plain', 'ساده / شیشه‌ای'], ['blue', 'آبی'], ['green', 'سبز'], ['red', 'قرمز']].map(function (o) {
+            return '<button type="button" class="bot-btn tone-' + o[0] +
+              (b.tone === o[0] ? ' bt-selected' : '') + '" data-bt-tone="' + o[0] +
+              '" style="flex:1;min-height:40px">' + o[1] + '</button>';
+          }).join('') + '</div></div>' +
+          '<div class="admin-form-grid"><div class="field"><label>آیکون</label>' +
+          '<select class="input" id="btIcon">' + iconOpts + '</select></div>' +
+          '<div class="field"><label>آیکون سفارشی / ایموجی پرمیوم</label>' +
+          '<input class="input" id="btIconCustom" placeholder="ایموجی دلخواه" value="' +
+          esc(Object.keys(ICON_MAP).some(function (k) { return ICON_MAP[k] === b.icon; }) ? '' : b.icon) +
+          '"></div></div>' +
+          '<div class="card switch-row vis-row"><span class="grow"><b>نمایش دکمه</b>' +
+          '<small class="muted" style="display:block;margin-top:2px">' +
+          (b.visible ? 'نمایش داده می‌شود' : 'پنهان است') + '</small></span>' +
+          '<span class="switch big"><input type="checkbox" id="btVisible"' +
+          (b.visible ? ' checked' : '') + ' aria-label="نمایش دکمه">' +
+          '<span class="track"></span><span class="knob"></span></span></div>' +
+          '<div class="bt-order">' +
+          '<button class="btn ghost small" type="button" id="btUp">↑ بالا</button>' +
+          '<button class="btn ghost small" type="button" id="btDown">↓ پایین</button>' +
+          '<button class="btn ghost small" type="button" id="btResetOne">بازنشانی این دکمه</button>' +
+          '</div></div>';
+        $('btText').addEventListener('input', function () {
+          b.text = this.value; paintList();
+        });
+        Array.prototype.forEach.call($('btEditor').querySelectorAll('[data-bt-tone]'), function (el) {
+          el.addEventListener('click', function () {
+            b.tone = el.dataset.btTone; paintEditor(); paintList();
+          });
+        });
+        $('btIcon').addEventListener('change', function () {
+          b.icon = this.value; $('btIconCustom').value = ''; paintList();
+        });
+        $('btIconCustom').addEventListener('input', function () {
+          if (this.value.trim()) { b.icon = this.value.trim(); paintList(); }
+        });
+        $('btVisible').addEventListener('change', function () {
+          b.visible = this.checked; paintEditor(); paintList();
+        });
+        function move(dir) {
+          var items = btns.filter(function (x) { return x.section === b.section; });
+          var i = items.indexOf(b), j = i + dir;
+          if (j < 0 || j >= items.length) return;
+          var a = btns.indexOf(items[i]), c = btns.indexOf(items[j]);
+          var tmp = btns[a]; btns[a] = btns[c]; btns[c] = tmp;
+          btns.filter(function (x) { return x.section === b.section; })
+            .forEach(function (x, k) { x.order = k; });
+          paintList();
+        }
+        $('btUp').addEventListener('click', function () { move(-1); });
+        $('btDown').addEventListener('click', function () { move(1); });
+        $('btResetOne').addEventListener('click', function () {
+          b.text = b.def.text; b.tone = b.def.tone || 'blue';
+          b.icon = b.def.icon || ''; b.visible = true; b.order = b.defOrder;
+          paintEditor(); paintList(); toast('این دکمه بازنشانی شد؛ ذخیره کن');
         });
       }
-      function collectBtns() {
-        return btns.map(function (b, i) {
-          return { id: b.id, text: $('btT' + i).value.trim() || b.text,
-            tone: $('btC' + i).value, icon: $('btI' + i).value,
-            visible: $('btV' + i).checked };
-        });
-      }
-      function moveBtn(i, dir) {
-        var j = i + dir;
-        if (j < 0 || j >= btns.length) return;
-        var cur = collectBtns();
-        var tmp = cur[i]; cur[i] = cur[j]; cur[j] = tmp;
-        var merged = {}; Object.keys(theme).forEach(function (k) { merged[k] = theme[k]; });
-        merged.buttons = cur;
-        admPost('/api/miniapp/theme/bot', { theme: merged },
-          'ترتیب دکمه‌ها ذخیره شد', reload);
-      }
-      Array.prototype.forEach.call(view.querySelectorAll('[data-bt-up]'), function (b) {
-        b.addEventListener('click', function () { moveBtn(Number(b.dataset.btUp), -1); });
-      });
-      Array.prototype.forEach.call(view.querySelectorAll('[data-bt-down]'), function (b) {
-        b.addEventListener('click', function () { moveBtn(Number(b.dataset.btDown), 1); });
-      });
-      btns.forEach(function (_b, i) {
-        ['btT' + i, 'btC' + i, 'btI' + i, 'btV' + i].forEach(function (id) {
-          var el = $(id);
-          if (el) { el.addEventListener('input', paintPreview);
-                    el.addEventListener('change', paintPreview); }
-        });
-      });
-      paintPreview();
+      $('btSearch').addEventListener('input', paintList);
+      paintEditor(); paintList();
       $('btSave').addEventListener('click', function () {
-        var out = collectBtns();
+        var out = [];
+        btns.forEach(function (b) {
+          var item = { id: b.id }, changed = false;
+          if (b.text !== b.def.text) { item.text = b.text; changed = true; }
+          if (b.tone !== (b.def.tone || 'blue')) { item.tone = b.tone; changed = true; }
+          if ((b.icon || '') !== (b.def.icon || '')) { item.icon = b.icon; changed = true; }
+          if (!b.visible) { item.visible = false; changed = true; }
+          var secItems = btns.filter(function (x) { return x.section === b.section; });
+          var pos = secItems.indexOf(b);
+          var defPos = defaults.filter(function (d) {
+            return (d.section || 'main_menu') === b.section;
+          }).map(function (d) { return d.id; }).indexOf(b.id);
+          if (pos !== defPos) { item.order = pos; changed = true; }
+          if (changed) out.push(item);
+        });
         var mergedTheme = {}; Object.keys(theme).forEach(function (k) { mergedTheme[k] = theme[k]; });
         mergedTheme.buttons = out;
         admPost('/api/miniapp/theme/bot', { theme: mergedTheme },
-          'دکمه‌ها ذخیره شد', reload);
+          'دکمه‌ها ذخیره شد و روی ربات اعمال می‌شود', reload);
+      });
+      $('btResetAll').addEventListener('click', function () {
+        askConfirm('بازنشانی همه دکمه‌ها',
+          'همه دکمه‌ها به حالت پیش‌فرض برگردند؟', function () {
+            var mergedTheme = {};
+            Object.keys(theme).forEach(function (k) { mergedTheme[k] = theme[k]; });
+            mergedTheme.buttons = [];
+            admPost('/api/miniapp/theme/bot', { theme: mergedTheme },
+              'همه دکمه‌ها بازنشانی شد', reload);
+          }, 'تأیید', 'لغو');
       });
       $('stSave').addEventListener('click', function () {
         admPost('/api/miniapp/admin/settings', {
@@ -3613,7 +3919,7 @@
       view.innerHTML = head('سلف‌ها / اکانت‌ها') + (items.length ? items.map(function (a, ai) {
         var labels = a.feature_labels || [];
         return '<div class="card"><b>' + esc(a.tag || '') + '</b>' +
-          '<p class="muted">کاربر: ' + faNum(a.user_id, 0) + ' • ' + esc(a.phone || '') +
+          '<p class="muted">کاربر: ' + enNum(a.user_id, 0) + ' • ' + esc(a.phone || '') +
           '</p><span class="pill ' + (a.status === 'ready' ? 'green' : 'red') + '">' +
           esc(a.status || '') + '</span>' +
           (a.orphan ? ' <span class="pill red">بدون مالک</span>' : '') +
@@ -3673,9 +3979,9 @@
       function roleRows(list, label) {
         return '<h2 class="sec">' + label + '</h2>' + (list.length
           ? list.map(function (e) {
-              return '<div class="card"><b>کاربر ' + faNum(e.user_id, 0) + '</b>' +
+              return '<div class="card"><b>کاربر ' + enNum(e.user_id, 0) + '</b>' +
                 '<p class="muted">' + esc(e.role || '') +
-                (e.reseller_max_users ? ' • سقف ' + faNum(e.reseller_max_users, 0) + ' مشتری' : '') +
+                (e.reseller_max_users ? ' • سقف ' + enNum(e.reseller_max_users, 0) + ' مشتری' : '') +
                 '</p><button class="btn danger small" type="button" data-role-del="' +
                 esc(e.user_id) + '">حذف نقش</button></div>';
             }).join('')
@@ -3690,7 +3996,7 @@
               return '<div class="card"><b>' +
                 esc(a.first_name || 'کاربر') + '</b><p class="muted">' +
                 (a.username ? '@' + esc(a.username) + ' • ' : '') +
-                'آیدی: ' + faNum(a.user_id, 0) + '</p>' +
+                'آیدی: ' + enNum(a.user_id, 0) + '</p>' +
                 '<button class="btn green small" type="button" data-app-ok="' +
                 esc(a.user_id) + '">تأیید نمایندگی</button> ' +
                 '<button class="btn danger small" type="button" data-app-no="' +
@@ -3741,9 +4047,9 @@
         '<input class="input" id="rpDup" inputmode="numeric" value="' +
         esc(j.dup_hours == null ? '' : j.dup_hours) + '"></div>' +
         '<button class="btn primary block" type="button" id="rpSave">ذخیره تنظیمات</button>' +
-        '<div class="card"><p class="muted">امروز: ' + faNum(st.today, 0) +
-        ' گزارش • مجموع: ' + faNum(st.total, 0) + ' (' + faNum(st.ok, 0) +
-        ' موفق) • کاربران: ' + faNum(st.users, 0) + '</p></div>';
+        '<div class="card"><p class="muted">امروز: ' + enNum(st.today, 0) +
+        ' گزارش • مجموع: ' + enNum(st.total, 0) + ' (' + enNum(st.ok, 0) +
+        ' موفق) • کاربران: ' + enNum(st.users, 0) + '</p></div>';
       wireBack();
       $('rpSave').addEventListener('click', function () {
         admPost('/api/miniapp/admin/reporter', {
@@ -3770,7 +4076,7 @@
         (licenses.length ? licenses.map(function (l) {
           return '<div class="card"><span class="cmd" data-copy="' + esc(l.code || l.license || '') +
             '">' + esc(l.code || l.license || l.id) + '</span><p class="muted">' +
-            faNum(l.duration_days, 0) + ' روز • ' + esc(l.status_fa || l.status || '') + '</p>' +
+            enNum(l.duration_days, 0) + ' روز • ' + esc(l.status_fa || l.status || '') + '</p>' +
             '<button class="btn ghost small" type="button" data-ldeact="' +
             esc(l.code || l.license || '') + '">غیرفعال کن</button> ' +
             '<button class="btn danger small" type="button" data-ldel="' +
@@ -3782,7 +4088,7 @@
         '<button class="btn primary block" type="button" id="dcMake">ساخت کد تخفیف</button>' +
         (discounts.length ? discounts.map(function (d) {
           return '<div class="card"><span class="cmd" data-copy="' + esc(d.code) + '">' +
-            esc(d.code) + '</span><p class="muted">' + faNum(d.percent, 0) + '٪ • ' +
+            esc(d.code) + '</span><p class="muted">' + enNum(d.percent, 0) + '% • ' +
             (d.enabled === false || d.is_active === false ? 'غیرفعال' : 'فعال') + '</p>' +
             '<button class="btn ghost small" type="button" data-dt="' + esc(d.code) +
             '">فعال/غیرفعال</button></div>';
@@ -3836,7 +4142,7 @@
       view.innerHTML = head('بکاپ خودکار دیتابیس') +
         '<p class="muted">بکاپ دیتابیس و تنظیمات؛ فقط ادمین.</p>' +
         (items.length ? items.map(function (b) {
-          return '<div class="card"><b>بکاپ #' + faNum(b.id, 0) + '</b>' +
+          return '<div class="card"><b>بکاپ #' + enNum(b.id, 0) + '</b>' +
             '<p class="muted">' + esc(b.status || '') + ' ' + esc(b.note || '') +
             ' ' + esc(b.created_at || '') + '</p></div>';
         }).join('') : '<div class="empty">بکاپی ثبت نشده.</div>') +
@@ -3875,14 +4181,14 @@
       var bots = arr(j, ['bots']);
       view.innerHTML = head('ربات‌های اختصاصی') +
         (bots.length ? bots.map(function (b) {
-          return '<div class="card"><b>ربات #' + faNum(b.id, 0) + '</b>' +
+          return '<div class="card"><b>ربات #' + enNum(b.id, 0) + '</b>' +
             '<p class="muted">مالک ' + esc(b.owner_id) + ' · نماینده ' +
             esc(b.reseller_id) + ' · ' + esc(b.status || '') +
             (b.alive ? ' · در حال اجرا' : ' · متوقف') +
             (b.expire_date ? ' · انقضا ' + esc(b.expire_date) : '') + '</p>' +
             '<div class="flex">' +
             '<button class="btn ghost" type="button" data-bot="toggle:' + b.id + '">اجرا / توقف</button>' +
-            '<button class="btn ghost" type="button" data-bot="extend:' + b.id + '">تمدید ۳۰ روز</button>' +
+            '<button class="btn ghost" type="button" data-bot="extend:' + b.id + '">تمدید 30 روز</button>' +
             '<button class="btn ghost" type="button" data-bot="health:' + b.id + '">بررسی سلامت</button>' +
             '<button class="btn danger" type="button" data-bot="revoke:' + b.id + '">لغو دسترسی</button>' +
             '<button class="btn danger" type="button" data-bot="delete:' + b.id + '">حذف کامل</button>' +
@@ -3908,28 +4214,75 @@
   PAGES.adminUpdate = function () {
     if (!ownerGuard()) return;
     loading();
+    /* منبع آپدیت از پیش تنظیم است: GitHub sadiq396/CiaNetSelf شاخه main.
+       وضعیت واقعی اتصال سرور به این منبع از API می‌آید؛ اگر سرور هنوز
+       به مخزن وصل نباشد، خطا واضح گفته می‌شود نه «تنظیم نشده». */
     apiSoft('/api/miniapp/admin/update', {}).then(function (j) {
       var info = j.info || {};
+      var pending = info.pending_commits || [];
+      var statusText, statusCls;
+      if (info.error) {
+        statusText = 'چک آپدیت انجام نشد: ' + info.error;
+        statusCls = 'red';
+      } else if (!info.update_source_configured) {
+        statusText = 'منبع آپدیت GitHub از پیش تنظیم است، ولی سرور هنوز به این مخزن وصل نیست؛ ' +
+          'اتصال Git سرور را وصل کن تا چک و آپدیت کار کند.';
+        statusCls = 'red';
+      } else if (pending.length) {
+        statusText = enNum(pending.length, 0) + ' آپدیت تازه روی GitHub هست؛ با دکمه «اعمال آپدیت» نصب می‌شود.';
+        statusCls = 'green';
+      } else if (info.remote_commit && info.local_commit &&
+                 info.remote_commit === info.local_commit) {
+        statusText = 'به‌روز هستی؛ آپدیت تازه‌ای روی GitHub نیست.';
+        statusCls = 'green';
+      } else {
+        statusText = 'منبع آپدیت وصل است؛ برای دیدن آخرین وضعیت «چک آپدیت» را بزن.';
+        statusCls = 'green';
+      }
       view.innerHTML = head('آپدیت و ورژن') +
-        '<div class="card"><b>' + esc(j.version || 'CiaNet Self ᵛ¹ˑ³') + '</b>' +
-        '<p class="muted">' + esc(info.update_source_configured
-          ? 'منبع Git برای به‌روزرسانی تنظیم شده است.'
-          : 'منبع Git تنظیم نشده؛ نسخه‌های بعدی با ZIP جدید نصب می‌شوند.') + '</p>' +
-        '<p class="muted" dir="ltr">' + esc(info.local_commit || '') + '</p></div>' +
+        '<div class="card"><b>' + esc(enDigits(j.version || 'CiaNet Self ᵛ¹ˑ³')) + '</b>' +
+        '<div class="kv"><span>نسخه فعلی</span><b dir="ltr">ᵛ¹ˑ³</b></div>' +
+        '<div class="kv"><span>منبع آپدیت</span><b dir="ltr">GitHub — sadiq396/CiaNetSelf</b></div>' +
+        '<div class="kv"><span>شاخه</span><b dir="ltr">main</b></div>' +
+        (info.local_commit
+          ? '<div class="kv"><span>نسخه نصب‌شده روی سرور</span><b dir="ltr">' +
+            esc(String(info.local_commit).slice(0, 12)) + '</b></div>' : '') +
+        (info.remote_commit
+          ? '<div class="kv"><span>آخرین نسخه GitHub</span><b dir="ltr">' +
+            esc(String(info.remote_commit).slice(0, 12)) + '</b></div>' : '') +
+        '<p><span class="pill ' + statusCls + '">' +
+        (statusCls === 'green' ? 'وضعیت آپدیت' : 'خطای آپدیت') + '</span></p>' +
+        '<p class="muted" id="upStatus">' + esc(enDigits(statusText)) + '</p>' +
+        (pending.length
+          ? '<div class="muted">' + pending.slice(0, 5).map(function (c) {
+              return '<div dir="ltr">' + esc(typeof c === 'string' ? c : (c.sha || c.message || '')) + '</div>';
+            }).join('') + '</div>' : '') +
+        '</div>' +
         '<button class="btn primary block" type="button" id="upCheck">چک آپدیت</button>' +
         '<button class="btn ghost block" type="button" id="upAuto">' +
         (j.auto_update ? 'آپدیت خودکار: فعال' : 'آپدیت خودکار: خاموش') + '</button>' +
-        '<button class="btn danger block" type="button" id="upApply">اعمال آپدیت از Git</button>' +
+        '<button class="btn danger block" type="button" id="upApply">اعمال آپدیت از GitHub</button>' +
         '<h2 class="sec">نسخه‌های قابل بازگشت</h2>' +
         ((j.rollback_versions || []).length ? j.rollback_versions.map(function (v) {
           return '<div class="card"><b dir="ltr">' + esc(v.name) + '</b>' +
             '<p class="muted">' + esc(v.kind || '') + ' • ' +
-            faNum(v.size, 0) + ' بایت</p>' +
+            enNum(v.size, 0) + ' بایت</p>' +
             '<button class="btn danger block" type="button" data-rollback="' +
             esc(v.name) + '">بازگشت به این نسخه</button></div>';
         }).join('') : '<div class="empty">نسخه پشتیبانی موجود نیست.</div>');
       wireBack();
-      $('upCheck').addEventListener('click', function () { PAGES.adminUpdate(); });
+      $('upCheck').addEventListener('click', function () {
+        var btn = $('upCheck');
+        btn.disabled = true; btn.textContent = 'در حال چک آپدیت…';
+        api('/api/miniapp/admin/update', { method: 'POST', body: { action: 'check' } })
+          .then(function () { toast('چک آپدیت انجام شد'); PAGES.adminUpdate(); })
+          .catch(function (e) {
+            btn.disabled = false; btn.textContent = 'چک آپدیت';
+            var st = $('upStatus');
+            if (st) st.textContent = 'چک آپدیت انجام نشد: ' + e.message;
+            toast(e.message);
+          });
+      });
       $('upAuto').addEventListener('click', function () {
         admPost('/api/miniapp/admin/update', { action: 'auto_toggle' },
           'تنظیم آپدیت خودکار عوض شد', function () { PAGES.adminUpdate(); });
@@ -3942,18 +4295,39 @@
               api('/api/miniapp/admin/update', { method: 'POST', body: {
                 action: 'rollback', name: b.dataset.rollback, confirm: true
               } }).then(function (r) {
-                toast(r.message || 'Rollback انجام شد');
+                toast(r.message || 'بازگشت به نسخه قبلی انجام شد');
                 PAGES.adminUpdate();
               }).catch(function (e) { toast(e.message); });
-            });
+            }, 'تأیید', 'لغو');
         });
       });
       $('upApply').addEventListener('click', function () {
-        askConfirm('آپدیت و ورژن', 'آپدیت از Git اعمال شود؟ سرویس ممکن است ری‌استارت شود.', function () {
-          admPost('/api/miniapp/admin/update', { action: 'apply', confirm: true },
-            'آپدیت اعمال شد', function () { PAGES.adminUpdate(); });
-        });
+        askConfirm('اعمال آپدیت از GitHub',
+          'آخرین نسخه sadiq396/CiaNetSelf (شاخه main) روی سرور اعمال شود؟ سرویس ممکن است ری‌استارت شود.',
+          function () {
+            var btn = $('upApply');
+            btn.disabled = true; btn.textContent = 'در حال اعمال آپدیت…';
+            api('/api/miniapp/admin/update',
+              { method: 'POST', body: { action: 'apply', confirm: true } })
+              .then(function (r) {
+                if (r && r.ok === false) throw new Error(r.message || 'آپدیت اعمال نشد');
+                toast((r && r.message) || 'آپدیت اعمال شد');
+                PAGES.adminUpdate();
+              }).catch(function (e) {
+                btn.disabled = false; btn.textContent = 'اعمال آپدیت از GitHub';
+                var st = $('upStatus');
+                if (st) st.textContent = 'آپدیت اعمال نشد: ' + e.message;
+                toast(e.message);
+              });
+          }, 'تأیید', 'لغو');
       });
+    }).catch(function (e) {
+      if (!state.authError) {
+        view.innerHTML = head('آپدیت و ورژن') + errBox(e) +
+          '<button class="btn primary block" type="button" id="upRetry">تلاش دوباره</button>';
+        wireBack();
+        $('upRetry').addEventListener('click', function () { PAGES.adminUpdate(); });
+      }
     });
   };
 
@@ -4005,33 +4379,123 @@
     });
   };
 
+  /* ایموجی پرمیوم: اسم فارسی هر دکمه، بزن رویش تا همان‌جا ویرایش شود */
+  var PE_LABELS = {
+    buy_self: 'دکمه خرید سلف', renew: 'دکمه تمدید اشتراک',
+    account: 'دکمه حساب کاربری', wallet: 'دکمه کیف پول',
+    my_orders: 'دکمه سفارش‌های من', support: 'دکمه پشتیبانی',
+    support_button: 'دکمه ارتباط با پشتیبانی',
+    miniapp: 'مینی‌اپ', miniapp_roles: 'نقش‌های مینی‌اپ',
+    miniapp_profile_header: 'هدر پروفایل مینی‌اپ',
+    miniapp_nav: 'ناوبری مینی‌اپ', miniapp_clock: 'ساعت مینی‌اپ',
+    miniapp_parity: 'برابری مینی‌اپ و ربات',
+    theme_studio: 'استودیو تم و دکمه‌ها', ready_themes: 'تم‌های آماده',
+    dot_commands: 'دستورهای نقطه‌ای', panel_in_group: 'پنل در گروه',
+    tg_profiles_db: 'دیتابیس پروفایل‌ها', profile_card: 'کارت اطلاعات کاربر',
+    crypto_chart: 'نمودار قیمت کریپتو', market_tools: 'ابزار بازار و مبدل ارز',
+    premium_emoji: 'ایموجی پرمیوم', enemy_manage: 'مدیریت دشمن',
+    antispam: 'ضداسپم گروه', tabchi: 'تبچی',
+    auto_translate: 'ترجمه خودکار', voice_to_text: 'ویس به متن',
+    downloader: 'دانلودر', font_maker: 'فونت ساعت',
+    afk: 'حالت غایب', auto_reply: 'پاسخ خودکار',
+    group_manage: 'مدیریت گروه', auto_forward: 'فوروارد خودکار',
+    reminder: 'یادآور', lottery: 'قرعه‌کشی', wheel: 'چرخ شانس',
+    discount_code: 'کد تخفیف', reseller: 'نمایندگی',
+    weekly_report: 'گزارش هفتگی', auto_backup: 'بکاپ خودکار',
+    two_fa: 'رمز دو مرحله‌ای', sessions_list: 'سشن‌های فعال',
+    miniapp_login: 'فعال‌سازی سلف', numeric_keypad: 'کیبورد عددی کد',
+    miniapp_quote: 'نقل‌قول پیام ربات', msg_format: 'قالب پیام',
+    auto_secretary: 'منشی خودکار', xp_leaderboard: 'امتیاز و جدول رتبه',
+    miniapp_charge: 'شارژ کیف پول', self_profile_page: 'صفحه پروفایل سلف',
+    unofficial_warning: 'هشدار اتصال غیررسمی',
+    connection_mode: 'نوع اتصال رسمی و غیررسمی',
+    nav_buttons: 'دکمه بازگشت', convert_circle: 'تبدیل عکس به دایره',
+    convert_sticker: 'تبدیل عکس به استیکر', convert_gif: 'تبدیل عکس به گیف',
+    keyword_alert: 'هشدار کلمه کلیدی', panel_greeting: 'خوش‌آمد پنل',
+    welcome_card: 'کارت خوش‌آمد', friend_list: 'لیست دوست',
+    stats_tag: 'آمار و تگ', delete_own: 'حذف پیام‌هام',
+    complete_help: 'راهنمای کامل'
+  };
   PAGES.adminPremiumEmoji = function () {
     if (!adminGuard()) return;
     loading();
     apiSoft('/api/miniapp/p2/premium-emoji', { map: {} }).then(function (j) {
       var map = j.map || {};
+      var keys = Object.keys(map).sort(function (a, b) {
+        var order = ['buy_self', 'renew', 'account', 'wallet', 'my_orders', 'support'];
+        var ia = order.indexOf(a), ib = order.indexOf(b);
+        if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+        return (PE_LABELS[a] || a).localeCompare(PE_LABELS[b] || b, 'fa');
+      });
+      var selected = keys[0] || '';
+      function labelOf(k, i) { return PE_LABELS[k] || ('بخش سفارشی ' + enNum(i + 1, 0)); }
       view.innerHTML = head('ایموجی پرمیوم') +
-        '<p class="muted">ایموجی پرمیوم دکمه‌ها و پیام‌های ربات؛ فقط ادمین عوضش می‌کند.</p>' +
-        Object.keys(map).map(function (k) {
-          var v = map[k] || {};
-          return '<div class="kv"><span dir="ltr">' + esc(k) + '</span><b>' +
-            esc(v.emoji || v.custom_emoji_id || '—') + '</b></div>';
-        }).join('') +
-        '<div class="field"><label>کلید</label><input class="input" id="peKey" dir="ltr"></div>' +
-        '<div class="field"><label>ایموجی</label><input class="input" id="peEmoji"></div>' +
-        '<div class="field"><label>آیدی ایموجی سفارشی پرمیوم</label><input class="input" id="peCustom" dir="ltr"></div>' +
-        '<button class="btn primary block" type="button" id="peSave">ذخیره ایموجی</button>';
+        '<p class="muted">روی هر دکمه بزن تا ایموجی همان دکمه را همین‌جا عوض کنی؛ ' +
+        'پیش‌نمایش زنده دکمه را قبل از ذخیره می‌بینی. فقط ادمین می‌تواند عوض کند.</p>' +
+        '<div class="field search"><input class="input" id="peQ" placeholder="جستجوی دکمه… مثلا کیف پول"></div>' +
+        '<div class="pe-grid" id="peGrid"></div>' +
+        '<h2 class="sec" id="peEditTitle">ویرایش ایموجی</h2>' +
+        '<div class="card center"><div class="muted">پیش‌نمایش دکمه</div>' +
+        '<button class="bot-btn pe-preview" type="button" id="pePreview"></button></div>' +
+        '<div class="field"><label>ایموجی</label><input class="input" id="peEmoji" maxlength="20"></div>' +
+        '<div class="field"><label>آیدی ایموجی متحرک پرمیوم (اختیاری)</label>' +
+        '<input class="input" id="peCustom" dir="ltr" inputmode="numeric" placeholder="1234567890123456789"></div>' +
+        '<p class="muted">آیدی ایموجی متحرک را از تلگرام پرمیوم بگیر؛ اگر خالی بماند، ایموجی معمولی بالا روی دکمه می‌نشیند.</p>' +
+        '<button class="btn primary block" type="button" id="peSave">ذخیره ایموجی این دکمه</button>';
       wireBack();
+      function paintPreview() {
+        var i = keys.indexOf(selected);
+        $('pePreview').textContent =
+          (($('peEmoji').value.trim() || '✨') + ' ' + labelOf(selected, i)).trim();
+        $('peEditTitle').textContent = 'ویرایش ایموجی: ' + labelOf(selected, i);
+      }
+      function select(k) {
+        selected = k;
+        var v = map[k] || {};
+        $('peEmoji').value = v.emoji || '';
+        $('peCustom').value = v.custom_emoji_id || '';
+        Array.prototype.forEach.call($('peGrid').querySelectorAll('[data-pe]'), function (b) {
+          b.classList.toggle('bt-selected', b.dataset.pe === k);
+        });
+        paintPreview();
+      }
+      function paintGrid(q) {
+        q = (q || '').trim();
+        var list = keys.filter(function (k, i) {
+          return !q || labelOf(k, i).indexOf(q) >= 0;
+        });
+        $('peGrid').innerHTML = list.length ? list.map(function (k) {
+          var v = map[k] || {}, i = keys.indexOf(k);
+          return '<button class="bot-btn' + (k === selected ? ' bt-selected' : '') +
+            '" type="button" data-pe="' + esc(k) + '">' +
+            '<span class="pe-emoji">' + esc(v.emoji || '✨') + '</span>' +
+            '<span>' + esc(labelOf(k, i)) + '</span>' +
+            (v.custom_emoji_id ? '<small>پرمیوم متحرک</small>' : '') + '</button>';
+        }).join('') : '<div class="empty">دکمه‌ای با این اسم نیست.</div>';
+        Array.prototype.forEach.call($('peGrid').querySelectorAll('[data-pe]'), function (b) {
+          b.addEventListener('click', function () {
+            select(b.dataset.pe);
+            $('peEmoji').focus();
+          });
+        });
+      }
+      paintGrid('');
+      if (selected) select(selected);
+      $('peQ').addEventListener('input', function () { paintGrid($('peQ').value); });
+      $('peEmoji').addEventListener('input', paintPreview);
       $('peSave').addEventListener('click', function () {
-        if (!$('peKey').value.trim()) { toast('کلید را وارد کن'); return; }
+        if (!selected) { toast('اول یک دکمه را انتخاب کن'); return; }
+        if (!$('peEmoji').value.trim() && !$('peCustom').value.trim()) {
+          toast('ایموجی یا آیدی ایموجی پرمیوم را وارد کن'); return;
+        }
         admPost('/api/miniapp/p2/premium-emoji', {
-          key: $('peKey').value.trim(), emoji: $('peEmoji').value.trim(),
+          key: selected, emoji: $('peEmoji').value.trim(),
           custom_emoji_id: $('peCustom').value.trim()
-        }, 'ایموجی ذخیره شد', function () { PAGES.adminPremiumEmoji(); });
+        }, 'ایموجی «' + labelOf(selected, keys.indexOf(selected)) + '» ذخیره شد',
+        function () { PAGES.adminPremiumEmoji(); });
       });
     });
   };
-
 
   /* ══ Parity pass 2: ریپورتر، ادمین هر اکانت، بکاپ ساعتی، گروهی،
      ربات اختصاصی خودم، داشبورد نمایندگی ══ */
@@ -4080,6 +4544,11 @@
       var statusFa = { pending: 'در صف اجرا', running: 'در حال اجرا',
         done: 'انجام شد', failed: 'ناموفق', stopped: 'متوقف شد' };
       view.innerHTML = head('ریپورتر') +
+        '<div class="card reporter-hero"><span class="tile red">' + ICON.shield + '</span>' +
+        '<span class="grow"><b>ریپورتر</b><small class="muted" style="display:block">' +
+        'گزارش کانال، گروه یا اکانت جعلی و کلاهبردار — مثل پنل ربات، با قالب آماده و وضعیت زنده.</small></span>' +
+        '<span class="pill ' + (j.enabled ? 'green' : 'red') + '">' +
+        (j.enabled ? 'فعال' : 'غیرفعال') + '</span></div>' +
         (j.enabled ? '' :
           '<div class="card center"><b>ریپورتر غیرفعال است</b>' +
           '<p class="muted">این بخش فعلا توسط مدیریت غیرفعال شده است.</p></div>') +
@@ -4106,8 +4575,16 @@
         '<div class="field"><label>محدوده</label><select class="input" id="repScope">' +
         '<option value="peer">فقط خود هدف</option>' +
         '<option value="msgs">همراه با پیام‌های اخیر (شواهد)</option></select></div>' +
-        '<p class="muted">با یک تایید، کل سهمیه باقی‌مانده امروز پشت‌سرهم روی همین هدف شلیک می‌شود و همان هدف تا پایان فاصله گزارش مجدد قابل گزارش نیست. گزارش مکرر می‌تواند موجب محدودشدن اکانت شود — با مسئولیت خودت.</p>' +
-        '<button class="btn danger block" type="button" id="repGo">ارسال گزارش</button>' +
+        '<div class="card reporter-template"><div class="muted">قالب گزارش</div>' +
+        '<div class="kv"><span>هدف</span><b id="repTplTarget" dir="ltr">—</b></div>' +
+        '<div class="kv"><span>نوع هدف</span><b id="repTplType">کانال</b></div>' +
+        '<div class="kv"><span>دلیل گزارش</span><b id="repTplCat">کلاهبرداری</b></div>' +
+        '<div class="kv"><span>محدوده</span><b id="repTplScope">فقط خود هدف</b></div>' +
+        '<div class="kv"><span>وضعیت</span><b id="repTplStatus">' +
+        (active ? esc(statusFa[active.status] || active.status) : 'آماده ارسال') + '</b></div></div>' +
+        '<p class="muted">با یک تایید، کل سهمیه باقی‌مانده امروز پشت‌سرهم روی همین هدف ارسال می‌شود و همان هدف تا پایان فاصله گزارش مجدد قابل گزارش نیست. گزارش مکرر می‌تواند موجب محدودشدن اکانت شود — با مسئولیت خودت.</p>' +
+        '<button class="btn danger block" type="button" id="repGo"' +
+        (j.enabled ? '' : ' disabled') + '>ارسال گزارش</button>' +
         '<h2 class="sec">درخواست‌های اخیر</h2>' +
         listCards(reqs, function (r) {
           return '<div class="card"><b dir="ltr">' + esc(r.target || '') + '</b>' +
@@ -4119,10 +4596,35 @@
         '<h2 class="sec">تاریخچه گزارش‌ها</h2>' +
         listCards(hist, function (r) {
           return '<div class="kv"><span dir="ltr">' + esc(r.target || '') +
-            '</span><b>' + esc(r.status || '') + ' ×' +
+            '</span><b>' + esc(statusFa[r.status] || r.status || '') + ' ×' +
             faNum(r.report_count || 1, 0) + '</b></div>';
         }, 'هنوز گزارشی ثبت نشده است.');
       wireBack();
+      function paintTemplate() {
+        var t = $('repTarget').value.trim();
+        $('repTplTarget').textContent = t || '—';
+        function selText(id) {
+          var el = $(id);
+          return el.options[el.selectedIndex] ? el.options[el.selectedIndex].textContent : '';
+        }
+        $('repTplType').textContent = selText('repType');
+        $('repTplCat').textContent = selText('repCat');
+        $('repTplScope').textContent = selText('repScope');
+      }
+      ['repTarget', 'repType', 'repCat', 'repScope'].forEach(function (id) {
+        $(id).addEventListener('input', paintTemplate);
+        $(id).addEventListener('change', paintTemplate);
+      });
+      paintTemplate();
+      if (active) {
+        clearInterval(state.reporterTimer);
+        state.reporterTimer = setInterval(function () {
+          if (state.page !== 'reporter') {
+            clearInterval(state.reporterTimer); state.reporterTimer = null; return;
+          }
+          PAGES.reporter();
+        }, 8000);
+      }
       var stop = $('repStop'), ref = $('repRefresh');
       if (stop) stop.addEventListener('click', function () {
         askConfirm('ریپورتر', 'گزارش در حال اجرا متوقف شود؟', function () {
@@ -4155,7 +4657,7 @@
       var plans = arr(j, ['plans']);
       view.innerHTML = head('اشتراک گروهی') +
         '<p class="muted">یک پرداخت برای چند نفر با تخفیف ' +
-        faNum(j.discount_percent, 0) + '٪ — بعد از پرداخت، اشتراک تو فعال و کد لایسنس بقیه اعضا صادر می‌شود.</p>' +
+        faNum(j.discount_percent, 0) + '% — بعد از پرداخت، اشتراک تو فعال و کد لایسنس بقیه اعضا صادر می‌شود.</p>' +
         (j.eligible ? '' : '<div class="card center"><b>' +
           esc(j.reason || 'خرید گروهی در دسترس نیست') + '</b></div>') +
         '<div class="field"><label>پلن پایه</label><select class="input" id="gsPlan">' +
@@ -4379,7 +4881,7 @@
         var proxy = a.proxy || {};
         view.innerHTML = head('اکانت: ' + tag) +
           '<div class="card"><p class="muted">کاربر: ' +
-          faNum(a.user_id, 0) + ' • مالک: ' + faNum(a.owner_user_id, 0) +
+          enNum(a.user_id, 0) + ' • مالک: ' + enNum(a.owner_user_id, 0) +
           ' • ' + esc(a.phone || '') + '</p>' +
           '<span class="pill ' + (a.status === 'ready' ? 'green' : 'red') +
           '">' + esc(a.status || '') + '</span>' +
@@ -4715,8 +5217,12 @@
     var slot = $('adminCtlSlot');
     if (!slot) return;
     if (!(state.me && state.me._verified && state.me.is_admin)) {
-      slot.innerHTML = ''; return;
+      slot.innerHTML = '';
+      if ($('ctlRow')) $('ctlRow').classList.remove('has-admin');
+      return;
     }
+    /* نوار بالا با دکمه ادمین جمع‌وجور می‌شود تا برچسب روشن/تاریک بریده نشود */
+    if ($('ctlRow')) $('ctlRow').classList.add('has-admin');
     if ($('adminCtlBtn')) return;
     var en = window.CiaUI && window.CiaUI.lang === 'en';
     slot.innerHTML = '<button id="adminCtlBtn" type="button" aria-label="' +

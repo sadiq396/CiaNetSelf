@@ -72,15 +72,15 @@ def test_help_count_and_data():
     assert set(keys) == set(MINIAPP_PAGE), set(keys) ^ set(MINIAPP_PAGE)
     data = json.loads(HELP_DATA[
 HELP_DATA.index("{"):HELP_DATA.rindex("}") + 1])
-    # راهنما فقط دستورهاست: ۵۷ دستور از رجیستری ۷۳ قابلیتی، بدون توضیح
-    assert data["total"] == data["count"] == 57
+    # راهنما: هر دستور با کاربرد روشن فارسی (اصلاح زنده 2026-12-13 شب)
+    assert data["total"] == data["count"] >= 100
     items = [i for s in data["sections"] for i in s["items"]]
     assert [i["key"] for i in items] == \
         [i["key"] for s in build_help_sections() for i in s["items"]]
     assert all(i["dot_command"] for i in items)
     assert not ({"miniapp_parity", "miniapp_login", "numeric_keypad",
                  "miniapp_quote"} & {i["key"] for i in items})
-    assert all("description" not in i for i in items)
+    assert all(i["usage_fa"] for i in items)
 
 
 def test_miniapp_pages_reachable():

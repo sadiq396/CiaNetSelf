@@ -108,7 +108,7 @@ txt = fal_text({"title": "غزل ۱ حافظ", "verses": ["بیت یک", "بیت
 assert "بیت یک" in txt and "تعبیر" in txt
 helper_src = (ROOT / "cianet/bots/helper.py").read_text()
 self_src = (ROOT / "cianet/bots/self.py").read_text()
-assert "fal_text(fal)" in helper_src and "event.respond(" in helper_src
+assert "fal_text_html(fal)" in helper_src and "event.respond(" in helper_src
 # panel ownership: owner encoded in every callback, others alerted
 assert "PANEL_NOT_YOURS" in helper_src
 assert "🚫 این پنل مال تو نیست، برو برای خودت فعال بکن" in helper_src

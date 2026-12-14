@@ -1,16 +1,13 @@
 # -*- coding: utf-8 -*-
-"""فال حافظ — چند API رایگان با fallback زنجیره‌ای + پیام متنی خوانا.
+"""فال حافظ — فقط یک API (خواسته‌ی کاربر 2026-12-13 شب).
 
-ترتیب منابع (یکی جواب نداد، بعدی):
-۱) API کاربر: https://formessage.com/api/hafez/fal
-۲) emrani.net (همان مدل API فال حافظ)
-۳) Ganjoor (غزل تصادفی حافظ)
-۴) فایل JSON عمومی فال حافظ روی GitHub (raw)
-۵) کش آخرین فال‌های موفق همین پروسه
-۶) غزل‌های محلی همراه سورس (هرگز خالی برنمی‌گردد)
+تنها منبع فال: https://formessage.com/api/hafez/fal
+هیچ API جایگزین، کش یا غزل محلی وجود ندارد؛ اگر همین API جواب
+نداد، خطای واضح فارسی با امکان تلاش دوباره نشان داده می‌شود.
 
-خروجی همیشه dict یکدست است:
-{ok, title, ghazal_no, verses:[...], interpretation, source}
+خروجی موفق: {ok: True, title, ghazal_no, verses, interpretation,
+summary, source: "formessage"}
+خروجی خطا:  {ok: False, verses: [], error: <متن فارسی>, ...}
 """
 from __future__ import annotations
 
@@ -24,123 +21,9 @@ BOT_USERNAME = "@CiaNet_Self_bot"
 PROVIDER_FA = "ارائه‌دهنده محمدصادق افغان"
 PROVIDER_STYLED = "︎ ︎ ︎︎ ׄ𓏴︎ ︎︎ׄ︎︎︎𝑀𝑢ℎ𝑎𝑚𝑚𝑎𝑑𝒔𝒂𝒅𝒊𝒒 ︎ ͜︎ ︎ ͜ ⸝⸝︎𓀦𓊇"
 
-# (نام منبع, آدرس) — به همین ترتیب امتحان می‌شوند
-FAL_APIS = (
-    ("formessage", "https://formessage.com/api/hafez/fal"),
-    ("formessage-www", "https://www.formessage.com/api/hafez/fal"),
-    ("emrani", "https://emrani.net/hafez/api/hafez/fal"),
-    ("emrani-www", "https://www.emrani.net/hafez/api/hafez/fal"),
-    ("emrani-http", "http://emrani.net/hafez/api/hafez/fal"),
-    ("ganjoor",
-     "https://api.ganjoor.net/api/ganjoor/poem/random?poetId=2&catId=10"),
-    ("ganjoor-poet",
-     "https://api.ganjoor.net/api/ganjoor/poem/random?poetId=2"),
-    ("ganjoor-cat",
-     "https://api.ganjoor.net/api/ganjoor/cat/10/poem/random"),
-    ("github-json",
-     "https://raw.githubusercontent.com/amirmarandidev/"
-     "fal-hafez-json/main/fal.json"),
-    ("github-json-master",
-     "https://raw.githubusercontent.com/amirmarandidev/"
-     "fal-hafez-json/master/fal.json"),
-    ("jsdelivr-json",
-     "https://cdn.jsdelivr.net/gh/amirmarandidev/"
-     "fal-hafez-json@main/fal.json"),
-    ("githack-json",
-     "https://raw.githack.com/amirmarandidev/"
-     "fal-hafez-json/main/fal.json"),
-)
-
-# غزل‌های محلی (مطلع‌های مشهور دیوان) — آخرین fallback، بدون شبکه
-LOCAL_FALS = (
-    {"title": "غزل ۱ حافظ", "ghazal_no": 1,
-     "verses": ["الا یا ایها الساقی ادر کاسا و ناولها",
-                "که عشق آسان نمود اول ولی افتاد مشکل‌ها",
-                "به بوی نافه‌ای کآخر صبا زان طره بگشاید",
-                "ز تاب جعد مشکینش چه خون افتاد در دل‌ها"],
-     "interpretation": "راهی که آغازش آسان می‌نمود، دشواری‌هایی دارد؛ "
-                       "با صبر و تدبیر از آن‌ها بگذر، گشایش نزدیک است."},
-    {"title": "غزل ۳ حافظ", "ghazal_no": 3,
-     "verses": ["اگر آن ترک شیرازی به دست آرد دل ما را",
-                "به خال هندویش بخشم سمرقند و بخارا را",
-                "بده ساقی می باقی که در جنت نخواهی یافت",
-                "کنار آب رکن‌آباد و گلگشت مصلا را"],
-     "interpretation": "دل به محبوبی سپرده‌ای و برایش از هر چیزی "
-                       "می‌گذری؛ قدر لحظه‌های خوش امروز را بدان."},
-    {"title": "غزل ۷ حافظ", "ghazal_no": 7,
-     "verses": ["صوفی بیا که آینه صافی‌ست جام را",
-                "تا بنگری صفای می لعل‌فام را",
-                "راز درون پرده ز رندان مست پرس",
-                "کاین حال نیست زاهد عالی‌مقام را"],
-     "interpretation": "حقیقت را از اهل دل بپرس، نه از ظاهربینان؛ "
-                       "صفای باطن راهت را روشن می‌کند."},
-    {"title": "غزل ۱۴ حافظ", "ghazal_no": 14,
-     "verses": ["رسید مژده که ایام غم نخواهد ماند",
-                "چنان نماند چنین نیز هم نخواهد ماند",
-                "من ارچه در نظر یار خاکسار شدم",
-                "رقیب نیز چنین محترم نخواهد ماند"],
-     "interpretation": "روزهای غم ماندگار نیست؛ مژده‌ی گشایش در راه "
-                       "است و وضع امروز همیشگی نمی‌ماند."},
-    {"title": "غزل ۲۶ حافظ", "ghazal_no": 26,
-     "verses": ["زلف‌آشفته و خوی‌کرده و خندان‌لب و مست",
-                "پیرهن‌چاک و غزل‌خوان و صراحی در دست",
-                "نرگسش عربده‌جوی و لبش افسوس‌کنان",
-                "نیم‌شب دوش به بالین من آمد بنشست"],
-     "interpretation": "دیداری خوش و ناگهانی در پیش است؛ دلت را "
-                       "برای خبری شیرین آماده کن."},
-    {"title": "غزل ۴۷ حافظ", "ghazal_no": 47,
-     "verses": ["خوشا شیراز و وضع بی‌مثالش",
-                "خداوندا نگه دار از زوالش",
-                "ز رکن‌آباد ما صد لوحش الله",
-                "که عمر خضر می‌بخشد زلالش"],
-     "interpretation": "قدر سرزمین و داشته‌هایت را بدان؛ آرامش و "
-                       "برکت در همان جایی است که هستی."},
-    {"title": "غزل ۹۴ حافظ", "ghazal_no": 94,
-     "verses": ["یوسف گم‌گشته بازآید به کنعان غم مخور",
-                "کلبه احزان شود روزی گلستان غم مخور",
-                "ای دل غم‌دیده حالت به شود دل بد مکن",
-                "وین سر شوریده بازآید به سامان غم مخور"],
-     "interpretation": "غم مخور؛ گم‌شده بازمی‌گردد و کلبه‌ی اندوهت "
-                       "روزی گلستان می‌شود. صبر، کلید گشایش توست."},
-    {"title": "غزل ۱۲۰ حافظ", "ghazal_no": 120,
-     "verses": ["سال‌ها دل طلب جام جم از ما می‌کرد",
-                "وآنچه خود داشت ز بیگانه تمنا می‌کرد",
-                "گوهری کز صدف کون و مکان بیرون است",
-                "طلب از گمشدگان لب دریا می‌کرد"],
-     "interpretation": "آنچه دنبالش می‌گردی، در خودت هست؛ از بیرون "
-                       "تمنا نکن، به درونت نگاه کن."},
-    {"title": "غزل ۱۶۴ حافظ", "ghazal_no": 164,
-     "verses": ["دوش دیدم که ملائک در میخانه زدند",
-                "گل آدم بسرشتند و به پیمانه زدند",
-                "ساکنان حرم ستر و عفاف ملکوت",
-                "با من راه‌نشین باده مستانه زدند"],
-     "interpretation": "بختی آسمانی همراهت است؛ از این فرصت برای "
-                       "شروع تازه استفاده کن."},
-    {"title": "غزل ۲۶۶ حافظ", "ghazal_no": 266,
-     "verses": ["ما ز یاران چشم یاری داشتیم",
-                "خود غلط بود آنچه می‌پنداشتیم",
-                "تا درخت دوستی بر کی دهد",
-                "حالیا رفتیم و تخمی کاشتیم"],
-     "interpretation": "از برخی یاران انتظار بی‌جا داشتی؛ بذر دوستی "
-                       "راستین را بکار و به وقتش ثمرش را ببین."},
-    {"title": "غزل ۳۵۷ حافظ", "ghazal_no": 357,
-     "verses": ["نفس باد صبا مشک‌فشان خواهد شد",
-                "عالم پیر دگرباره جوان خواهد شد",
-                "ارغوان جام عقیقی به سمن خواهد داد",
-                "چشم نرگس به شقایق نگران خواهد شد"],
-     "interpretation": "بهار تازه‌ای در زندگی‌ات می‌آید؛ جهان پیر "
-                       "دوباره جوان می‌شود و امیدت شکوفا خواهد شد."},
-    {"title": "غزل ۴۶۲ حافظ", "ghazal_no": 462,
-     "verses": ["به ملازمان سلطان که رساند این دعا را",
-                "که به شکر پادشاهی ز نظر مران گدا را",
-                "ز رقیب دیوسیرت به خدای خود پناهم",
-                "مگر آن شهاب ثاقب مددی کند خدا را"],
-     "interpretation": "درخواستت به گوش اهل قدرت می‌رسد؛ با ادب و "
-                       "پشتکار پیگیر باش، پاسخ مثبت نزدیک است."},
-)
-
-_CACHE = []          # آخرین فال‌های موفق (برای وقتی همه APIها قطع‌اند)
-_CACHE_MAX = 30
+FAL_API_URL = "https://formessage.com/api/hafez/fal"
+FAL_ERROR_FA = ("🔮 فال حافظ فعلاً در دسترس نیست؛ "
+                "چند لحظه بعد دوباره تلاش کن.")
 
 
 def _clean_text(value, limit=4000):
@@ -157,7 +40,9 @@ def _verses_from(value, limit=8):
     if isinstance(value, (list, tuple)):
         for item in value:
             if isinstance(item, dict):
-                for key in ("text", "verse", "mesra", "content", "title"):
+                for key in ("text", "verse", "mesra", "mesra1", "mesra2",
+                        "first", "second", "m1", "m2", "content",
+                        "title"):
                     if item.get(key):
                         out.extend(_verses_from(item[key], limit))
                         break
@@ -211,13 +96,15 @@ def parse_fal_payload(data, source="api", rng=None):
                 if not parsed["interpretation"]:
                     parsed["interpretation"] = _clean_text(_first(data, (
                         "interpretation", "interpreter", "tafsir",
-                        "meaning", "description", "تعبیر", "تفسیر")), 1500)
+                        "meaning", "description", "explanation",
+                        "commentary", "تعبیر", "تفسیر")), 1500)
                 if parsed["ghazal_no"] is None:
                     parsed["ghazal_no"] = _ghazal_no(data)
                 return parsed
     verses = []
-    for key in ("verses", "verse", "poem", "ghazal", "text", "content",
-                "beit", "abyat", "شعر", "غزل", "متن"):
+    for key in ("verses", "verse", "poem", "poem_text", "ghazal",
+                "ghazal_text", "poetry", "fal_text", "text", "content",
+                "beit", "beyt", "abyat", "شعر", "غزل", "متن"):
         if data.get(key):
             verses = _verses_from(data[key])
             if len(verses) >= 2:
@@ -228,7 +115,8 @@ def parse_fal_payload(data, source="api", rng=None):
         verses = _verses_from(title)
     interpretation = _clean_text(_first(data, (
         "interpretation", "interpreter", "tafsir", "meaning",
-        "description", "desc", "تعبیر", "تفسیر", "معنی")), 1500)
+        "description", "desc", "explanation", "commentary",
+        "interpret", "تعبیر", "تفسیر", "معنی")), 1500)
     if len(verses) < 1 or (len(verses) < 2 and not interpretation):
         return None
     no = _ghazal_no(data)
@@ -249,10 +137,11 @@ def _ghazal_no(d):
     return no if no and 0 < no < 10000 else None
 
 
-def _http_get_json(url, timeout=6):
+def _http_get_json(url, timeout=8):
     req = urllib.request.Request(url, headers={
         "User-Agent": "CiaNet-Self/1.3 (Hafez fal)",
         "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "fa-IR,fa;q=0.9",
     })
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read(2_000_000)
@@ -261,9 +150,10 @@ def _http_get_json(url, timeout=6):
 
 def fal_summary(fal) -> str:
     """خلاصه کوتاه تعبیر (۱-۲ جمله اول، حداکثر ~۲۲۰ نویسه)."""
-    text = _clean_text((fal or {}).get("interpretation"), 1500)
+    text = _clean_text((fal or {}).get("interpretation")
+                       or (fal or {}).get("summary"), 1500)
     if not text:
-        return "نیتت را نگه دار و با صبر قدم بردار؛ گشایش نزدیک است."
+        return ""
     parts = re.split(r"(?<=[.!؟])\s+", text.replace("\n", " "))
     out = " ".join(parts[:2]).strip()
     if len(out) > 220:
@@ -277,26 +167,25 @@ def _with_summary(fal):
     return fal
 
 
-def fetch_fal(timeout=6, apis=None, opener=None, rng=None):
-    """یک فال حافظ می‌گیرد؛ هرگز استثنا نمی‌اندازد و خالی برنمی‌گرداند."""
-    rng = rng or random
+def fetch_fal(timeout=8.0, opener=None):
+    """فال حافظ فقط از همان یک API کاربر گرفته می‌شود.
+
+    هیچ منبع جایگزین/کش/غزل محلی نیست. timeout هشت ثانیه است تا
+    مینی‌اپ و دستور گیر نکنند؛ خطا به‌صورت dict با ok=False و متن
+    فارسی برمی‌گردد تا هر سه سطح (مینی‌اپ، دستور، دکمه پنل)
+    پیام واضح + تلاش دوباره نشان بدهند.
+    """
     get = opener or _http_get_json
-    for name, url in (apis if apis is not None else FAL_APIS):
-        try:
-            fal = parse_fal_payload(get(url, timeout), name, rng)
-        except Exception:
-            fal = None
-        if fal:
-            _CACHE.append(fal)
-            del _CACHE[:-_CACHE_MAX]
-            return _with_summary(fal)
-    if _CACHE:
-        fal = dict(rng.choice(_CACHE))
-        fal["source"] = "cache"
+    try:
+        fal = parse_fal_payload(get(FAL_API_URL, float(timeout)),
+                                "formessage")
+    except Exception:
+        fal = None
+    if fal:
         return _with_summary(fal)
-    fal = dict(rng.choice(LOCAL_FALS))
-    fal.update({"ok": True, "source": "local"})
-    return _with_summary(fal)
+    return {"ok": False, "title": "فال حافظ", "ghazal_no": None,
+            "verses": [], "interpretation": "", "summary": "",
+            "source": "formessage", "error": FAL_ERROR_FA}
 
 
 def fal_text(fal) -> str:
@@ -305,6 +194,8 @@ def fal_text(fal) -> str:
     غزل خط‌به‌خط و تعبیر کامل می‌آید؛ برخلاف کپشن عکس، سقف ۱۰۲۴
     کاراکتری ندارد و فقط به سقف پیام متنی تلگرام (۴۰۹۶) محدود است.
     """
+    if not fal.get("ok", True) or not fal.get("verses"):
+        return fal.get("error") or FAL_ERROR_FA
     lines = [f"🔮 **فال حافظ** — {fal.get('title') or 'غزل حافظ'}", ""]
     verses = [str(v).strip() for v in (fal.get("verses") or []) if str(v).strip()]
     for i, verse in enumerate(verses):
@@ -312,7 +203,8 @@ def fal_text(fal) -> str:
         # فاصله بین بیت‌ها (هر دو مصراع) برای خوانایی
         if i % 2 == 1 and i != len(verses) - 1:
             lines.append("")
-    lines += ["", "✨ **خلاصه فال:**", fal_summary(fal)]
+    if fal_summary(fal):
+        lines += ["", "✨ **خلاصه فال:**", fal_summary(fal)]
     if fal.get("interpretation"):
         lines += ["", "📜 **تعبیر فال:**", str(fal["interpretation"]).strip()]
     lines += ["", f"✨ {BOT_USERNAME}"]
@@ -373,6 +265,33 @@ def fal_image_bytes(fal) -> bytes:
     return buf.getvalue()
 
 
-# سازگاری با صدا‌زننده‌های قدیمی: کپشن هم همان متن کامل فال است،
-# ولی دیگر هیچ کارت عکسی ساخته یا ارسال نمی‌شود.
-fal_caption = fal_text
+def fal_caption(fal) -> str:
+    """کپشن عکس فال (زیر سقف 1024 تلگرام): عنوان، شعر، خلاصه.
+    هیچ تاریخ/ساعتی در فال نیست."""
+    if not fal.get("ok", True) or not fal.get("verses"):
+        return fal.get("error") or FAL_ERROR_FA
+    lines = [f"🔮 **فال حافظ** — {fal.get('title') or 'غزل حافظ'}", ""]
+    verses = [str(v).strip() for v in (fal.get("verses") or [])
+              if str(v).strip()][:8]
+    lines += verses
+    if fal_summary(fal):
+        lines += ["", "✨ **خلاصه فال:**", fal_summary(fal)]
+    return "\n".join(lines)[:1024]
+
+
+def _fal_html(text):
+    """متن فال به HTML امن تلگرام؛ شعر هر نویسه‌ای داشته باشد
+    (**، _، `، [) پارسر markdown نمی‌شکند — ریشه‌ی خطای دکمه‌ی
+    پنل و دستور .فال حافظ درحالی‌که مینی‌اپ سالم بود."""
+    import html as _html
+    body = _html.escape(str(text or ""))
+    body = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", body, flags=re.S)
+    return body
+
+
+def fal_caption_html(fal) -> str:
+    return _fal_html(fal_caption(fal))
+
+
+def fal_text_html(fal) -> str:
+    return _fal_html(fal_text(fal))

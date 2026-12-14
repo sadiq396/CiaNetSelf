@@ -242,7 +242,7 @@ def test_fal_never_hangs_fallback_with_photo():
         src = (ROOT / rel).read_text()
         assert "fal_caption_html(fal)" in src and "fal_image_bytes" in src, rel
     assert "image_base64" in PANEL and "fal-img" in APP
-    assert "15000" in APP  # frontend never stuck on loading
+    assert "12000" in APP  # frontend never stuck on loading
 
 
 def test_price_caption_premium_no_code_block_afn_sane():

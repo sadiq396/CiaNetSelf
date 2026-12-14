@@ -106,6 +106,7 @@ from cianet.core import (
     _DICE_MAP,
     _DICE_SAFETY_CEILING,
     parse_dice_target,
+    parse_price_command,
     _FONT_DIGITS,
     _IRAN_TZ,
     _PRICE_MAP,
@@ -137,6 +138,7 @@ from cianet.core import (
     render_price_card_bytes,
     fetch_price_candles,
     format_price_caption,
+    format_price_caption_html,
     increment_broadcast_daily_count,
     iran_now,
     jalali_date,
@@ -419,6 +421,16 @@ class SelfBot:
         if not uid:
             return
         changed = False
+        # بک‌فیل شماره‌ی لاگین از خود حساب سشن: کاربرانی که قبلاً
+        # فعال شده‌اند و شماره‌شان در config نیست، با اولین اتصال
+        # سلف شماره‌شان ثبت می‌شود تا ادمین «مخفی» نبیند.
+        _phone = getattr(me, "phone", None)
+        if _phone:
+            from cianet.self_login import normalize_phone as _np
+            _phone = _np(_phone) or _phone
+            if acc.get("phone") != _phone:
+                acc["phone"] = _phone
+                changed = True
         if acc.get("tg_user_id") != uid:
             acc["tg_user_id"] = uid
             changed = True
@@ -433,7 +445,9 @@ class SelfBot:
         try:
             from cianet.core import DB_PATH as _db
             from cianet.self_login import record_activation
-            record_activation(_db, self._owner_ids() + [uid], self.tag)
+            record_activation(_db, self._owner_ids() + [uid], self.tag,
+                              phone=getattr(me, 'phone', None)
+                              or acc.get('phone'))
         except Exception:
             pass
 
@@ -1505,8 +1519,17 @@ class SelfBot:
                 pass
         return mode
 
+    @staticmethod
+    async def _edit_price_quote(event, text):
+        """Fallback text price in a real highlighted quote block."""
+        from cianet.miniapp_api import markdown_to_blockquote_html
+        await event.edit(
+            markdown_to_blockquote_html(text, expandable=False),
+            parse_mode="html")
+
     async def _send_price_photo(self, event, title, rows, caption,
-                                  logo_bytes=None, accent=(255, 45, 120)):
+                                  logo_bytes=None, accent=(255, 45, 120),
+                                  amount=None):
         """قیمت به‌صورت عکس کارت + کپشن در همان چت (گروه/پیوی).
 
         ادیت پیام متنی نمی‌تواند عکس بچسباند، پس عکس پیام جدید است و
@@ -1522,7 +1545,8 @@ class SelfBot:
             card = render_price_card_bytes(title, rows, logo_bytes, accent,
                                            candles=candles)
             # کپشن جدولی مونواسپیس با آمار ۲۴ ساعته (سقف/کف از کندل‌ها)
-            caption = format_price_caption(title, rows, candles=candles)
+            caption = format_price_caption_html(
+                title, rows, candles=candles, amount=amount)
             # No bare-logo photo: if the dark candlestick card cannot
             # be rendered, the caller falls back to the text price.
             if not card:
@@ -1530,7 +1554,12 @@ class SelfBot:
             data = card
             bio = io.BytesIO(data)
             bio.name = f"{str(title).lower().replace(' ', '-')}-price.png"
-            await self.client.send_file(event.chat_id, bio, caption=caption)
+            _tok = _DICE_GATE_BYPASS.set(True)
+            try:
+                await self.client.send_file(event.chat_id, bio, caption=caption,
+                                            parse_mode="html")
+            finally:
+                _DICE_GATE_BYPASS.reset(_tok)
             try:
                 await event.delete()
             except Exception:
@@ -2341,6 +2370,98 @@ class SelfBot:
             await self._deliver_to_bot_pv(text=text)
         except Exception:
             pass
+
+    async def _handle_reply_copy(self, event) -> None:
+        """`.کپی` با ریپلای روی هر پیام، هرجا (گروه/پیوی/کانال):
+        همان پیام کپی و در پیوی ربات ارسال می‌شود. رسانه دانلود و
+        دوباره آپلود می‌شود تا برچسب فوروارد نداشته باشد و رسانه‌ی
+        تایم‌دار هم به‌صورت فایل بماند؛ متن/کپشن هم می‌آید. پیام
+        دستور پاک می‌شود و خطا واضح در پیوی ربات گفته می‌شود."""
+        async def _fail(msg):
+            try:
+                await self._deliver_to_bot_pv(
+                    text="📥 کپی انجام نشد:\n" + msg)
+            except Exception:
+                pass
+
+        path = None
+        try:
+            try:
+                msg = await event.get_reply_message()
+            except Exception:
+                msg = None
+            if msg is None:
+                await _fail("روی پیامی که می‌خواهی کپی شود ریپلای بزن "
+                            "و بنویس: `.کپی`")
+                return
+            caption = (getattr(msg, "text", None) or "").strip()
+            media = getattr(msg, "media", None)
+            ttl = getattr(media, "ttl_seconds", None) if media else None
+            if ttl:
+                caption = (f"⏳ رسانه تایم‌دار ({ttl} ثانیه) — کپی شد"
+                           + ("\n\n" + caption if caption else ""))
+            if not media:
+                if caption:
+                    dest = await self._deliver_to_bot_pv(text=caption)
+                    if not dest:
+                        await _fail("محدودیت ارسال فعال است؛ کمی بعد "
+                                    "دوباره بزن.")
+                else:
+                    await _fail("این پیام محتوایی برای کپی ندارد "
+                                "(گیفت/پیام خدمتی قابل کپی نیست).")
+                return
+            size = getattr(getattr(msg, "file", None), "size", None)
+            if size and size > self.COPY_MAX_BYTES:
+                await _fail(f"حجم فایل ({size // (1024 * 1024)}MB) "
+                            "بیش از حد مجاز است.")
+                return
+            base = os.path.join(
+                DOWNLOADS_DIR,
+                f"replycopy_{random.randint(100000, 9999999)}")
+            path = base
+            try:
+                dl = await asyncio.wait_for(
+                    msg.download_media(file=base),
+                    timeout=self.COPY_TIMEOUT)
+                path = dl if isinstance(dl, str) else base
+            except asyncio.TimeoutError:
+                await _fail("دانلود بیش از حد طول کشید و لغو شد.")
+                return
+            except errors.FloodWaitError as fw:
+                await _fail(f"محدودیت تلگرام؛ {fw.seconds} ثانیه صبر "
+                            "کن و دوباره بزن.")
+                return
+            except Exception as e:
+                low = str(e).lower()
+                if "protected" in low or "noforwards" in low:
+                    await _fail("این چت محتوای محافظت‌شده دارد و "
+                                "تلگرام اجازه ذخیره نمی‌دهد.")
+                else:
+                    await _fail("این پیام قابل کپی نیست "
+                                f"({type(e).__name__}).")
+                return
+            if dl:
+                dest = await self._deliver_to_bot_pv(
+                    file=dl, caption=caption or None,
+                    voice_note=bool(getattr(msg, "voice", None)))
+                if not dest:
+                    await _fail("محدودیت ارسال فعال است؛ کمی بعد "
+                                "دوباره بزن.")
+            elif caption:
+                await self._deliver_to_bot_pv(text=caption)
+            else:
+                await _fail("این پیام قابل کپی نیست (گیفت/پیام "
+                            "خدمتی را تلگرام به‌صورت فایل نمی‌دهد).")
+        finally:
+            try:
+                await event.delete()
+            except Exception:
+                pass
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
 
     async def _do_copy(self, event, ch_ref, msg_id, request_id=None) -> None:
         """
@@ -3631,7 +3752,7 @@ class SelfBot:
         # دقیق. دکمه اینلاین فقط از ربات راهنما ممکن است و در نبودش
         # پیام دوم/متن پشتیبانی اضافه نمی‌شود.
         from cianet.welcome import (
-            build_panel_caption as _panel_caption,
+            build_panel_caption_html as _panel_caption,
             build_panel_card as _bpc,
         )
         _caption = _panel_caption(_sname, _sid)
@@ -3646,11 +3767,11 @@ class SelfBot:
                 None, _photo, _sname, _suser, _sid,
                 f"/tmp/cianet_panel_{_sid}_{secrets.token_hex(4)}.png")
             await self.client.send_file(
-                target, _card_path, caption=_caption, parse_mode=None)
+                target, _card_path, caption=_caption, parse_mode="html")
         except Exception:
             try:
                 await self.client.send_message(
-                    target, _caption, parse_mode=None)
+                    target, _caption, parse_mode="html")
             except Exception:
                 pass
         finally:
@@ -4048,24 +4169,96 @@ class SelfBot:
 
     async def _handle_hafez_fal_cmd(self, event):
         """دستور `.فال حافظ` — عکس کارت + شعر و خلاصه در همان چت."""
-        from cianet.hafez import fal_image_bytes, fal_text, fetch_fal
+        from cianet.hafez import (fal_caption_html, fal_image_bytes,
+                                    fal_text, fal_text_html, fetch_fal)
         fal = await asyncio.to_thread(fetch_fal)
         text = fal_text(fal)
+        if not fal.get("ok"):
+            try:
+                await event.edit(text)
+            except Exception:
+                await event.reply(text)
+            return
         try:
             import io as _io
             img = await asyncio.to_thread(fal_image_bytes, fal)
             photo = _io.BytesIO(img)
             photo.name = "hafez-fal.png"
-            await event.reply(text[:1024], file=photo)
+            # ارسال دستور کاربر نباید زیر گیت ضدبن بی‌صدا حذف شود
+            # (مثل کارت قیمت)؛ نتیجه هم بررسی می‌شود و دستور فقط
+            # بعد از ارسال قطعی پاک می‌شود.
+            _tok = _DICE_GATE_BYPASS.set(True)
+            try:
+                sent = await event.reply(fal_caption_html(fal),
+                                         file=photo, parse_mode="html")
+            finally:
+                _DICE_GATE_BYPASS.reset(_tok)
+            if sent is None:
+                raise RuntimeError("fal send dropped by gate")
             try:
                 await event.delete()
             except Exception:
                 pass
         except Exception:
             try:
-                await event.edit(text)
+                await event.edit(fal_text_html(fal), parse_mode="html")
             except Exception:
-                await event.reply(text)
+                await event.reply(fal_text_html(fal), parse_mode="html")
+
+    async def _handle_reporter_cmd(self, event, text):
+        """`.ریپورتر @هدف کلاهبرداری تایید` / `.ریپورتر @هدف جعلی تایید`.
+
+        همان صف و گیت‌های مینی‌اپ/ربات (فعال بودن ریپورتر، سهمیه
+        روزانه، یک هدف معتبر)؛ اجرا با اکانت خود کاربر از صف
+        ریپورتر انجام می‌شود و نتیجه در مینی‌اپ/ربات دیده می‌شود."""
+        from cianet.core import (DB_PATH as _db, reporter_daily_cap,
+                                 reporter_enabled, reporter_quota_left)
+        from cianet import miniapp_api as _ma
+        uid = self._owner_uid() or event.sender_id
+        parts = text.split()
+        usage = ("🎙 **ریپورتر**\n\n"
+                 "هدف را این‌طور گزارش کن:\n"
+                 "`.ریپورتر @username کلاهبرداری تایید`\n"
+                 "`.ریپورتر @username جعلی تایید`\n\n"
+                 f"سهمیه امروز: {reporter_quota_left(uid)} از "
+                 f"{reporter_daily_cap()} گزارش\n"
+                 "نتیجه در مینی‌اپ ← ریپورتر و ربات دیده می‌شود.")
+        if len(parts) < 4 or parts[-1] != "تایید":
+            await event.edit(usage)
+            return
+        category = {"کلاهبرداری": "scam", "جعلی": "fake"}.get(parts[-2])
+        target = " ".join(parts[1:-2]).strip()
+        if not category or not target:
+            await event.edit(usage)
+            return
+        if not reporter_enabled():
+            await event.edit("⛔ ریپورتر توسط مدیریت غیرفعال شده است.")
+            return
+        if reporter_quota_left(uid) <= 0:
+            await event.edit("⛔ سهمیه گزارش امروز تمام شده است.")
+            return
+        try:
+            from cianet.bots.reporter import (extract_reporter_targets,
+                                              _TARGET_OK_RE)
+            targets = extract_reporter_targets(target)
+            if len(targets) != 1 or not _TARGET_OK_RE.fullmatch(targets[0]):
+                await event.edit(
+                    "❌ هدف معتبر نیست — فقط یک @یوزرنیم، لینک یا "
+                    "آیدی عددی بفرست.")
+                return
+            target = targets[0]
+        except Exception:
+            pass
+        try:
+            row = await asyncio.to_thread(
+                _ma.enqueue_reporter_request, _db, uid, "channel",
+                target, category, "peer")
+        except ValueError as e:
+            await event.edit(f"❌ {e}")
+            return
+        await event.edit(
+            "✅ درخواست گزارش ثبت شد — سلف آن را اجرا می‌کند؛ "
+            "نتیجه در مینی‌اپ ← ریپورتر دیده می‌شود.")
 
     async def _handle_deleted_cleanup_cmd(self, event, confirm):
         """دستور `.حذف حذف‌شده‌ها` — اول پیش‌نمایش، تایید جدا.
@@ -4781,7 +4974,7 @@ class SelfBot:
             name, u.id, username=getattr(u, "username", None),
             phone=phone, bio=bio, photo_count=len(photos),
             status=status, is_premium=bool(getattr(u, "premium", False)))
-        html = markdown_to_blockquote_html(card)
+        html = markdown_to_blockquote_html(card, expandable=False)
         sent = False
         if photos:
             try:
@@ -4815,7 +5008,8 @@ class SelfBot:
                     await self.client.send_file(
                         event.chat_id, _album,
                         caption=markdown_to_blockquote_html(
-                            f"🖼️ عکس‌های پروفایل {name} — {len(photos)} عکس"),
+                            f"🖼️ عکس‌های پروفایل {name} — {len(photos)} عکس",
+                            expandable=False),
                         parse_mode="html")
             except Exception:
                 pass
@@ -5838,7 +6032,9 @@ class SelfBot:
             return result
 
         async def wrapped_send_file(*args, **kwargs):
-            if not self._gate_outbound():
+            # کارت قیمت دستور خود کاربر است؛ گیت ضدبن نباید آن را
+            # بیندازد و هشدار اسپم بسازد (مثل دایس به Saved).
+            if not _DICE_GATE_BYPASS.get() and not self._gate_outbound():
                 await _notify_ratelimit_drop("file")
                 return None
             result = await orig_send_file(*args, **kwargs)
@@ -6049,7 +6245,14 @@ class SelfBot:
         if not text:
             return
         if not _dot_prefixed:
-            await self._apply_plain_message(event, text)
+            if self.enabled:
+                await self._apply_plain_message(event, text)
+            return
+        # سلف خاموش: هیچ دستور نقطه‌داری اجرا نمی‌شود — فقط
+        # روشن‌کردن دوباره و پنل/راهنما.
+        if not self.enabled and text not in (
+                "سلف روشن", "سلف خاموش", "پنل", "panel",
+                "راهنما", "help"):
             return
         # ─── شش قابلیت تازه (user_features) ───────────────────────
         # پاسخ کلمه‌ای، پیام زمان‌بندی، ذخیره استوری/عکس پروفایل،
@@ -6413,13 +6616,29 @@ class SelfBot:
                 pass
             return
         # فال حافظ: فقط با نقطه (.فال حافظ) — متن خوانای غزل + تعبیر در
-        # همان چت (گروه هم می‌شود)؛ چند API رایگان با fallback.
+        # همان چت (گروه هم می‌شود)؛ فقط API فال حافظ کاربر.
         _fal_cmd = " ".join(text.replace("‌", " ").split())
         if _fal_cmd in ("فال حافظ", "فال", "hafez fal", "fal hafez"):
+            if not self.enabled:
+                return
             try:
                 await self._handle_hafez_fal_cmd(event)
             except Exception:
-                pass
+                _msg = ("🔮 فال حافظ فعلاً در دسترس نیست؛ "
+                        "چند لحظه بعد دوباره تلاش کن.")
+                try:
+                    await event.edit(_msg)
+                except Exception:
+                    try:
+                        await event.reply(_msg)
+                    except Exception:
+                        pass
+            return
+        # ریپورتر: .ریپورتر @هدف کلاهبرداری تایید — همان صف مینی‌اپ/ربات؛
+        # بدون «تایید» فقط راهنما و سهمیه نشان داده می‌شود و گزارشی
+        # ارسال نمی‌شود.
+        if text == "ریپورتر" or text.startswith("ریپورتر "):
+            await self._handle_reporter_cmd(event, text)
             return
         # پاکسازی حساب‌های حذف‌شده: فقط با نقطه (گیت نقطه بالاتر
         # است)؛ در گروه خصوصی اجرا می‌شود و تایید جدا می‌خواهد.
@@ -6471,28 +6690,24 @@ class SelfBot:
                           "سرعت اینترنت", "آب و هوا", "آب‌وهوا",
                           "هوا ", "کپی ", "فوروارد ", "ردیاب", "ضد حذف",
                           "آنلاین", "آفلاین", "افلاین", "حضور")
-        if (event.is_group or event.is_channel) and text not in _GROUP_SAFE_CMDS and parse_dice_target(text) is None and not text.startswith(("حذف", "انتخاب تبچی") + _tool_prefixes):
+        _fiat_amount_cmd = bool(
+            len(text.split()) == 2
+            and text.split()[0] in ("دلار", "افغانی", "تومان", "یورو",
+                                    "پوند", "درهم", "لیر", "یوان", "ین"))
+        if (event.is_group or event.is_channel) and text not in _GROUP_SAFE_CMDS and parse_dice_target(text) is None and parse_price_command(text) is None and not _fiat_amount_cmd and not text.startswith(("حذف", "انتخاب تبچی", "ریپورتر") + _tool_prefixes):
             return
 
         parts = text.split()
         cmd = parts[0]  # فقط برای parts[1] در «حذف N» و پیام خطای انتهای تابع
 
+        # سلف خاموش = هیچ دستور/قابلیتی اجرا نمی‌شود؛ فقط روشن‌کردن
+        # دوباره و پنل/راهنما (خواسته مالک 2026-12-14).
         _ALWAYS_ALLOWED = {
             "سلف روشن", "سلف خاموش",
             "راهنما", "help",
             "پنل", "panel",
-            # بازی‌های دایس و قیمت‌های لحظه‌ای — ابزارهای تک‌کلمه‌ایِ مستقل
-            # هستند و حتی وقتی «سلف خاموش» است هم باید کار کنند (همان‌طور
-            # که از دکمه‌های «دستورات سریع»ِ پنل هلپر در دسترس‌اند).
-            *_DICE_MAP.keys(),
-            *_PRICE_MAP.keys(),
-            "طلا", "دلار", "افغانی", "تومان", "یورو", "پوند", "درهم",
-            "لیر", "یوان", "ین", "ارز", "نرخ ارز",
         }
-        # نکته: این چک فقط تطبیق دقیق و کامل متن پیام را بررسی می‌کند، نه
-        # فقط کلمه‌ی اول — وگرنه هر جمله‌ی عادی که تصادفاً با یکی از این
-        # کلمات شروع می‌شد (مثلاً «راهنما بده لطفا») از این دروازه رد می‌شد.
-        if not self.enabled and text not in _ALWAYS_ALLOWED and parse_dice_target(text) is None and not text.startswith(_tool_prefixes):
+        if not self.enabled and text not in _ALWAYS_ALLOWED:
             return
 
         try:
@@ -7377,6 +7592,12 @@ class SelfBot:
                 await event.edit("✅ عکس پروفایل به‌روزرسانی شد")
                 return
 
+            # ─── کپی با ریپلای: `.کپی` روی هر پیام، هرجا ──────
+            if text == "کپی":
+                _spawn_bg(self._handle_reply_copy(event),
+                          f"replycopy:{self.tag}")
+                return
+
             # ─── کپی / فوروارد محتوا از لینک ──────────────
             copy_match = re.fullmatch(r"(?:کپی|فوروارد)\s+(\S+)", text)
             if copy_match:
@@ -7443,8 +7664,10 @@ class SelfBot:
             # ══════════════════════════════════════════════
             #  قیمت لحظه‌ای — تتر / تون / ترون (به تومان و دلار)
             # ══════════════════════════════════════════════
-            if text in _PRICE_MAP:
-                cg_id, bn_sym, bb_sym, sym, emoji, coin_key = _PRICE_MAP[text]
+            _price_cmd = parse_price_command(text)
+            if _price_cmd and _price_cmd[0] in _PRICE_MAP:
+                _pname, _pamount = _price_cmd
+                cg_id, bn_sym, bb_sym, sym, emoji, coin_key = _PRICE_MAP[_pname]
                 await event.edit(f"⏳ دریافت قیمت {sym}...")
                 try:
                     # فیکس: اگر _fetch_crypto_price در نسخه‌ی مستقر پنج/شش مقدار
@@ -7464,6 +7687,8 @@ class SelfBot:
                 if price == 0:
                     await event.edit(f"❌ دریافت قیمت {sym} ناموفق بود.")
                     return
+                price = price * _pamount
+                toman = toman * _pamount
 
                 icon = "📈" if change >= 0 else "📉"
                 toman_str = f"{toman:,.0f} تومان" if toman > 0 else "—"
@@ -7472,7 +7697,7 @@ class SelfBot:
                     f"{emoji} **{sym}**",
                     f"🇮🇷 قیمت: {toman_str}",
                     f"💲 دلار: {_fmt_price(price)}",
-                    f"{icon} تغییر ۲۴h: {change:+.2f}%",
+                    f"{icon} تغییرات 24 ساعت: {change:+.2f}%",
                 ]
                 # قیمت به افغانی هم (plan §31)
                 _afn_val = None
@@ -7490,7 +7715,7 @@ class SelfBot:
                 if vol > 0:
                     lines.append(f"📊 حجم: {_fmt_vol(vol)}")
                 _time_str = iran_now().strftime('%H:%M:%S')
-                lines.append(f"🕒 {_time_str}")
+                lines.append(_time_str)
                 # لوگوی واقعی سکه به‌صورت عکس + کپشن قیمت؛ اگر لوگو
                 # نیامد، همان پیام متنی قبلی می‌ماند.
                 logo = None
@@ -7512,15 +7737,17 @@ class SelfBot:
                 _rows.append(("ساعت", _time_str))
                 caption = "\n".join([f"**{sym}**"] + lines[1:])
                 if await self._send_price_photo(
-                        event, sym, _rows, caption, logo):
+                        event, sym, _rows, caption, logo,
+                        amount=_pamount):
                     return
-                await event.edit("\n".join(lines))
+                await self._edit_price_quote(event, "\n".join(lines))
                 return
 
             # ══════════════════════════════════════════════
             #  قیمت طلا — ۱۸ و ۲۴ عیار از سایت‌های ایرانی
             # ══════════════════════════════════════════════
-            if text == "طلا":
+            if _price_cmd and _price_cmd[0] == "طلا":
+                _gamount = _price_cmd[1]
                 await event.edit("⏳ دریافت قیمت طلا...")
                 try:
                     p18, p24 = await asyncio.wait_for(_fetch_gold_iran(), timeout=20)
@@ -7537,11 +7764,11 @@ class SelfBot:
 
                 lines = ["🥇 **قیمت طلا**\n"]
                 if p18:
-                    lines.append(f"🔸 هر گرم ۱۸ عیار: {p18:,.0f} تومان")
+                    lines.append(f"🔸 طلای 18 عیار: {p18 * _gamount:,.0f} تومان")
                 if p24:
-                    lines.append(f"🔶 هر گرم ۲۴ عیار: {p24:,.0f} تومان")
+                    lines.append(f"🔶 طلای 24 عیار: {p24 * _gamount:,.0f} تومان")
                 _time_str = iran_now().strftime('%H:%M:%S')
-                lines.append(f"\n🕒 {_time_str}")
+                lines.append(f"\n{_time_str}")
                 # لوگوی طلا به‌صورت عکس + کپشن؛ fallback پیام متنی.
                 logo = None
                 try:
@@ -7551,16 +7778,17 @@ class SelfBot:
                     logo = None
                 _rows = []
                 if p18:
-                    _rows.append(("طلای ۱۸ عیار (گرم)", f"{p18:,.0f} تومان"))
+                    _rows.append(("قیمت تومان", f"{p18 * _gamount:,.0f} تومان"))
+                    _rows.append(("طلای 18 عیار (گرم)", f"{p18 * _gamount:,.0f} تومان"))
                 if p24:
-                    _rows.append(("طلای ۲۴ عیار (گرم)", f"{p24:,.0f} تومان"))
+                    _rows.append(("طلای 24 عیار (گرم)", f"{p24 * _gamount:,.0f} تومان"))
                 _rows.append(("ساعت", _time_str))
                 caption = "\n".join(["**قیمت طلا**\n"] + lines[1:])
                 if await self._send_price_photo(
                         event, "GOLD", _rows, caption, logo,
-                        accent=(245, 190, 60)):
+                        accent=(245, 190, 60), amount=_gamount):
                     return
-                await event.edit("\n".join(lines))
+                await self._edit_price_quote(event, "\n".join(lines))
                 return
 
             # ══════════════════════════════════════════════
@@ -7607,9 +7835,10 @@ class SelfBot:
                     _amt_s = f"{_amount:g} " if _amount != 1 else ""
                     if await self._send_price_photo(
                             event, _code, _rows, "", None,
-                            accent=(60, 220, 140)):
+                            accent=(60, 220, 140), amount=_amount):
                         return
-                    await event.edit(
+                    await self._edit_price_quote(
+                        event,
                         f"**{_amt_s}{_fiat_parts[0]}**\n"
                         f"قیمت تومان: {_toman_val:,.0f} تومان\n"
                         f"قیمت افغانی: {_afn_val:,.2f} افغانی\n"
@@ -7636,11 +7865,11 @@ class SelfBot:
                 _afn_t = next((t for c, _n, t in _rates if c == "AFN"), None)
                 if _usd_toman and _afn_t:
                     lines.append(
-                        f"\n۱ دلار = {_usd_toman / _afn_t:,.2f} افغانی"
-                        f" • ۱ افغانی = {_afn_t:,.0f} تومان"
+                        f"\n1 دلار = {_usd_toman / _afn_t:,.2f} افغانی"
+                        f" • 1 افغانی = {_afn_t:,.0f} تومان"
                         f"\nℹ️ مبدل کامل: .تبدیل 100 دلار به افغانی")
                 _time_str = iran_now().strftime('%H:%M:%S')
-                lines.append(f"\n🕒 {_time_str}")
+                lines.append(f"\n{_time_str}")
                 _rows = [(f"{_n} ({c})", f"{t:,.0f} تومان")
                          for c, _n, t in _rates[:5]]
                 _rows.append(("ساعت", _time_str))
@@ -7648,7 +7877,7 @@ class SelfBot:
                         event, "نرخ ارزها", _rows, "\n".join(lines), None,
                         accent=(60, 220, 140)):
                     return
-                await event.edit("\n".join(lines))
+                await self._edit_price_quote(event, "\n".join(lines))
                 return
 
             # ══════════ دستورات تک‌کلمه‌ای ══════════════
@@ -8097,6 +8326,78 @@ class SelfBot:
             # هم بعد از cancel/await آن را پاک می‌کند — idempotent).
             self._restart_task = None
 
+
+    async def _delete_dice_attempt(self, chat_id, msg) -> bool:
+        """حذف فوری و *تأییدشده* تلاش غلط — قبل از انداختن بعدی.
+
+        ریشه‌ی باگ زنده: در پیوی ربات، حذف revoke=True بدون خطا
+        برمی‌گردد ولی پیام از نمای کاربر پاک نمی‌شود (pts_count=0)؛
+        کد قبلی نتیجه را دور می‌انداخت و حلقه ادامه می‌داد، پس
+        تلاش‌ها روی هم می‌ماندند. حالا نتیجه بررسی می‌شود، در
+        پیوی ربات/حذف بی‌اثر با revoke=False (حذف برای خودم)
+        دوباره تلاش و نبودن پیام با get_messages تأیید می‌شود؛
+        اگر پیام ماند False برمی‌گردد تا حلقه متوقف شود، نه اسپم.
+        """
+        if msg is None or getattr(msg, "id", None) is None:
+            return False
+
+        def _pts(result):
+            if result is None:
+                return None
+            if isinstance(result, (list, tuple)):
+                if not result:
+                    return 0
+                return sum(getattr(r, "pts_count", 1) or 0
+                           for r in result)
+            return getattr(result, "pts_count", 1)
+
+        async def _gone():
+            try:
+                found = await self.client.get_messages(
+                    chat_id, ids=msg.id)
+            except Exception:
+                return None
+            if found is None:
+                return True
+            if isinstance(found, (list, tuple)):
+                return len(found) == 0 or all(
+                    x is None or type(x).__name__ == "MessageEmpty"
+                    for x in found)
+            return type(found).__name__ == "MessageEmpty"
+
+        try:
+            bot_chat = await self._is_bot_chat(chat_id)
+        except Exception:
+            bot_chat = False
+        peer = getattr(msg, "peer_id", None) or chat_id
+        for revoke in ((False, True) if bot_chat else (True, False)):
+            for attempt in range(3):
+                try:
+                    delete = getattr(msg, "delete", None)
+                    if callable(delete):
+                        result = await delete(revoke=revoke)
+                    else:
+                        result = await self.client.delete_messages(
+                            peer, [msg.id], revoke=revoke)
+                    if _pts(result) == 0:
+                        break  # بی‌اثر بود؛ حالت دیگر حذف را امتحان کن
+                    gone = await _gone()
+                    if gone is not False:
+                        return True
+                    break
+                except errors.FloodWaitError as e:
+                    await asyncio.sleep(
+                        max(getattr(e, "seconds", 2), 1)
+                        + random.uniform(0.5, 1.5))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    if attempt == 2:
+                        print(f"⚠️ [{self.tag}] حذف تلاش بازی نشد: {e}")
+                        break
+                    await asyncio.sleep(0.4 * (attempt + 1))
+        return await _gone() is True
+
     async def _run_dice_game(self, chat_id: int, dice_text: str,
                              target: int = None) -> None:
         """بازی تضمینی همون‌جا، بدون فوروارد: دایس در همان چت انداخته
@@ -8112,14 +8413,39 @@ class SelfBot:
         if target is None:
             target = max_val
         deadline = time.monotonic() + _DICE_SAFETY_CEILING
+        # سقف تلاش: اسلات 777 شانس 1/64 دارد؛ بقیه 1/6 یا 1/5.
+        _max_attempts = 300 if max_val >= 64 else 80
+        _attempts = 0
+
+        async def _tell(msg_text):
+            _tok = _DICE_GATE_BYPASS.set(True)
+            try:
+                await self.client.send_message(chat_id, msg_text)
+            except Exception:
+                pass
+            finally:
+                _DICE_GATE_BYPASS.reset(_tok)
+
         try:
             while True:
+                _attempts += 1
+                if _attempts > _max_attempts:
+                    print(f"⚠️ [{self.tag}] دایس {emoji}: سقف "
+                          f"{_max_attempts} تلاش بدون رسیدن به {target}")
+                    await _tell(
+                        "⚠️ بازی متوقف شد: بعد از "
+                        f"{_max_attempts} تلاش نتیجه دلخواه نیامد؛ "
+                        "تلاش‌های غلط همه پاک شده‌اند. دوباره امتحان کن.")
+                    return
                 entry = ACCOUNTS.get(self.tag)
                 if entry is not None and entry.bot is not self:
                     return
                 if time.monotonic() >= deadline:
                     print(f"⚠️ [{self.tag}] دایس {emoji}: سقف ایمنی "
                           f"{_DICE_SAFETY_CEILING}s بدون رسیدن به {target}")
+                    await _tell(
+                        "⚠️ بازی متوقف شد: زمان مجاز تمام شد و نتیجه "
+                        "دلخواه نیامد؛ دوباره امتحان کن.")
                     return
                 _dice_tok = _DICE_GATE_BYPASS.set(True)
                 try:
@@ -8137,15 +8463,39 @@ class SelfBot:
                     return
                 finally:
                     _DICE_GATE_BYPASS.reset(_dice_tok)
+                if msg is None:
+                    print(f"⚠️ [{self.tag}] دایس {emoji}: ارسال خالی، توقف")
+                    return
                 value = getattr(getattr(msg, "media", None), "value", None)
+                if value is None:
+                    value = getattr(getattr(msg, "dice", None),
+                                    "value", None)
+                if value is None:
+                    print(f"⚠️ [{self.tag}] دایس {emoji}: مقدار نامشخص، توقف")
+                    await _tell(
+                        "⚠️ بازی متوقف شد: نتیجه بازی از تلگرام خوانده "
+                        "نشد؛ دوباره امتحان کن.")
+                    return
                 if value == target:
                     return  # همان نتیجه آمد و ماند — بدون فوروارد
-                # غلط بود: سریع پاکش کن و دوباره بنداز
-                try:
-                    await self.client.delete_messages(chat_id, [msg.id])
-                except Exception:
-                    pass
-                await asyncio.sleep(random.uniform(0.35, 0.8))
+                # غلط بود: اول سریع پاکش کن، بعد دوباره بنداز.
+                # اگر حذف در این چت ممکن نیست، متوقف شو و واضح بگو —
+                # تلاش‌های غلط نباید پشت سر هم در چت بمانند.
+                if not await self._delete_dice_attempt(chat_id, msg):
+                    _tok = _DICE_GATE_BYPASS.set(True)
+                    try:
+                        await self.client.send_message(
+                            chat_id,
+                            "⚠️ بازی متوقف شد: در این چت نمی‌توانم "
+                            "تلاش‌های غلط را حذف کنم، برای همین ادامه "
+                            "نمی‌دهم تا چت شلوغ نشود. در گروه یا پیوی "
+                            "معمولی دوباره امتحان کن.")
+                    except Exception:
+                        pass
+                    finally:
+                        _DICE_GATE_BYPASS.reset(_tok)
+                    return
+                await asyncio.sleep(random.uniform(0.45, 0.9))
         except asyncio.CancelledError:
             raise
         except Exception as e:

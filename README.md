@@ -11,7 +11,7 @@
 رابط فارسی و راست‌چین • طراحی مشکی شیشه‌ای • مدیریت متمرکز • آمار زنده
 
 <p>
-  <img src="https://img.shields.io/badge/VERSION-1.3-e91e63?style=for-the-badge" alt="Version 1.3" />
+  <img src="https://img.shields.io/badge/VERSION-1.4-e91e63?style=for-the-badge" alt="Version 1.4" />
   <img src="https://img.shields.io/badge/PYTHON-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/FASTAPI-PANEL-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/TELETHON-SELFBOT-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telethon" />

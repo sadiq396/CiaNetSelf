@@ -10686,6 +10686,24 @@ _PRICE_MAP: dict = {
 }
 
 
+def parse_price_command(text):
+    """«تتر» / «تتر 100» / «بیت کوین 2» / «طلا 5» → (نام, مبلغ) یا None.
+
+    مبلغ اختیاری است (پیش‌فرض 1) و ارقام فارسی هم قبول است."""
+    t = str(text or "").strip().translate(_FA_DIGITS)
+    if t in _PRICE_MAP or t == "طلا":
+        return t, 1.0
+    parts = t.rsplit(None, 1)
+    if len(parts) == 2 and (parts[0] in _PRICE_MAP or parts[0] == "طلا"):
+        try:
+            amount = float(parts[1].replace(",", ""))
+        except ValueError:
+            return None
+        if 0 < amount <= 10 ** 12:
+            return parts[0], amount
+    return None
+
+
 async def _price_http_get(url: str, timeout: int = 5):
     """
     دریافت JSON از URL در thread جداگانه — event loop بلاک نمی‌شود.
@@ -10860,7 +10878,8 @@ def _en_price(value, dec=None):
     return f"{n:,.{dec}f}"
 
 
-def format_price_caption(title, rows, candles=None, when=None):
+def format_price_caption(title, rows, candles=None, when=None,
+                         amount=None):
     """کپشن جدولی قیمت (قالب نمونه، برند CiaNet): جدول مونواسپیس
     تومان/افغانی/دلار + آمار ۲۴ ساعته تغییر/سقف/کف/حجم + تاریخ شمسی
     و ساعت، همه با ارقام انگلیسی یکدست. سقف/کف از ردیف‌ها یا از
@@ -10873,7 +10892,10 @@ def format_price_caption(title, rows, candles=None, when=None):
                 "SOL": "سولانا", "DOGE": "دوج‌کوین", "XRP": "ریپل",
                 "LTC": "لایت‌کوین", "NOT": "نات‌کوین", "PAXG": "طلای دیجیتال",
                 "ADA": "کاردانو", "DOT": "پولکادات", "LINK": "چین‌لینک",
-                "AVAX": "آوالانچ", "SHIB": "شیبا", "XAUT": "طلای دیجیتال"}
+                "AVAX": "آوالانچ", "SHIB": "شیبا", "XAUT": "طلای دیجیتال",
+                "AFN": "افغانی", "IRT": "تومان", "EUR": "یورو",
+                "GBP": "پوند", "AED": "درهم", "TRY": "لیر",
+                "CNY": "یوان", "JPY": "ین"}
     usd = toman = afn = change = vol = high = low = None
     extra = []
     for label, value in list(rows or []):
@@ -10914,41 +10936,57 @@ def format_price_caption(title, rows, candles=None, when=None):
         stamp = f"{when.strftime('%H:%M:%S')} | {jalali_date(when, persian_digits=False)}"
     except Exception:
         stamp = ""
+    # قالب نمونه‌ی کاربر (233902_21_ra7r.jpg): بلوک نقل‌قول هایلایت،
+    # خط‌های تمیز، بدون بلوک کد/«text»/ایموجی ساعت/یوزرنیم ربات.
     head_name = fa_names.get(sym, str(title or "").strip())
-    lines = [f"**{head_name}**" + (f" ({sym})" if sym and head_name != sym else "")]
-    table = []
+    # فیات: برچسب انگلیسی (IRT/AFN/...) در کپشن نمی‌آید؛ کریپتو: تتر | USDT
+    _fiat = sym in ("USD", "AFN", "IRT", "EUR", "GBP", "AED", "TRY",
+                    "CNY", "JPY")
+    _amt = ""
+    try:
+        if amount is not None and float(amount) != 1:
+            _amt = f"{float(amount):g} "
+    except (TypeError, ValueError):
+        _amt = ""
+    lines = [f"**{_amt}{head_name}**"
+             + (f" | {sym}" if sym and head_name != sym and not _fiat
+                else "")]
     if toman is not None:
-        table.append(("قیمت تومان", _en_price(toman, 0) + " تومان"))
+        lines.append(f"قیمت: {_en_price(toman, 0)} تومان 🇮🇷")
     if afn is not None:
-        table.append(("قیمت افغانی", _en_price(afn, 0 if afn >= 100 else 2) + " افغانی"))
+        lines.append(f"افغانی: {_en_price(afn, 2)} افغانی 🇦🇫")
     if usd is not None:
-        table.append(("قیمت دلار", "$" + _en_price(usd)))
-    for label, value in extra[:6]:
-        table.append((label, str(value).translate(
-            str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))))
-    if change is not None or high is not None or low is not None or vol:
-        table.append(("", ""))
-        table.append(("آمار 24 ساعته", ""))
-        if change is not None:
-            table.append(("تغییرات", f"{change:+.2f}%"))
-        if high is not None:
-            table.append(("سقف", ("$" + _en_price(high)) +
-                          (f" | {_en_price(high * rate, 0)} تومان" if rate else "")))
-        if low is not None:
-            table.append(("کف", ("$" + _en_price(low)) +
-                          (f" | {_en_price(low * rate, 0)} تومان" if rate else "")))
-        if vol:
-            table.append(("حجم معاملات", str(vol).translate(
-                str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))))
-    if table:
-        width = max(len(k) for k, _v in table)
-        body = "\n".join(
-            (f"{k:<{width}} | {v}" if v else k) for k, v in table)
-        lines.append("```text\n" + body + "\n```")
-    if stamp:
-        lines.append(f"🕒 {stamp}")
-    lines.append("@CiaNet_Self_bot")
+        lines.append("دلار: \u200e" + _en_price(usd) + "$\u200e")
+    for label, value in extra[:4]:
+        lines.append(f"{label}: " + str(value).translate(
+            str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")))
+    if change is not None:
+        lines.append("تغییرات 24 ساعت: \u200e" + f"{change:+.2f}%" + "\u200e")
+    if vol:
+        _v = str(vol).translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+        _v = _v.replace("$", "").strip()
+        lines.append("حجم معاملات: \u200e" + _v + "$\u200e")
+    try:
+        lines.append(when.strftime("%H:%M:%S"))
+    except Exception:
+        pass
+    # Telethon's Markdown parser does NOT support "> " blockquotes
+    # (that is Bot-API MarkdownV2): the ">" stayed literal in the
+    # caption (live bug 2026-12-13). Return plain lines; senders wrap
+    # with format_price_caption_html() + parse_mode="html".
     return "\n".join(lines)
+
+
+def format_price_caption_html(title, rows, candles=None, when=None,
+                              amount=None):
+    """Price caption as a real Telegram highlighted quote block (HTML),
+    expanded (plain blockquote, never collapsed), no literal <>."""
+    import html as _html
+    import re as _re
+    body = _html.escape(format_price_caption(
+        title, rows, candles=candles, when=when, amount=amount))
+    body = _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", body, flags=_re.S)
+    return "<blockquote>" + body + "</blockquote>"
 
 
 def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
@@ -11132,8 +11170,8 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
             price_txt = _en_price(_toman_n, 0)
             _pf = _fit(price_txt, 820, 112)
             draw.text((72, 186), price_txt, font=_pf, fill=white, anchor="la")
-            draw.text((72 + draw.textlength(price_txt, font=_pf) + 18, 238),
-                      "IRT", font=_font(44), fill=(45, 212, 191, 255), anchor="la")
+            draw_fa(draw, (72 + draw.textlength(price_txt, font=_pf) + 18, 238),
+                    "تومان", _font(44), (45, 212, 191, 255), anchor="la")
         else:
             price_txt = usd_s or "—"
             draw.text((72, 186), price_txt, font=_fit(price_txt, 760, 104),
@@ -11490,7 +11528,13 @@ async def fetch_fiat_rates():
         irr = float(rates.get("IRR") or 0)
         if irr <= 0:
             raise ValueError("no IRR rate")
-        usd_toman = irr / 10.0
+        # ریشه‌ی افغانی 109: نرخ IRR منبع er-api نرخ آزاد نیست
+        # (~181,700 تومان) ولی قیمت تومان کوین نرخ آزاد نوبیتکس است
+        # (~295,909)؛ تقسیم این دو افغانی را 109 می‌کرد. مبنا باید
+        # یکدست نرخ آزاد باشد: تتر نوبیتکس، وگرنه fallback همان IRR.
+        usd_toman = await _get_toman_price("usdt")
+        if not usd_toman or usd_toman < 10000:
+            usd_toman = irr / 10.0
         out = []
         for code, name_fa in _FIAT_CODES:
             per_usd = float(rates.get(code) or 0)
@@ -12247,8 +12291,20 @@ async def add_account():
         try:
             me = await cl.get_me()
             cfg = load_config()
-            cfg[tag] = {"type": "user", "api_id": api_id, "api_hash": api_hash, "phone": phone, "user_id": me.id}
+            import time as _time
+            cfg[tag] = {"type": "user", "api_id": api_id, "api_hash": api_hash,
+                        "phone": getattr(me, "phone", None) or phone,
+                        "user_id": me.id, "tg_user_id": me.id,
+                        "owner_user_id": me.id,
+                        "provision_source": "manual",
+                        "activated_at": int(_time.time())}
             save_config(cfg)
+            try:
+                from cianet.self_login import record_activation
+                record_activation(DB_PATH, [me.id], tag,
+                                  phone=cfg[tag]["phone"])
+            except Exception:
+                pass
             print(f"✅ {me.first_name} → {tag}")
             return tag
         finally:
@@ -13305,6 +13361,7 @@ __all__ = [
     'DOWNLOADS_DIR',
     'ENEMY_REPLIES', 'render_price_card_bytes', 'fetch_price_candles',
     'format_price_caption',
+    'format_price_caption_html',
     'FEATURE_LABELS',
     'FLOOD_RECOVER_GRACE',
     'FONT_CHOICES',

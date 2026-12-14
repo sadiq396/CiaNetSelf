@@ -48,6 +48,7 @@ from cianet.bots.ui import UI
 from cianet.welcome import (
     DEFAULT_WELCOME_FRAME,
     build_panel_caption,
+    build_panel_caption_html,
     build_panel_card,
     panel_display_name,
 )
@@ -177,7 +178,9 @@ class HelperBot:
             _chat = int(chat_id) if chat_id is not None else None
         except (TypeError, ValueError):
             _chat = None
-        if bool(is_private) or (_chat is not None and _chat > 0):
+        if owner is None and (bool(is_private)
+                              or (_chat is not None and _chat > 0)):
+            # کالبک قدیمی بدون مهر مالک در پیوی خود کاربر
             return True, inner
         if owner is not None and HelperBot._linked_panel_ids(
                 owner, sender_id):
@@ -201,8 +204,10 @@ class HelperBot:
         if isinstance(buttons, (list, tuple)):
             return [HelperBot._own_buttons(b, owner_id)
                     for b in buttons]
-        data = getattr(buttons, "data", None)
-        if data is None or getattr(buttons, "url", None):
+        data = UI.button_data(buttons)
+        url = getattr(buttons, "url", None) or getattr(
+            getattr(buttons, "type", None), "url", None)
+        if data is None or url:
             return buttons
         if isinstance(data, bytes):
             try:
@@ -214,9 +219,7 @@ class HelperBot:
             # سقف callback data تلگرام؛ چنین routeای در پنل نیست،
             # ولی اگر بود بدون مهر فرستاده نمی‌شود تا قفل نشکند.
             return buttons
-        btn = copy.copy(buttons)
-        btn.data = encoded.encode()
-        return btn
+        return UI.with_button_data(buttons, encoded.encode())
 
     @staticmethod
     def _stamp_event(event, owner_id=None):
@@ -312,6 +315,23 @@ class HelperBot:
                     f"{HELPER_HOME_EN}")
         return HELPER_HOME_EN
 
+    @staticmethod
+    def _caption_html(caption: str) -> str:
+        text = str(caption or "")
+        if "<blockquote>" in text or "<i>" in text:
+            return text
+        import html as _html
+        import re as _re
+        body = _html.escape(text)
+        return _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", body,
+                       flags=_re.S)
+
+    @staticmethod
+    def home_text_html(lang: str, name=None, user_id=None) -> str:
+        """کپشن HTML پنل: نام + آیدی عددی و نقل‌قول برجسته‌ی باز
+        ایتالیک (نمونه‌ی کاربر)؛ برای edit/respond با parse_mode=html."""
+        return build_panel_caption_html(name, user_id, lang)
+
     async def _build_panel_card(self, event, lang: str):
         """کارت، کپشن و دکمه‌های پنلِ یک پیام واحد را آماده می‌کند."""
         sender = None
@@ -323,7 +343,7 @@ class HelperBot:
             sender, getattr(event, "sender_id", None))
         username = getattr(sender, "username", "") or ""
         if self._panel_unlocked(user_id):
-            caption = self.home_text(lang, name, user_id)
+            caption = self.home_text_html(lang, name, user_id)
             buttons = self.home_buttons(lang)
         else:
             caption = self.locked_text(lang, name, user_id)
@@ -374,8 +394,8 @@ class HelperBot:
         try:
             return await event.builder.photo(
                 card_path,
-                text=caption,
-                parse_mode=None,
+                text=self._caption_html(caption),
+                parse_mode="html",
                 buttons=buttons,
             )
         finally:
@@ -387,9 +407,9 @@ class HelperBot:
             event, lang)
         try:
             return await event.respond(
-                caption,
+                self._caption_html(caption),
                 file=card_path,
-                parse_mode=None,
+                parse_mode="html",
                 buttons=buttons,
             )
         finally:
@@ -401,6 +421,10 @@ class HelperBot:
     @staticmethod
     def _paginate(items, page, make_nav):
         """items را ۱۰تایی صفحه‌بندی می‌کند؛ خروجی (ردیف‌ها, صفحه, کل)."""
+        # ترتیب/پنهان ویرایشگر دکمه‌های ادمین روی پنل کمکی هم اعمال شود
+        items = UI.sort_buttons(
+            [b for b in (items or [])
+             if not getattr(b, "_cianet_hidden", False)])
         pages = max(1, (len(items) + HelperBot.PAGE_SIZE - 1)
                     // HelperBot.PAGE_SIZE)
         page = min(max(0, int(page or 0)), pages - 1)
@@ -417,8 +441,7 @@ class HelperBot:
         if page > 0:
             nav.append(UI.go("⬅️ قبلی" if lang == "fa" else "⬅️ Previous",
                              f"{prefix}:{lang}:{page - 1}"))
-        fa_digits = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
-        label = (f"صفحه {page + 1}/{pages}".translate(fa_digits)
+        label = (f"صفحه {page + 1}/{pages}"
                  if lang == "fa" else f"Page {page + 1}/{pages}")
         nav.append(UI.noop(label))
         if page < pages - 1:
@@ -455,7 +478,7 @@ class HelperBot:
                 # نام «ساعت و زمان» است) و فال حافظ جایش آمد.
                 items.append(UI.go(
                     "🔮 فال حافظ" if lang == "fa" else "🔮 Hafez Fal",
-                    "hfal:fa"))
+                    f"hfal:{lang}"))
             else:
                 items.append(UI.go(topics[k][0], f"hb:{lang}:{k}"))
         rows, _page, _pages = HelperBot._paginate(
@@ -679,7 +702,8 @@ class HelperBot:
     async def send_hafez_fal(event, lang: str = "fa"):
         """فال حافظ با عکس کارت + شعر و خلاصه در کپشن؛
         دکمه‌ی فال دیگر + بازگشت + بستن. اگر عکس ساخته نشد، متن."""
-        from cianet.hafez import fal_image_bytes, fal_text, fetch_fal
+        from cianet.hafez import (fal_caption_html, fal_image_bytes,
+                                    fal_text_html, fetch_fal)
         fal = await asyncio.to_thread(fetch_fal)
         buttons = [
             [UI.go("🔮 فال دیگر" if lang == "fa" else "🔮 Another fal",
@@ -691,15 +715,33 @@ class HelperBot:
         ]
         own = HelperBot._own_buttons(
             buttons, getattr(event, "sender_id", None))
+
+        async def _deliver(text, file=None):
+            # پنل پیام اینلاین است: respond روی کالبک اینلاین در
+            # Telethon شکست می‌خورد (ربات عضو آن چت نیست) و همین
+            # علت «خطا در پردازش این دکمه» بود. اول edit همان پیام
+            # پنل (عکس+کپشن)، اگر نشد respond.
+            kwargs = {"buttons": own, "parse_mode": "html"}
+            if file is not None:
+                kwargs["file"] = file
+            try:
+                return await event.edit(text, **kwargs)
+            except Exception:
+                return await event.respond(text, **kwargs)
+
+        if not fal.get("ok"):
+            await _deliver(fal.get("error") or
+                           "🔮 فال حافظ فعلاً در دسترس نیست؛ "
+                           "چند لحظه بعد دوباره تلاش کن.")
+            return
         try:
             import io as _io
             img = await asyncio.to_thread(fal_image_bytes, fal)
             photo = _io.BytesIO(img)
             photo.name = "hafez-fal.png"
-            await event.respond(fal_text(fal)[:1024], file=photo,
-                                buttons=own)
+            await _deliver(fal_caption_html(fal), file=photo)
         except Exception:
-            await event.respond(fal_text(fal), buttons=own)
+            await _deliver(fal_text_html(fal))
 
     @staticmethod
     async def send_speed_test(event, lang: str = "fa"):
@@ -1882,8 +1924,8 @@ class HelperBot:
                         _sender, getattr(event, "sender_id", None))
                     if self._panel_unlocked(_uid):
                         await event.edit(
-                            self.home_text(_lang, _name, _uid),
-                            parse_mode=None,
+                            self.home_text_html(_lang, _name, _uid),
+                            parse_mode="html",
                             buttons=self.home_buttons(_lang, _page))
                     else:
                         await event.edit(
@@ -1917,8 +1959,8 @@ class HelperBot:
                         _sender, getattr(event, "sender_id", None))
                     if self._panel_unlocked(_uid):
                         await event.edit(
-                            self.home_text(lang, _name, _uid),
-                            parse_mode=None,
+                            self.home_text_html(lang, _name, _uid),
+                            parse_mode="html",
                             buttons=self.home_buttons(lang))
                     else:
                         await event.edit(
@@ -2439,6 +2481,10 @@ class HelperBot:
                                                 text_id=int(_arg))
                         _txt, _btns = self.offline_page(_uid)
                         await event.edit(_txt, buttons=_btns)
+                    else:
+                        await event.answer(
+                            "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                            alert=True)
 
                 elif data.startswith("hp:"):
                     _txt, _btns = self.feature_page(
@@ -2530,15 +2576,22 @@ class HelperBot:
                             if _card:
                                 _bio = _io.BytesIO(_card)
                                 _bio.name = f"{_sym.lower()}-price.png"
+                                from cianet.miniapp_api import (
+                                    markdown_to_blockquote_html as _bq)
                                 await event.respond(
-                                    self.live_crypto_text(), file=_bio,
-                                    buttons=_btns)
+                                    _bq(self.live_crypto_text(),
+                                        expandable=False),
+                                    file=_bio, buttons=_btns,
+                                    parse_mode="html")
                                 _sent = True
                     except Exception:
                         _sent = False
                     if not _sent:
-                        await event.edit(self.live_crypto_text(),
-                                         buttons=_btns)
+                        from cianet.miniapp_api import (
+                            markdown_to_blockquote_html as _bq)
+                        await event.edit(
+                            _bq(self.live_crypto_text(), expandable=False),
+                            buttons=_btns, parse_mode="html")
                 elif data.startswith("hb:"):
                     _, lang, key = data.split(":", 2)
                     topics = HELPER_TOPICS_FA if lang == "fa" else HELPER_TOPICS_EN
@@ -2576,9 +2629,51 @@ class HelperBot:
                         entry = topics.get(key)
                         if entry:
                             await event.edit(entry[1], buttons=self.back_buttons(lang))
+                        else:
+                            await event.answer(
+                                "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                                alert=True)
+                else:
+                    # دکمه‌ی قدیمی/ناشناخته نباید بی‌صدا بمیرد
+                    # (باگ زنده: «بعضی دکمه‌های ربات کار نمیده»).
+                    print(f"⚠️ [helper] دکمه‌ی بدون هندلر: {data!r}")
+                    await event.answer(
+                        "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                        alert=True)
             except Exception as e:
-                # MessageNotModified و امثالش نباید ربات را بشکنند
-                print(f"⚠️ [helper] دکمه: {type(e).__name__}")
+                # MessageNotModified و امثالش نباید ربات را بشکنند،
+                # ولی خطای واقعی هم نباید بی‌صدا بلعیده شود — کاربر
+                # باید بفهمد دکمه چرا کار نکرد.
+                print(f"⚠️ [helper] دکمه: {type(e).__name__}: {e}")
+                if type(e).__name__ == "MessageNotModifiedError":
+                    try:
+                        await event.answer("همین صفحه باز است.")
+                    except Exception:
+                        pass
+                elif type(e).__name__ in (
+                        "MessageIdInvalidError", "ReplyMarkupInvalidError",
+                        "MessageEmptyError", "MediaCaptionTooLongError"):
+                    # ویرایش پیام عکس‌دار/قدیمی نشد؛ صفحه را به‌صورت
+                    # پیام تازه بفرست تا دکمه بی‌اثر دیده نشود.
+                    try:
+                        await event.respond(
+                            "پنل را دوباره باز کردم؛ از دکمه‌های زیر ادامه بده.",
+                            buttons=self.home_buttons(
+                                self._ui_lang(event.sender_id)))
+                    except Exception:
+                        try:
+                            await event.answer(
+                                "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
+                                alert=True)
+                        except Exception:
+                            pass
+                else:
+                    try:
+                        await event.answer(
+                            "❌ خطا در پردازش این دکمه؛ دوباره امتحان کن.",
+                            alert=True)
+                    except Exception:
+                        pass
             finally:
                 try:
                     await event.answer()

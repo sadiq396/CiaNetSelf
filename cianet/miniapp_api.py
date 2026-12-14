@@ -199,7 +199,9 @@ def upsert_tg_profile(db_path, user):
     phone = user.get("phone")
     if phone is not None:
         phone = str(phone).strip() or None
-    bio = user.get("bio") or user.get("about")
+    # bio="" explicitly sent = clear it; absent/None = keep stored.
+    _bio_sent = user.get("bio") is not None
+    bio = user.get("bio") if _bio_sent else user.get("about")
     photo = user.get("photo_file_id")
     photo_url = user.get("photo_url")
     with _connect(db_path) as conn:
@@ -235,8 +237,9 @@ def upsert_tg_profile(db_path, user):
                 " username = COALESCE(?, username),"
                 " first_name = COALESCE(?, first_name),"
                 " last_name = COALESCE(?, last_name),"
-                " bio = COALESCE(?, bio),"
-                " phone = ?,"
+                + (" bio = ?," if _bio_sent
+                   else " bio = COALESCE(?, bio),")
+                + " phone = ?,"
                 " is_premium = ?,"
                 " photo_file_id = COALESCE(?, photo_file_id),"
                 " photo_url = COALESCE(?, photo_url),"
@@ -659,7 +662,11 @@ def markdown_to_blockquote_html(text, expandable=True):
     """
     import html as _html
     import re as _re
-    body = _html.escape(str(text or ""))
+    # Strip legacy markdown quote prefixes so they never leak as
+    # literal ">" inside the rendered blockquote.
+    _lines = [ln[2:] if ln.startswith("> ") else ln
+              for ln in str(text or "").split("\n")]
+    body = _html.escape("\n".join(_lines))
     body = _re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
                    r'<a href="\2">\1</a>', body)
     body = _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", body, flags=_re.S)
@@ -1903,12 +1910,26 @@ _USD_AFN_CACHE = {"ts": 0.0, "rate": None}
 _HTTP_TIMEOUT_SEC = 10
 
 
-def _http_get_json(url):
+def _http_get_json(url, timeout=None):
     req = urllib.request.Request(
         url, headers={"User-Agent": "CiaNet-Self-MiniApp/1.0", "Accept": "application/json"}
     )
-    with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_SEC) as resp:
+    with urllib.request.urlopen(
+            req, timeout=_HTTP_TIMEOUT_SEC if timeout is None else timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _free_usd_toman_sync():
+    """نرخ آزاد دلار/تتر به تومان از نوبیتکس (None در خطا).
+
+    نرخ IRR منبع er-api نرخ آزاد نیست و مخلوط‌کردنش با قیمت آزاد
+    تومان، افغانی را غلط (109 به‌جای ~66.9) می‌کرد."""
+    try:
+        d = _http_get_json("https://api.nobitex.ir/v2/orderbook/usdtIRT")
+        last = float((d or {}).get("lastTradePrice") or 0)
+        return last if last >= 10000 else None
+    except Exception:
+        return None
 
 
 def _get_usd_to_toman():
@@ -1923,9 +1944,9 @@ def _get_usd_to_toman():
     now = time.time()
     if _USDT_IRR_CACHE["rate"] and now - _USDT_IRR_CACHE["ts"] < _MARKET_TTL_SEC:
         return _USDT_IRR_CACHE["rate"]
-    rate = None
+    rate = _free_usd_toman_sync()
     try:
-        data = _http_get_json(
+        data = {} if rate else _http_get_json(
             "https://api.coingecko.com/api/v3/simple/price"
             "?ids=tether&vs_currencies=irr"
         )
@@ -2380,8 +2401,10 @@ def _fetch_gold_sync(usd_to_toman):
 
 # ─── Weather: Kabul + Tehran (Open-Meteo, free, no key) ──────────────
 
-_WEATHER_CACHE = {"ts": 0.0, "data": None}
+_WEATHER_CACHE = {"ts": 0.0, "data": None, "fail_ts": 0.0, "fail": None}
 _WEATHER_TTL_SEC = 1800
+_WEATHER_FAIL_TTL_SEC = 60
+_WEATHER_AT_CACHE = {}  # (lat,lon) -> {"ts","data","fail_ts","fail"}
 _WEATHER_CITIES = (
     ("Kabul", "کابل", 34.529, 69.171),
     ("Tehran", "تهران", 35.689, 51.389),
@@ -2451,22 +2474,106 @@ _KNOWN_CITIES = {
 }
 
 
+_WEEKDAY_FA = ("دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه",
+               "جمعه", "شنبه", "یکشنبه")
+
+
+def weather_desc_fa(code, is_day=1):
+    """برچسب فارسی وضعیت، هماهنگ با روز/شب: شب صاف «آفتابی» نیست."""
+    try:
+        code = int(code)
+    except (TypeError, ValueError):
+        return "ابری"
+    if not is_day and code == 0:
+        return "آسمان صاف (شب)"
+    if not is_day and code == 1:
+        return "عمدتاً صاف (شب)"
+    if not is_day and code == 2:
+        return "نیمه‌ابری (شب)"
+    return _WMO_FA.get(code, "—")
+
+
+def _weekday_fa(date_s):
+    try:
+        from datetime import date as _date
+        y, m, d = (int(x) for x in str(date_s)[:10].split("-"))
+        return _WEEKDAY_FA[_date(y, m, d).weekday()]
+    except Exception:
+        return ""
+
+
+def _nearest_known_city(lat, lon, max_km=90.0):
+    """نزدیک‌ترین شهر شناخته‌شده به مختصات (fallback نام منطقه)."""
+    import math
+    best = None
+    seen = set()
+    for name_en, name_fa, clat, clon in _KNOWN_CITIES.values():
+        if name_en in seen:
+            continue
+        seen.add(name_en)
+        dlat = math.radians(float(lat) - clat)
+        dlon = math.radians(float(lon) - clon)
+        a = (math.sin(dlat / 2) ** 2 + math.cos(math.radians(clat))
+             * math.cos(math.radians(float(lat))) * math.sin(dlon / 2) ** 2)
+        km = 6371.0 * 2 * math.asin(min(1.0, math.sqrt(a)))
+        if best is None or km < best[0]:
+            best = (km, name_en, name_fa)
+    if best and best[0] <= max_km:
+        return {"name_en": best[1], "name_fa": best[2], "country": "",
+                "region": "", "source": "nearest"}
+    return None
+
+
+def reverse_geocode(lat, lon):
+    """نام واقعی شهر/منطقه/کشور از مختصات (دسترسی موقعیت کاربر).
+
+    اول BigDataCloud (رایگان، بدون کلید، فارسی)، بعد نزدیک‌ترین
+    شهر شناخته‌شده؛ اگر هیچ‌کدام نشد None تا فرانت واضح بگوید
+    نام منطقه پیدا نشد — نه اینکه «منطقه‌ی شما» را شهر جا بزند.
+    """
+    try:
+        d = _http_get_json(
+            "https://api.bigdatacloud.net/data/reverse-geocode-client"
+            f"?latitude={float(lat)}&longitude={float(lon)}"
+            "&localityLanguage=fa", timeout=4)
+        city = ((d or {}).get("city") or (d or {}).get("locality")
+                or "").strip()
+        region = ((d or {}).get("principalSubdivision") or "").strip()
+        country = ((d or {}).get("countryName") or "").strip()
+        if city or region or country:
+            return {"name_en": city or region,
+                    "name_fa": city or region,
+                    "country": country, "region": region,
+                    "source": "reverse-geocode"}
+    except Exception:
+        pass
+    return _nearest_known_city(lat, lon)
+
+
+
 def _weather_wttr(lat, lon, name_en="", name_fa="", country=""):
     """Fallback wttr.in وقتی Open-Meteo جواب نمی‌دهد."""
     d = _http_get_json(
-        f"https://wttr.in/{float(lat)},{float(lon)}?format=j1")
+        f"https://wttr.in/{float(lat)},{float(lon)}?format=j1", timeout=4)
     cur = ((d or {}).get("current_condition") or [{}])[0]
     if not cur:
         return None
     forecast = []
     for day in (d.get("weather") or [])[:5]:
         forecast.append({
-            "date": day.get("date"), "code": None, "condition": "",
+            "date": day.get("date"), "weekday_fa": _weekday_fa(day.get("date")),
+            "code": None, "condition": "",
             "icon": "🌤️", "desc_fa": "",
             "max_c": _safe_float(day.get("maxtempC")),
             "min_c": _safe_float(day.get("mintempC")),
             "rain_pct": None})
     desc = ((cur.get("weatherDesc") or [{}])[0].get("value") or "")
+    _is_day = 1
+    try:
+        _hour = int(str(cur.get("localObsDateTime") or "")[11:13])
+        _is_day = 1 if 6 <= _hour < 19 else 0
+    except (TypeError, ValueError):
+        pass
     return {
         "name_en": name_en, "name_fa": name_fa or name_en,
         "country": country, "lat": float(lat), "lon": float(lon),
@@ -2474,7 +2581,7 @@ def _weather_wttr(lat, lon, name_en="", name_fa="", country=""):
         "feels_c": _safe_float(cur.get("FeelsLikeC")),
         "humidity": _safe_float(cur.get("humidity")),
         "wind_kmh": _safe_float(cur.get("windspeedKmph")),
-        "is_day": 1, "code": None, "condition": desc,
+        "is_day": _is_day, "code": None, "condition": desc,
         "icon": "🌤️", "desc_fa": desc, "time": cur.get("observation_time"),
         "forecast": forecast, "source": "wttr",
     }
@@ -2498,7 +2605,8 @@ def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
         "&current=temperature_2m,relative_humidity_2m,apparent_temperature,"
         "weather_code,wind_speed_10m,is_day"
         "&daily=weather_code,temperature_2m_max,temperature_2m_min,"
-        "precipitation_probability_max&forecast_days=5&timezone=auto")
+        "precipitation_probability_max&forecast_days=5&timezone=auto",
+        timeout=4)
     cur = (d or {}).get("current") or {}
     if not cur:
         return None
@@ -2512,9 +2620,9 @@ def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
         fcode = _at("weather_code")
         _fcond, _ficon = weather_condition(fcode)
         forecast.append({
-            "date": day, "code": fcode,
+            "date": day, "weekday_fa": _weekday_fa(day), "code": fcode,
             "condition": _fcond, "icon": _ficon,
-            "desc_fa": _WMO_FA.get(fcode, "—"),
+            "desc_fa": weather_desc_fa(fcode, 1),
             "max_c": _at("temperature_2m_max"),
             "min_c": _at("temperature_2m_min"),
             "rain_pct": _at("precipitation_probability_max"),
@@ -2529,7 +2637,7 @@ def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
         "wind_kmh": cur.get("wind_speed_10m"),
         "is_day": cur.get("is_day"),
         "code": code, "condition": _cond, "icon": _icon,
-        "desc_fa": _WMO_FA.get(code, "—"),
+        "desc_fa": weather_desc_fa(code, cur.get("is_day", 1)),
         "time": cur.get("time"), "forecast": forecast,
     }
 
@@ -2537,8 +2645,9 @@ def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
 def fetch_weather():
     """Current weather for Kabul and Tehran (Open-Meteo, 30-min cache).
 
-    Fails soft: returns the stale cache or an empty city list with an
-    error field; never raises.
+    Both cities are fetched in parallel (per-request timeout ~4s);
+    failures are cached briefly (60s) and a stale success is served
+    instead of an empty list. Never raises.
     """
     now = time.time()
     cached = _WEATHER_CACHE["data"]
@@ -2546,27 +2655,49 @@ def fetch_weather():
         out = dict(cached)
         out["cached"] = True
         return out
-    cities = []
-    error = None
-    for name_en, name_fa, lat, lon in _WEATHER_CITIES:
-        try:
-            city = _weather_for(lat, lon, name_en, name_fa)
-            if city:
-                cities.append(city)
-        except Exception as e:
-            error = f"weather_failed: {type(e).__name__}"
-    if not cities:
+    fail = _WEATHER_CACHE.get("fail")
+    if fail and now - _WEATHER_CACHE.get("fail_ts", 0) < _WEATHER_FAIL_TTL_SEC:
         if cached:
             out = dict(cached)
-            out.update({"ok": False, "cached": True, "error": error})
+            out.update({"cached": True, "stale": True,
+                        "error": fail.get("error")})
             return out
-        return {"ok": False, "cities": [], "cached": False,
-                "error": error, "updated_at": int(now)}
+        return dict(fail)
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _one(city):
+        name_en, name_fa, lat, lon = city
+        try:
+            return _weather_for(lat, lon, name_en, name_fa), None
+        except Exception as e:
+            return None, f"weather_failed: {type(e).__name__}"
+
+    cities, error = [], None
+    try:
+        with ThreadPoolExecutor(max_workers=len(_WEATHER_CITIES)) as ex:
+            for city, err in ex.map(_one, _WEATHER_CITIES):
+                if city:
+                    cities.append(city)
+                elif err:
+                    error = err
+    except Exception as e:
+        error = f"weather_failed: {type(e).__name__}"
+    if not cities:
+        payload = {"ok": False, "cities": [], "cached": False,
+                   "error": error or "no_weather_data",
+                   "updated_at": int(now)}
+        _WEATHER_CACHE.update({"fail_ts": now, "fail": payload})
+        if cached:
+            out = dict(cached)
+            out.update({"cached": True, "stale": True,
+                        "error": payload["error"]})
+            return out
+        return dict(payload)
     payload = {"ok": True, "cities": cities, "cached": False,
                "error": error, "updated_at": int(now)}
-    _WEATHER_CACHE.update({"ts": now, "data": payload})
+    _WEATHER_CACHE.update({"ts": now, "data": payload,
+                           "fail_ts": 0.0, "fail": None})
     return dict(payload)
-
 
 def search_cities(query, count=8):
     """City search for the weather page (plan §31) via the Open-Meteo
@@ -2587,7 +2718,8 @@ def search_cities(query, count=8):
             d = _http_get_json(
                 "https://geocoding-api.open-meteo.com/v1/search?name="
                 + urllib.parse.quote(q)
-                + f"&count={int(count)}&language={lang}&format=json")
+                + f"&count={int(count)}&language={lang}&format=json",
+                timeout=4)
             if (d or {}).get("results"):
                 break
         except Exception:
@@ -2613,7 +2745,7 @@ def search_cities(query, count=8):
                    if (round(x["lat"], 2), round(x["lon"], 2)) not in seen]
 
 
-def fetch_weather_at(lat, lon, name=""):
+def fetch_weather_at(lat, lon, name="", region="", country=""):
     """Weather for the user's own location / a searched city (§31).
 
     Coordinates come from Telegram LocationManager or the browser
@@ -2627,20 +2759,72 @@ def fetch_weather_at(lat, lon, name=""):
     except (TypeError, ValueError):
         return {"ok": False, "city": None, "error": "bad_coordinates",
                 "updated_at": int(time.time())}
+    _key = (round(lat, 3), round(lon, 3))
+    _ent = _WEATHER_AT_CACHE.get(_key) or {}
+    _now = time.time()
+    if _ent.get("data") and _now - _ent.get("ts", 0) < 600 \
+            and not name:
+        out = dict(_ent["data"])
+        out["cached"] = True
+        return out
+    if _ent.get("fail") and _now - _ent.get("fail_ts", 0) \
+            < _WEATHER_FAIL_TTL_SEC:
+        if _ent.get("data"):
+            out = dict(_ent["data"])
+            out.update({"cached": True, "stale": True,
+                        "error": _ent["fail"].get("error")})
+            return out
+        return dict(_ent["fail"])
     try:
-        city = _weather_for(lat, lon, name, name)
+        city = _weather_for(lat, lon, name, name, country)
+        if city:
+            city["region"] = region or ""
     except Exception as e:
-        return {"ok": False, "city": None,
-                "error": f"weather_failed: {type(e).__name__}",
-                "updated_at": int(time.time())}
+        payload = {"ok": False, "city": None,
+                   "error": f"weather_failed: {type(e).__name__}",
+                   "updated_at": int(time.time())}
+        _WEATHER_AT_CACHE[_key] = {**_ent, "fail_ts": _now,
+                                   "fail": payload}
+        if _ent.get("data"):
+            out = dict(_ent["data"])
+            out.update({"cached": True, "stale": True,
+                        "error": payload["error"]})
+            return out
+        return payload
     if not city:
-        return {"ok": False, "city": None, "error": "no_weather_data",
-                "updated_at": int(time.time())}
-    if not city.get("name_fa"):
-        city["name_fa"] = "منطقه‌ی شما"
-        city["name_en"] = "Your location"
-    return {"ok": True, "city": city, "error": None,
-            "updated_at": int(time.time())}
+        payload = {"ok": False, "city": None,
+                   "error": "no_weather_data",
+                   "updated_at": int(time.time())}
+        _WEATHER_AT_CACHE[_key] = {**_ent, "fail_ts": _now,
+                                   "fail": payload}
+        if _ent.get("data"):
+            out = dict(_ent["data"])
+            out.update({"cached": True, "stale": True,
+                        "error": payload["error"]})
+            return out
+        return payload
+    if not city.get("name_fa") or not city.get("region") \
+            or not city.get("country"):
+        place = reverse_geocode(lat, lon)
+        if place:
+            city["name_fa"] = city.get("name_fa") or place["name_fa"]
+            city["name_en"] = city.get("name_en") or place["name_en"]
+            city["country"] = city.get("country") or place.get("country", "")
+            city["region"] = city.get("region") or place.get("region", "")
+            city["place_source"] = place.get("source", "")
+        elif not city.get("name_fa"):
+            # نام منطقه پیدا نشد: واضح بگو، شهر جعلی نساز
+            city["name_fa"] = ""
+            city["name_en"] = ""
+            city["place_source"] = "unknown"
+    # شهر و منطقه یکی نباشند (تکراری نشان داده نشود)
+    if city.get("region") and city["region"] == city.get("name_fa"):
+        city["region"] = ""
+    payload = {"ok": True, "city": city, "error": None,
+               "updated_at": int(time.time())}
+    _WEATHER_AT_CACHE[_key] = {"ts": time.time(), "data": payload,
+                               "fail_ts": 0.0, "fail": None}
+    return dict(payload)
 
 
 # ─── Fiat currency rates (open.er-api.com, free, no key) ─────────────
@@ -2677,7 +2861,7 @@ def fetch_fiat():
         irr = float(rates.get("IRR") or 0)
         if irr <= 0:
             raise ValueError("no IRR rate")
-        usd_toman = irr / 10.0
+        usd_toman = _free_usd_toman_sync() or (irr / 10.0)
         usd_afn = float(rates.get("AFN") or 0) or None
         out_rates = []
         for code, name_fa, symbol in _FIAT_CODES:
@@ -3489,23 +3673,84 @@ def format_login_at(epoch):
         return None
 
 
-def admin_login_info(cfg):
-    """{user_id: (login_phone, activated_at)} از اکانت‌های سلف config.
+def admin_login_info(cfg, db_path=None):
+    """{user_id: (login_phone, activated_at)} — config + durable DB.
 
-    شماره همان شماره‌ای است که کاربر هنگام فعال‌سازی سلف داده؛ فقط
-    برای پنل ادمین استفاده می‌شود و به کاربر عادی داده نمی‌شود."""
+    Root cause of «مخفی» for many activated users: the phone lived
+    only in config.json, the merge let a newer entry without a phone
+    overwrite a known one, and legacy/manual entries often lack
+    owner ids. Now: durable self_activations.phone (written on every
+    activation path and backfilled from the session account phone on
+    connect) is merged in, and a known phone is never replaced by
+    None. Admin-only callers; never returned to normal users."""
+    from cianet.self_login import activation_records, normalize_phone
     out = {}
+
+    def _put(uid, phone, activated):
+        try:
+            uid = int(uid)
+        except (TypeError, ValueError):
+            return
+        if not uid:
+            return
+        phone = normalize_phone(phone)
+        try:
+            activated = int(activated) if activated else None
+        except (TypeError, ValueError):
+            activated = None
+        prev_phone, prev_at = out.get(uid, (None, None))
+        # شماره‌ی شناخته‌شده هرگز با None جایگزین نمی‌شود؛ بین دو
+        # شماره، تازه‌ترین فعال‌سازی برنده است.
+        if phone and (not prev_phone or (activated or 0) >= (prev_at or 0)):
+            prev_phone = phone
+        out[uid] = (prev_phone, max(prev_at or 0, activated or 0) or None)
+
+    for uid, (phone, at, _tag) in activation_records(db_path).items():
+        _put(uid, phone, at)
     for acc in (cfg or {}).values():
-        if not isinstance(acc, dict):
+        if not isinstance(acc, dict) or acc.get("type") == "bot":
             continue
-        phone = acc.get("phone")
-        activated = acc.get("activated_at")
+        for key in ("tg_user_id", "user_id", "owner_user_id"):
+            _put(acc.get(key), acc.get("phone"), acc.get("activated_at"))
+    return out
+
+
+def admin_self_info(cfg, db_path=None):
+    """{user_id: {login_phone, login_at, tag, self_active, disabled}}.
+
+    self_active = a config account exists for the user (any owner-id
+    spelling) or a durable activation record; disabled = every such
+    account is disabled (session cut). Used for the admin user
+    list/detail status + «سشن قطع است» reason instead of «مخفی»."""
+    from cianet.self_login import activation_records
+    info = {}
+    for uid, (phone, at) in admin_login_info(cfg, db_path).items():
+        info[uid] = {"login_phone": phone, "login_at": at, "tag": None,
+                     "self_active": False, "disabled": False}
+    for uid, (_phone, _at, tag) in activation_records(db_path).items():
+        e = info.setdefault(uid, {"login_phone": None, "login_at": None,
+                                  "tag": None, "self_active": False,
+                                  "disabled": False})
+        e["self_active"] = True
+        e["tag"] = e["tag"] or tag
+    seen = {}
+    for tag, acc in (cfg or {}).items():
+        if not isinstance(acc, dict) or acc.get("type") == "bot":
+            continue
         for key in ("tg_user_id", "user_id", "owner_user_id"):
             try:
                 uid = int(acc.get(key))
             except (TypeError, ValueError):
                 continue
-            prev = out.get(uid)
-            if prev is None or (activated or 0) >= (prev[1] or 0):
-                out[uid] = (phone, activated)
-    return out
+            if not uid:
+                continue
+            e = info.setdefault(uid, {"login_phone": None,
+                                      "login_at": None, "tag": None,
+                                      "self_active": False,
+                                      "disabled": False})
+            e["self_active"] = True
+            e["tag"] = e["tag"] or tag
+            seen.setdefault(uid, []).append(bool(acc.get("disabled")))
+    for uid, flags in seen.items():
+        info[uid]["disabled"] = bool(flags) and all(flags)
+    return info

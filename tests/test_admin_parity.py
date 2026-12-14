@@ -68,8 +68,8 @@ def test_long_sentence_i18n():
                and "aria-label" not in t]
     assert not missing, missing
     # inactive cleanup sentence is built with noun prefix in app.js
-    assert "کانال‌هایی که ۲ ماه" in I18N
-    assert "گروه‌هایی که ۲ ماه" in I18N
+    assert "کانال‌هایی که 2 ماه" in I18N
+    assert "گروه‌هایی که 2 ماه" in I18N
 
 
 if __name__ == "__main__":

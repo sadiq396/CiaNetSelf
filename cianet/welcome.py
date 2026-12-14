@@ -382,6 +382,23 @@ def build_panel_caption(name, user_id) -> str:
     )
 
 
+def build_panel_caption_html(name, user_id, lang="fa") -> str:
+    """کپشن پنل به‌صورت HTML تلگرام (نمونه‌ی کاربر): نام ایتالیک و
+    آیدی عددی بالا، دو خط پنل داخل نقل‌قول برجسته‌ی باز (expanded،
+    نه جمع‌شده) و ایتالیک. نام escape می‌شود."""
+    import html as _html
+    display_name = _html.escape(str(name or "").strip() or "کاربر")
+    uid = _html.escape(str(user_id if user_id is not None else ""))
+    if lang == "en":
+        body = ("CiaNet Self ᵛ¹ˑ³ management panel\n"
+                "Choose an option below")
+    else:
+        body = ("پنل مدیریت CiaNet Self ᵛ¹ˑ³\n"
+                "گزینه‌های زیر را انتخاب بکن")
+    return (f"<i>{display_name}</i> •\n{uid}\n\n"
+            f"<blockquote><i>{body}</i></blockquote>")
+
+
 def build_welcome_card(frame_path, photo_path_or_bytes_or_None, name, username,
                        user_id, out_path):
     """کارت خوش‌آمد /start (پلن §18).

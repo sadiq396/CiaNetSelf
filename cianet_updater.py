@@ -28,8 +28,16 @@ from typing import Optional, Tuple
 log = logging.getLogger("cianet.updater")
 
 # ─── Constants ───
-REPO_URL = os.environ.get("CIANET_UPDATE_REMOTE", "").strip()
-BRANCH = os.environ.get("CIANET_BRANCH", "main")
+DEFAULT_REPO_URL = "https://github.com/sadiq396/CiaNetSelf.git"
+REPO_URL = os.environ.get("CIANET_UPDATE_REMOTE", "").strip() or DEFAULT_REPO_URL
+BRANCH = os.environ.get("CIANET_BRANCH", "").strip() or "main"
+RESTART_SERVICES = ("cianet-selfbot", "cianet-panel")
+_PRESERVE_FILES = (".env", ".env.example")
+_PRESERVE_DIRS = ("sessions", "data", ".venv", "versions", ".git")
+_UNREACHABLE_FA = (
+    "❌ به مخزن گیت‌هاب دسترسی نیست؛ یا اینترنت سرور قطع است یا "
+    "مخزن خصوصی/حذف شده است. آپدیت انجام نشد و نسخه فعلی دست‌نخورده "
+    "ماند. (برای مخزن خصوصی توکن لازم است و اینجا توکنی گرفته نمی‌شود.)")
 INSTALL_DIR = os.environ.get("CIANET_INSTALL_DIR", "/opt/cianet")
 
 # v2.9.5: تنظیم HOME برای git (safe.directory نیاز داره)
@@ -132,9 +140,124 @@ def _has_configured_update_source(repo_dir: str = None) -> bool:
             ["git", "remote", "get-url", "origin"],
             cwd=repo_dir, capture_output=True, text=True, timeout=5,
         )
-        return result.returncode == 0 and result.stdout.strip() == REPO_URL
+        return (result.returncode == 0
+                and _norm_repo_url(result.stdout) == _norm_repo_url(REPO_URL))
     except Exception:
         return False
+
+
+def _norm_repo_url(url: str) -> str:
+    u = str(url or "").strip().rstrip("/")
+    return u[:-4] if u.lower().endswith(".git") else u
+
+
+def _is_git_repo(repo_dir: str = None) -> bool:
+    return (Path(repo_dir or INSTALL_DIR) / ".git").exists()
+
+
+def _git_env() -> dict:
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"  # never hang asking for credentials
+    return env
+
+
+def _remote_head_ls_remote():
+    """(sha, error_fa) — works for ZIP installs with no .git too."""
+    try:
+        r = subprocess.run(
+            ["git", "ls-remote", REPO_URL, f"refs/heads/{BRANCH}"],
+            capture_output=True, text=True, timeout=25, env=_git_env())
+    except Exception as e:
+        log.warning("ls-remote failed: %s", e)
+        return None, _UNREACHABLE_FA
+    if r.returncode != 0:
+        log.warning("ls-remote rc=%d: %s", r.returncode,
+                    (r.stderr or "")[:200])
+        return None, _UNREACHABLE_FA
+    sha = (r.stdout or "").split()[0] if (r.stdout or "").split() else ""
+    if not sha:
+        return None, (f"❌ شاخه «{BRANCH}» در مخزن پیدا نشد؛ "
+                      "آپدیت انجام نشد.")
+    return sha, None
+
+
+def _snapshot_preserved(repo_dir: str) -> dict:
+    """Bytes of .env/.env.example so an update never overwrites them."""
+    out = {}
+    for name in _PRESERVE_FILES:
+        f = Path(repo_dir) / name
+        try:
+            if f.is_file():
+                out[name] = f.read_bytes()
+        except Exception:
+            pass
+    return out
+
+
+def _restore_preserved(repo_dir: str, snapshot: dict) -> None:
+    for name, data in (snapshot or {}).items():
+        try:
+            (Path(repo_dir) / name).write_bytes(data)
+        except Exception as e:
+            log.warning("restore preserved %s failed: %s", name, e)
+
+
+def _backup_tree(repo_dir: str = None):
+    """Full code backup (tar.gz) before applying an update.
+
+    Excludes secrets/runtime state: .env, sessions, DBs, .venv, data.
+    Returns the backup path or None."""
+    import tarfile
+    root = Path(repo_dir or INSTALL_DIR)
+    try:
+        dest_dir = root / "versions"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"pre-update-{time.time_ns()}.tar.gz"
+        skip_dirs = set(_PRESERVE_DIRS) | {"__pycache__"}
+        with tarfile.open(dest, "w:gz") as tar:
+            for path in sorted(root.rglob("*")):
+                rel = path.relative_to(root)
+                if any(part in skip_dirs for part in rel.parts):
+                    continue
+                if path.is_dir():
+                    continue
+                if path.name == ".env" or path.suffix in (
+                        ".db", ".sqlite", ".sqlite3", ".session",
+                        ".pyc"):
+                    continue
+                tar.add(path, arcname=str(rel))
+        try:
+            os.chmod(dest, 0o600)
+        except OSError:
+            pass
+        return str(dest)
+    except Exception as e:
+        log.warning("tree backup failed: %s", e)
+        return None
+
+
+def _restart_services_detached() -> str:
+    """Restart cianet-selfbot + cianet-panel after a short delay, in a
+    detached process so the panel HTTP response returns first (the
+    panel restarts itself last)."""
+    import shutil as _sh
+    if not _sh.which("systemctl"):
+        return ("⚠️ systemctl پیدا نشد — دستی ری‌استارت کن: "
+                "sudo systemctl restart cianet-selfbot cianet-panel")
+    script = ("sleep 2; "
+              "systemctl restart cianet-selfbot 2>/dev/null || "
+              "sudo -n systemctl restart cianet-selfbot 2>/dev/null; "
+              "systemctl restart cianet-panel 2>/dev/null || "
+              "sudo -n systemctl restart cianet-panel 2>/dev/null")
+    try:
+        subprocess.Popen(["sh", "-c", script],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        return "🔄 سرویس‌ها در حال ری‌استارت‌اند (cianet-selfbot + cianet-panel)..."
+    except Exception as e:
+        return (f"⚠️ ری‌استارت خودکار نشد ({e}) — دستی: "
+                "sudo systemctl restart cianet-selfbot cianet-panel")
 
 
 def _verify_remote_brand(repo_dir: str, commit_sha: str) -> tuple[bool, str]:
@@ -156,12 +279,11 @@ def _verify_remote_brand(repo_dir: str, commit_sha: str) -> tuple[bool, str]:
 
 def get_remote_commit(repo_dir: str = None) -> Optional[str]:
     """آخرین commit روی remote امن؛ بدون مخزن منطبق، هیچ fetchی انجام نمی‌شود."""
-    if not REPO_URL:
-        return None
     if repo_dir is None:
         repo_dir = INSTALL_DIR
-    if not _has_configured_update_source(repo_dir):
-        return None
+    if not _is_git_repo(repo_dir) or not _has_configured_update_source(repo_dir):
+        sha, _err = _remote_head_ls_remote()
+        return sha
     try:
         fetch_result = subprocess.run(
             ["git", "fetch", "origin", BRANCH, "--quiet"],
@@ -237,7 +359,7 @@ def mark_rolled_back() -> None:
     _write_state(state)
 
 
-def _acquire_lock(timeout: int = 30) -> bool:
+def _acquire_lock(timeout: int = 30, lock_file=None) -> bool:
     """
     یک نمی‌تونه همزمان update کنه (همروندی جلوگیری).
 
@@ -253,6 +375,7 @@ def _acquire_lock(timeout: int = 30) -> bool:
        رها می‌کنه (wait می‌کنه).
     ۳. فقط اگه PID مرده باشه (یا lock file corrupt باشه)، unlink می‌کنه.
     """
+    _lock = Path(lock_file) if lock_file else LOCK_FILE
     start = time.time()
     while time.time() - start < timeout:
         try:
@@ -262,17 +385,17 @@ def _acquire_lock(timeout: int = 30) -> bool:
             # غیرموجود با FileNotFoundError کرش می‌کرد و apply_update قبل
             # از هر اقدامی می‌مُرد. _write_state همین mkdir را برای state
             # file انجام می‌دهد؛ اینجا هم همان رفتار اعمال شد.
-            LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+            _lock.parent.mkdir(parents=True, exist_ok=True)
             # v2.13.4 (UP-MED-4): create lock with 0o600 instead of 0o644 to
             # prevent local users from rewriting the PID and staging a
             # permanent DoS of the auto-update path.
-            fd = os.open(str(LOCK_FILE), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            fd = os.open(str(_lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.write(fd, str(os.getpid()).encode())
             os.close(fd)
             # Defense-in-depth: enforce 0o600 even if the file pre-existed
             # with looser bits and was unlinked/recreated (best-effort).
             try:
-                os.chmod(str(LOCK_FILE), 0o600)
+                os.chmod(str(_lock), 0o600)
             except OSError:
                 pass
             return True
@@ -280,7 +403,7 @@ def _acquire_lock(timeout: int = 30) -> bool:
             # lock قبلاً وجود دارد — چک کن آیا owner هنوز زنده است
             try:
                 # PID رو از lock file بخون
-                lock_pid_str = LOCK_FILE.read_text().strip()
+                lock_pid_str = _lock.read_text().strip()
                 lock_pid = int(lock_pid_str) if lock_pid_str.isdigit() else None
                 if lock_pid is not None:
                     # چک کن آیا پروسه‌ی lock_pid هنوز زنده است
@@ -292,17 +415,17 @@ def _acquire_lock(timeout: int = 30) -> bool:
                     except ProcessLookupError:
                         # پروسه مرده — lock stale
                         log.info("Stale lock from dead PID %d — unlinking", lock_pid)
-                        LOCK_FILE.unlink()
+                        _lock.unlink()
                         continue
                     except PermissionError:
                         # پروسه برای user دیگه‌ای است — فکر کن زنده است
                         time.sleep(0.5)
                         continue
                 # PID خواندن نشد (corrupt) — fallback به mtime
-                age = time.time() - LOCK_FILE.stat().st_mtime
+                age = time.time() - _lock.stat().st_mtime
                 if age > 300:
                     log.info("Stale lock (no PID, age %ds) — unlinking", int(age))
-                    LOCK_FILE.unlink()
+                    _lock.unlink()
             except FileNotFoundError:
                 # lock file حذف شده توسط race — دوباره تلاش کن
                 pass
@@ -314,9 +437,9 @@ def _acquire_lock(timeout: int = 30) -> bool:
     return False
 
 
-def _release_lock() -> None:
+def _release_lock(lock_file=None) -> None:
     try:
-        LOCK_FILE.unlink()
+        (Path(lock_file) if lock_file else LOCK_FILE).unlink()
     except FileNotFoundError:
         pass
 
@@ -412,14 +535,10 @@ def apply_update(repo_dir: str = None, restart: bool = True, main_loop: object =
         web_panel.py previously passed the check and crashed the panel.
         Both are best-effort and never block the update on failure.
     """
-    if not REPO_URL:
-        return False, (
-            "منبع آپدیت خودکار برای CiaNet Self تنظیم نشده است. "
-            "نسخه فعلی از فایل ZIP نصب شده؛ تا زمان معرفی مخزن اختصاصی، "
-            "به‌روزرسانی باید با بسته ZIP جدید و به‌صورت دستی انجام شود."
-        )
     if repo_dir is None:
         repo_dir = INSTALL_DIR
+    if not _is_git_repo(repo_dir):
+        return _apply_update_from_clone(repo_dir, restart=restart)
     if not _acquire_lock():
         return False, "❌ یک update دیگه در حال اجراست"
 
@@ -455,7 +574,7 @@ def apply_update(repo_dir: str = None, restart: bool = True, main_loop: object =
         try:
             remote_commit = get_remote_commit(repo_dir)
             if not remote_commit:
-                return False, "❌ Cannot fetch remote commit for verification — update refused (fail-closed)"
+                return False, _UNREACHABLE_FA
             brand_ok, brand_msg = _verify_remote_brand(repo_dir, remote_commit)
             if not brand_ok:
                 return False, f"❌ {brand_msg}"
@@ -532,7 +651,9 @@ def apply_update(repo_dir: str = None, restart: bool = True, main_loop: object =
         except Exception as e:
             log.warning("disable accounts hook setup failed (continuing): %s", e)
 
-        # 2. backup
+        # 2. backup (full tree + main.py) and snapshot preserved files
+        tree_backup = _backup_tree(repo_dir)
+        preserved = _snapshot_preserved(repo_dir)
         backup_path = _backup_main_py(repo_dir)
         # F-01: کامیت فعلی را قبل از reset نگه دار — مسیر rollback بعد از
         # شکست pip به old_commit اشاره می‌کرد بدون آنکه تعریف شود (F821).
@@ -624,6 +745,9 @@ def apply_update(repo_dir: str = None, restart: bool = True, main_loop: object =
             if reset_result.returncode != 0:
                 return False, f"❌ git reset --hard failed:\n{reset_result.stderr.strip()[:300]}"
 
+        # .env/.env.example هرگز با آپدیت عوض نمی‌شوند (reset آن‌ها را
+        # اگر tracked باشند بازنویسی می‌کرد).
+        _restore_preserved(repo_dir, preserved)
         # v2.12.9 CRITICAL (QA-DEBUG C1): پس از reset --hard، فایلِ main.py
         # جدید رو با ast.parse اعتبارسنجی کن. اگه SyntaxError داشت، یعنی
         # commitِ خراب از GitHub اومده — auto-rollback کن به backup که قبل
@@ -826,6 +950,8 @@ def apply_update(repo_dir: str = None, restart: bool = True, main_loop: object =
             _write_min_commit_floor(new_commit)
 
         msg = f"✅ آپدیت شد به {new_commit[:8]}"
+        if tree_backup:
+            msg += f"\n📦 بکاپ قبل از آپدیت: {tree_backup}"
         if backup_path:
             msg += f"\n📦 بکاپ: {backup_path}"
 
@@ -839,7 +965,7 @@ def apply_update(repo_dir: str = None, restart: bool = True, main_loop: object =
         if restart:
             svc_name = os.environ.get("CIANET_SERVICE_NAME", "").strip()
             if not svc_name:
-                for svc in ("cianet", "selfbot"):
+                for svc in ("cianet-selfbot", "cianet", "selfbot"):
                     try:
                         r = subprocess.run(
                             ["systemctl", "is-enabled", svc],
@@ -954,6 +1080,118 @@ def apply_update(repo_dir: str = None, restart: bool = True, main_loop: object =
         return False, f"❌ خطا: {e}"
     finally:
         _release_lock()
+
+
+def _apply_update_from_clone(repo_dir: str, restart: bool = True) -> Tuple[bool, str]:
+    """Update a ZIP install (no .git): shallow-clone the preset repo,
+    verify brand + syntax, back up the current tree, copy the new
+    code over it preserving .env/.env.example/DB/sessions/data/.venv,
+    then restart cianet-selfbot + cianet-panel."""
+    import ast as _ast
+    import tempfile
+    _lock = Path(repo_dir) / "data" / ".cianet-update.lock"
+    if not _acquire_lock(lock_file=_lock):
+        return False, "❌ یک آپدیت دیگر در حال اجراست"
+    tmp = None
+    try:
+        sha, err = _remote_head_ls_remote()
+        if not sha:
+            return False, err or _UNREACHABLE_FA
+        tmp = tempfile.mkdtemp(prefix="cianet-update-")
+        clone = os.path.join(tmp, "repo")
+        r = subprocess.run(
+            ["git", "clone", "--depth", "1", "--branch", BRANCH,
+             REPO_URL, clone],
+            capture_output=True, text=True, timeout=240, env=_git_env())
+        if r.returncode != 0:
+            log.warning("clone failed rc=%d: %s", r.returncode,
+                        (r.stderr or "")[:300])
+            return False, _UNREACHABLE_FA
+        # brand check
+        try:
+            manifest = json.loads(
+                (Path(clone) / "BRAND.json").read_text(encoding="utf-8"))
+        except Exception:
+            manifest = {}
+        if (manifest.get("brand_id") != "cianet-self"
+                or manifest.get("product") != "CiaNet Self"):
+            return False, "❌ هویت مخزن با CiaNet Self مطابقت ندارد؛ آپدیت رد شد."
+        # syntax check before touching the install
+        for path in sorted(Path(clone).rglob("*.py")):
+            if ".git" in path.parts:
+                continue
+            try:
+                _ast.parse(path.read_text(encoding="utf-8"),
+                           filename=str(path))
+            except (SyntaxError, UnicodeDecodeError, OSError) as e:
+                return False, (f"❌ فایل {path.name} در نسخه جدید خراب "
+                               f"است ({e})؛ آپدیت انجام نشد.")
+        tree_backup = _backup_tree(repo_dir)
+        if not tree_backup:
+            return False, "❌ بکاپ قبل از آپدیت ساخته نشد؛ آپدیت انجام نشد."
+        preserved = _snapshot_preserved(repo_dir)
+        root = Path(repo_dir)
+        skip_dirs = set(_PRESERVE_DIRS) | {"__pycache__"}
+        for path in sorted(Path(clone).rglob("*")):
+            rel = path.relative_to(clone)
+            if any(part in skip_dirs for part in rel.parts):
+                continue
+            if path.is_dir():
+                continue
+            if rel.as_posix() in _PRESERVE_FILES or path.suffix in (
+                    ".db", ".sqlite", ".sqlite3", ".session"):
+                continue
+            dest = root / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, dest)
+        _restore_preserved(repo_dir, preserved)
+        # dependencies (best-effort, like a manual ZIP update)
+        try:
+            import sys as _sys
+            req = root / "requirements.txt"
+            if req.is_file():
+                pip = subprocess.run(
+                    [_sys.executable, "-m", "pip", "install", "-r",
+                     str(req)],
+                    capture_output=True, text=True, timeout=300)
+                if pip.returncode != 0:
+                    log.warning("pip install failed: %s",
+                                (pip.stderr or "")[-300:])
+        except Exception as e:
+            log.warning("pip install skipped: %s", e)
+        state = _read_state()
+        state["last_commit"] = sha
+        state["min_commit_floor"] = sha
+        state["last_update_at"] = time.time()
+        state["pending_propagation"] = True
+        state["rolled_back"] = False
+        _write_state(state)
+        _write_min_commit_floor(sha)
+        try:
+            _sd = Path(repo_dir) / "data"
+            _sd.mkdir(parents=True, exist_ok=True)
+            (_sd / ".updater_state.json").write_text(
+                json.dumps(state, indent=2), encoding="utf-8")
+            (_sd / ".min_commit_floor").write_text(
+                sha + "\n", encoding="utf-8")
+        except Exception:
+            pass
+        msg = (f"✅ آپدیت شد به {sha[:8]} از {REPO_URL} (شاخه {BRANCH})"
+               f"\n📦 بکاپ قبل از آپدیت: {tree_backup}"
+               "\n🔒 فایل‌های .env و .env.example و دیتابیس و سشن‌ها "
+               "دست‌نخورده ماندند.")
+        if restart:
+            msg += "\n" + _restart_services_detached()
+        return True, msg
+    except subprocess.TimeoutExpired:
+        return False, _UNREACHABLE_FA
+    except Exception as e:
+        log.exception("clone update failed")
+        return False, f"❌ آپدیت ناموفق بود: {type(e).__name__}: {e}"
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+        _release_lock(_lock)
 
 
 def _backup_main_py(repo_dir: str = None) -> Optional[str]:
@@ -1124,15 +1362,16 @@ async def check_for_update() -> Optional[dict]:
     state["last_check"] = time.time()
     _write_state(state)
 
+    local = await asyncio.to_thread(get_local_commit)
+    remote = await asyncio.to_thread(get_remote_commit)
+    if not remote:
+        return None
+    known = local or state.get("last_commit") or ""
+    if known and known == remote:
+        return None
     pending = await asyncio.to_thread(get_pending_commits)
     if not pending:
-        return None
-
-    local = await asyncio.to_thread(get_local_commit)
-    # v2.23.9 (AUDIT-47 51-f#10): git rev-parse سینک است — مثل get_remote_commit
-    # از طریقِ to_thread؛ قبلاً روی event loop فریزِ تا ۱۰ثانیه‌ای می‌ساخت.
-    remote = await asyncio.to_thread(get_remote_commit)
-
+        pending = [f"{remote[:8]} نسخه جدید در گیت‌هاب"]
     return {
         "local": local,
         "remote": remote,
@@ -1199,11 +1438,18 @@ async def auto_update_loop(interval: int = 300, admin_notify_func=None, main_loo
 def get_version_info() -> dict:
     """اطلاعات برای نمایش در پنل ادمین."""
     state = _read_state()
+    local = get_local_commit()
+    remote = get_remote_commit()
+    known = local or state.get("last_commit") or ""
     return {
-        "local_commit": get_local_commit(),
-        "remote_commit": get_remote_commit(),
-        "pending_commits": get_pending_commits(),
-        "update_source_configured": _has_configured_update_source(),
+        "repo": REPO_URL,
+        "branch": BRANCH,
+        "local_commit": local,
+        "remote_commit": remote,
+        "update_available": bool(remote and remote != known),
+        "error": None if remote else _UNREACHABLE_FA,
+        "pending_commits": get_pending_commits() if local else [],
+        "update_source_configured": True,
         "has_local_mods": has_local_modifications(),
         "rolled_back": state.get("rolled_back", False),
         "rolled_back_at": state.get("rolled_back_at", 0),

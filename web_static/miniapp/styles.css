@@ -790,3 +790,149 @@ h2.sec.admin-sec{margin:16px 2px 8px;padding-inline-start:10px;
 .hero-stats b{display:block;margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hero-stats b.up{color:var(--green)} .hero-stats b.down{color:var(--red)}
 .coin-price b,.coin-sub{font-variant-numeric:tabular-nums}
+
+/* ── اصلاح زنده 2026-12-13 شب: راهنمای واضح، آب‌وهوای خفن تک‌رنگ،
+   بازار بدون کارت بزرگ (همه سکه‌ها کوچیک و یک‌اندازه) ── */
+.help-usage{margin:4px 0 8px;color:var(--muted);font-size:13px;line-height:1.9}
+.help-item b{font-size:14.5px}
+.coin{min-height:68px}
+.coin-sub{white-space:normal;overflow:visible;text-overflow:clip;font-size:11px;line-height:1.6}
+.coin-price b{overflow:visible;text-overflow:clip}
+.wx-card{padding:18px}
+.wx-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.wx-place{display:flex;flex-direction:column;gap:2px;min-width:0}
+.wx-city{font-size:22px;font-weight:900;line-height:1.4}
+.wx-place small{color:var(--muted);font-size:12.5px}
+.wx-icon{flex:none;width:58px;height:58px;display:grid;place-items:center;color:var(--text);opacity:.92}
+.wx-svg{width:100%;height:100%}
+.wx-temp{font-size:64px;font-weight:900;line-height:1.05;text-align:left;font-variant-numeric:tabular-nums;margin-top:2px}
+.wx-temp small{font-size:26px;color:var(--muted);font-weight:700}
+.wx-cond{font-size:16px;font-weight:800;margin:2px 0 14px}
+.wx-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.wx-stat{border:1px solid var(--line);border-radius:14px;padding:9px 10px;min-width:0}
+.wx-stat small{display:block;color:var(--muted);font-size:11.5px;margin-bottom:3px}
+.wx-stat b{font-size:13.5px;font-variant-numeric:tabular-nums}
+.wx-fc-title{font-weight:900;margin:16px 0 8px;font-size:14.5px}
+.wx-days{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px;overflow:visible}
+.wx-day{padding:10px 6px;gap:3px}
+.wx-day-icon{width:30px;height:30px;margin:2px auto;color:var(--text);opacity:.9}
+.wx-hilo{font-size:11.5px;color:var(--muted)}
+.wx-hilo b{color:var(--text);font-variant-numeric:tabular-nums}
+.fal-orb{width:52px;height:52px;margin:0 auto;color:var(--text);opacity:.92}
+.fal-img{width:100%;aspect-ratio:720/277;object-fit:cover;border-radius:18px;display:block;margin-bottom:12px}
+
+/* ── پنل ادمین جمع‌وجور خفن (2026-12-13 شب): قالب‌ها کوچیک، بدون
+   جای خالی وسط، همه دکمه‌ها با اسم، ارقام انگلیسی، شیشه دودی خنثی ── */
+#ctlWrap{padding:0 12px;margin-bottom:2px}
+#ctlRow{gap:6px}
+#appearBtn{min-height:38px;padding:6px 10px;gap:6px;border-radius:13px;font-size:12px}
+#appearBtn>svg{width:16px;height:16px}
+#appearBtn .ctl-chev{width:14px;height:14px}
+#appearBtn .ctl-label{white-space:nowrap;overflow:hidden;text-overflow:clip}
+#appearState{padding:2px 8px;font-size:10.5px}
+/* وقتی دکمه طلایی ادمین کنارش هست، قرص حالت جا را می‌خورد و برچسب
+   «روشن / تاریک · فارسی / English» بریده می‌شد؛ حالتش داخل نوار بازشونده
+   با دکمه فعال معلوم است، پس اینجا پنهان می‌شود تا متن کامل دیده شود. */
+#ctlRow.has-admin #appearState{display:none}
+#ctlRow.has-admin #appearBtn .ctl-label{font-size:11.5px}
+#adminCtlBtn{min-height:38px;padding:6px 11px;gap:5px;border-radius:13px;font-size:12.5px}
+#adminCtlBtn svg{width:16px;height:16px}
+#view.admin-view{padding:6px 12px calc(104px + env(safe-area-inset-bottom))}
+#view.admin-view h1.page-title{font-size:17px;margin:4px 2px 8px}
+#view.admin-view .back-btn{padding:5px 12px;font-size:12px;margin-bottom:8px}
+#view.admin-view .stat-grid.admin-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:4px}
+#view.admin-view .stat{padding:8px 6px;border-radius:14px;min-height:0}
+#view.admin-view .stat b{font-size:16px;line-height:1.35;font-variant-numeric:tabular-nums}
+#view.admin-view .stat small{font-size:11px}
+h2.sec.admin-sec{margin:12px 2px 6px;font-size:12.5px}
+#view.admin-view h2.sec{margin:12px 2px 6px;font-size:13px}
+.admin-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;
+  align-items:stretch;margin-bottom:2px}
+.admin-grid .row{width:100%;height:100%;min-height:58px;margin-bottom:0;
+  padding:9px;gap:8px;border-radius:15px;align-items:center;justify-content:flex-start}
+.admin-grid .row .grow{display:block;flex:1;min-width:0}
+.admin-grid .row b{display:block;font-size:12.5px;line-height:1.45;
+  white-space:normal;overflow:visible;text-overflow:clip}
+.admin-grid .row small{display:block;font-size:10.5px;line-height:1.55;
+  white-space:normal;overflow:visible;text-overflow:clip}
+/* آیتم فرد آخر (مثل پیام همگانی) تمام‌عرض می‌شود؛ جای خالی وسط نمی‌ماند */
+.admin-grid .row:last-child:nth-child(odd){grid-column:1/-1}
+.admin-grid .tile{width:32px;height:32px;border-radius:10px;color:#e8e8e8}
+.admin-grid .tile svg{width:17px;height:17px}
+.admin-grid .tile.green{color:var(--green)}
+.admin-grid .tile.gold{color:var(--gold)}
+.admin-grid .tile.blue,.admin-grid .tile.red,.admin-grid .tile.purple{color:#e8e8e8}
+/* زیرصفحه‌های ادمین: کاربران/تیکت/مالی/ردیم/ویرایشگر دکمه/تنظیمات */
+#view.admin-view .card{padding:10px 11px;margin-bottom:7px;border-radius:15px}
+#view.admin-view .card p{margin:3px 0;line-height:1.7;font-size:12.5px}
+#view.admin-view .row{padding:10px 11px;margin-bottom:7px;gap:9px;border-radius:15px}
+#view.admin-view .tile{width:36px;height:36px;border-radius:11px}
+#view.admin-view .tile svg{width:19px;height:19px}
+#view.admin-view .btn{padding:7px 12px;font-size:12px;border-radius:11px}
+#view.admin-view .btn.small{padding:5px 10px;font-size:11.5px}
+#view.admin-view .btn.block{margin-bottom:7px}
+#view.admin-view .input{padding:8px 10px;border-radius:11px;font-size:12.5px}
+#view.admin-view .field{margin-bottom:7px}
+#view.admin-view .field label{font-size:11.5px;margin-bottom:3px}
+#view.admin-view .kv{padding:6px 0;font-size:12.5px}
+#view.admin-view .chip{padding:4px 10px;font-size:11.5px}
+#view.admin-view .chips{gap:6px;margin-bottom:7px}
+#view.admin-view .empty{padding:18px 10px}
+#view.admin-view .ticket-card{gap:8px}
+#view.admin-view .ticket-ava{width:36px;height:36px}
+#view.admin-view .admin-actions{gap:6px;margin-top:7px}
+#view.admin-view .bot-preview{padding:10px}
+#view.admin-view .bot-preview-grid{gap:8px}
+#view.admin-view .bot-btn{min-height:46px;padding:8px 6px;font-size:13px;border-radius:13px}
+#view.admin-view .switch-row{gap:8px}
+/* بلور سبک‌تر در ادمین = هنگ کمتر، همان شیشه دودی */
+html[data-theme="glass"] #view.admin-view .card,
+html[data-theme="glass"] #view.admin-view .row,
+html[data-theme="glass"] #view.admin-view .stat{
+  backdrop-filter:blur(10px) saturate(1);-webkit-backdrop-filter:blur(10px) saturate(1)}
+@media(max-width:380px){
+  .admin-grid{gap:7px}
+  .admin-grid .row{padding:8px;min-height:56px}
+  #adminCtlBtn{padding-inline:9px;font-size:12px}
+  #ctlRow.has-admin #appearBtn .ctl-label{font-size:11px}}
+
+/* ویرایشگر همه دکمه‌ها: فشرده، انتخاب‌شده معلوم، بدون جای خالی */
+.bt-grid{gap:7px;margin-bottom:4px}
+.bt-grid .bot-btn{min-height:42px;padding:7px 6px;font-size:12px;border-radius:12px;line-height:1.5}
+.bot-btn.bt-selected{outline:2px solid var(--pink2);outline-offset:1px}
+.bt-editor{padding:11px}
+.bt-editor .vis-row{margin:4px 0;padding:8px 10px}
+
+/* ── اصلاح زنده 2026-12-13: آیکون دکمه‌ها + موقعیت آب‌وهوا + نوار بالا ── */
+.btn svg{width:18px;height:18px;flex:none}
+.wx-loc-row{display:flex;justify-content:flex-start;margin:0 0 9px}
+#wLoc{min-height:36px;padding:7px 14px}
+#wLoc svg{width:16px;height:16px}
+.wx-spin{width:15px;height:15px;margin:0;border-width:2px;display:inline-block;vertical-align:-3px}
+#appearBtn .ctl-label{text-overflow:ellipsis}
+#appearState{display:none}
+
+.admin-user-ava{width:72px;height:72px;border-radius:50%;display:grid;place-items:center;margin:0 auto 8px;background:var(--surface);border:1px solid var(--line);font-size:28px;font-weight:900}
+.admin-user-card .kv b{overflow-wrap:anywhere}
+
+/* ── اصلاحات نهایی فرانت ᵛ¹ˑ³ (2026-12-14) ── */
+.conv-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 40px minmax(0,1fr)}
+.conv-swap{min-height:44px;padding:6px;display:grid;place-items:center}
+.conv-swap svg{width:18px;height:18px}
+.coin-detail{display:block;margin-top:2px;color:var(--muted);font-size:10.5px;line-height:1.7;white-space:normal;overflow:visible;text-overflow:clip;font-variant-numeric:tabular-nums}
+.coin-sub{white-space:normal;overflow:visible;text-overflow:clip}
+.tick-arrow{display:inline-block;width:14px;text-align:center;color:inherit}
+.coin-price b:not(.up):not(.down) .tick-arrow{color:transparent}
+.fal-banner{width:100%;aspect-ratio:720/277;border-radius:18px;margin-bottom:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;border:1px solid var(--line);background:linear-gradient(150deg,rgba(255,255,255,.10),rgba(255,255,255,.02) 45%,rgba(0,0,0,.25)),var(--card)}
+.fal-banner svg{width:52px;height:52px}
+.fal-banner b{font-size:20px}
+.help-ex-label{color:var(--muted);font-size:11.5px;font-weight:800;align-self:center}
+.pe-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:6px}
+.pe-grid .bot-btn{min-height:52px;justify-content:flex-start;text-align:start;line-height:1.5}
+.pe-emoji{font-size:19px;flex:none}
+.pe-preview{min-width:min(100%,280px);margin:8px auto 2px}
+.reporter-hero{display:flex;align-items:center;gap:10px}
+.reporter-hero .grow{flex:1;min-width:0}
+.reporter-template .kv b{overflow-wrap:anywhere}
+.wx-stats{grid-template-columns:repeat(auto-fit,minmax(96px,1fr))}
+@media(max-width:380px){.conv-row{grid-template-columns:minmax(0,.8fr) minmax(0,1fr) 36px minmax(0,1fr);gap:6px}.pe-grid{grid-template-columns:1fr 1fr;gap:6px}}

@@ -63,7 +63,7 @@ self_src = (ROOT / "cianet/bots/self.py").read_text(encoding="utf-8")
 dice_fn = self_src[self_src.index("async def _run_dice_game"):]
 dice_fn = dice_fn[:dice_fn.index("async def reconnect")]
 assert "forward_messages" not in dice_fn
-assert "delete_messages(chat_id" in dice_fn
+assert "_delete_dice_attempt(chat_id, msg)" in dice_fn
 assert "value == target" in dice_fn
 
 # ── panel: fal in main instead of تایم; ساعت و زمان only in tools ──
@@ -75,7 +75,7 @@ assert "فال حافظ" not in tools
 assert "🕐 تایم" not in helper_src
 home = helper_src[helper_src.index("def home_buttons"):]
 home = home[:home.index("def back_buttons")]
-assert "فال حافظ" in home and "hfal:fa" in home
+assert "فال حافظ" in home and "hfal:{lang}" in home
 
 # ── fal: banner 720x277, no date in text ─────────────────────
 from cianet.hafez import fal_image_bytes, fal_text  # noqa: E402
@@ -94,9 +94,9 @@ rows = [("قیمت دلار", "$1.0005"), ("قیمت تومان", "294,490 تو�
         ("قیمت افغانی", "66.91 افغانی"), ("تغییر ۲۴ ساعته", "+0.02%")]
 cap = core.format_price_caption("USDT", rows, candles=[(1, 1.01, 0.99, 1)] * 24)
 assert "**تتر**" in cap, cap
-assert "قیمت تومان" in cap and "294,490 تومان" in cap, cap
-assert "قیمت افغانی" in cap and "66.91 افغانی" in cap, cap
-assert "آمار 24 ساعته" in cap and "سقف" in cap and "کف" in cap, cap
+assert "قیمت:" in cap and "294,490 تومان" in cap, cap
+assert "افغانی:" in cap and "66.91 افغانی" in cap, cap
+assert "تغییرات 24 ساعت" in cap and "**تتر** | USDT" in cap and "> **" not in cap, cap
 assert "Price" not in cap and "Toman" not in cap and "🤖" not in cap, cap
 assert not any("۰" <= ch <= "۹" for ch in cap), cap
 
@@ -126,7 +126,7 @@ assert ma.format_login_at(None) is None
 
 # bio edit endpoint applies to real account (edit_profile about)
 web_src = (ROOT / "web_panel.py").read_text(encoding="utf-8")
-assert "edit_profile" in web_src and "about=(req.bio" in web_src
+assert "edit_profile" in web_src and '_edit["about"]' in web_src
 assert "login_phone" in web_src and "login_at_text" in web_src
 
 print("test_final_20261213_night: PASS")

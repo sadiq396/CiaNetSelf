@@ -51,8 +51,9 @@ assert HelperBot._check_panel_owner(enc, SELF_ACC)[0] is True
 assert HelperBot._check_panel_owner(enc, OWNER)[0] is True   # linked owner
 assert HelperBot._check_panel_owner(enc, OTHER)[0] is False  # group member
 assert HelperBot._check_panel_owner(enc, OTHER, chat_id=-1001, is_private=False)[0] is False
-# own private panel + legacy callback in own PV
-assert HelperBot._check_panel_owner(enc, OTHER, chat_id=OTHER, is_private=True)[0] is True
+# stamped panel: only its owner, even in a private chat (2026-12-14);
+# legacy unstamped callback in own PV still works
+assert HelperBot._check_panel_owner(enc, OTHER, chat_id=OTHER, is_private=True)[0] is False
 assert HelperBot._check_panel_owner("hclose", OTHER, chat_id=OTHER, is_private=True)[0] is True
 assert HelperBot._check_panel_owner("hclose", OTHER)[0] is False
 
@@ -60,10 +61,10 @@ assert HelperBot._check_panel_owner("hclose", OTHER)[0] is False
 # (chat_id is bot/peer id) must NOT say «این پنل مال تو نیست»
 BOT_ID = 999000111
 assert HelperBot._check_panel_owner(enc, SELF_ACC, chat_id=BOT_ID, is_private=True)[0] is True
-assert HelperBot._check_panel_owner(enc, OTHER, chat_id=BOT_ID, is_private=True)[0] is True
+assert HelperBot._check_panel_owner(enc, OTHER, chat_id=BOT_ID, is_private=True)[0] is False
 assert HelperBot._check_panel_owner("hclose", OTHER, chat_id=BOT_ID, is_private=True)[0] is True
 # positive chat_id alone = private peer, even if is_private flag missing
-assert HelperBot._check_panel_owner(enc, OTHER, chat_id=OTHER, is_private=False)[0] is True
+assert HelperBot._check_panel_owner(enc, OTHER, chat_id=OTHER, is_private=False)[0] is False
 assert HelperBot._check_panel_owner("hclose", OTHER, chat_id=BOT_ID)[0] is True
 # group/channel (negative) still locked for non-owner, owner/linked ok
 assert HelperBot._check_panel_owner(enc, OTHER, chat_id=-100123, is_private=False)[0] is False
@@ -87,7 +88,7 @@ app = (ROOT/"web_static/miniapp/app.js").read_text()
 assert "lgPhone" not in app and "self-login/phone" not in app
 assert "سلف فعال نیست" in app and "از ربات اصلی فعالش کن." in app
 assert "data-activate" in app and "'_bot?start'" in app
-assert "head('ساعت سلف')" in app and "🕐 تایم" in app
+assert "head('ساعت سلف')" in app and "تایم" in app
 assert app.count("'hafez'") == 1  # only Tools row
 self_src = (ROOT/"cianet/bots/self.py").read_text()
 assert "if _is_priv:" in self_src and "_edit_notify_seen" in self_src

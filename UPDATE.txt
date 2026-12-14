@@ -1,20 +1,25 @@
-CiaNet Self ᵛ¹ˑ⁵ — آپدیت روی نسخه v1.2 خودت
+CiaNet Self ᵛ¹ˑ³ — آپدیت کامل فیکس مشکلات 2026-12-14
+====================================================
 
-۱) سرویس‌ها رو نگه دار:
-sudo systemctl stop selfbot cianet-panel
+این نسخه روی همان ᵛ¹ˑ³ است و این‌ها درست شده:
+آب‌وهوا با اسم واقعی شهر، کنترول کامل کاربران و اشتراک‌های مستقیم،
+فال حافظ با عکس (دکمه + دستور + مینی‌اپ)، قالب قیمت ارز، بازار کوچک و
+یک‌اندازه و زنده، راهنمای واضح، اطلاعات کاربر و شماره لاگین با شماره
+انگلیسی، پنل ادمین مرتب، آپدیت از گیت‌هاب داخل مینی‌اپ، ایموجی پرمیوم
+واضح و فارسی، روشن/خاموش سلف (مینی‌اپ + دکمه + دستور)، نقل‌قول کامل
+اطلاعات کاربر و متن پنل، تقلب بازی‌ها بدون اسپم، ریپورتر در مینی‌اپ.
 
-۲) این زیپ رو روی همون پوشه نصب باز کن (فایل .env خودت سر جاش می‌مونه، دستش نزن):
-unzip -o CiaNet-Self-v1.5-FINAL.zip
+نصب روی سرور (Amazon EC2 — پروژه در /opt/cianet):
+  1) فایل ZIP را در /tmp بگذار.
+  2) sudo systemctl stop cianet-panel cianet-selfbot
+  3) rm -rf /tmp/cianet-update && mkdir -p /tmp/cianet-update
+     unzip -o /tmp/CiaNet-Self-v1.3-FIXED.zip -d /tmp/cianet-update
+  4) rsync -a --exclude=.env.example --exclude=.env --exclude='*.db' \
+       --exclude=sessions /tmp/cianet-update/ /opt/cianet/
+  5) find /opt/cianet -name __pycache__ -type d -exec rm -rf {} +
+  6) sudo systemctl restart cianet-panel cianet-selfbot
+  7) cat /opt/cianet/BRAND.json   ← باید 1.3 / ᵛ¹ˑ³ باشد
 
-۳) کش قدیمی رو پاک کن:
-find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; find . -name "*.pyc" -delete
-
-۴) نیازمندی‌ها:
-pip install -r requirements.txt
-
-۵) روشن کن:
-sudo systemctl restart selfbot cianet-panel
-sudo systemctl status selfbot cianet-panel --no-pager
-
-هر دو باید active (running) باشن.
-بعد مینی‌اپ رو باز کن؛ پایینش باید ᵛ¹ˑ⁵ نوشته باشه و .پنل رو تست کن.
+تنظیمات (.env و .env.example)، دیتابیس و سشن‌ها دست نمی‌خورند.
+بعد مینی‌اپ و .پنل را تست کن: آب‌وهوا، فال حافظ، .دلار، بازار، راهنما،
+پنل ادمین ← اشتراک‌های مستقیم، ریپورتر، روشن/خاموش سلف.
