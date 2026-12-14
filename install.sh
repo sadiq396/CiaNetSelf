@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CiaNet Self ᵥ₁.₂ — local ZIP installer for Amazon EC2 / Ubuntu / Debian
+# CiaNet Self ᵛ¹ˑ³ — local ZIP installer for Amazon EC2 / Ubuntu / Debian
 set -Eeuo pipefail
 umask 077
 
@@ -49,7 +49,7 @@ if [[ -n "$(find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null
   ok "پشتیبان کد قبلی: $BACKUP"
 fi
 
-info "کپی فایل‌های نسخه CiaNet Self ᵥ₁.₂..."
+info "کپی فایل‌های نسخه CiaNet Self ᵛ¹ˑ³..."
 rsync -a \
   --exclude='.venv/' --exclude='venv/' --exclude='__pycache__/' \
   --exclude='*.pyc' --exclude='.env' --exclude='.env.*' --exclude='cianet.env' \
@@ -91,7 +91,7 @@ if [[ ! -f "$ENV_FILE" ]]; then
   [[ -n "$API_HASH" && -n "$ADMIN_BOT_TOKEN" ]] || fail "API Hash و توکن ربات اصلی الزامی هستند."
 
   cat > "$ENV_FILE" <<EOF
-# CiaNet Self ᵥ₁.₂ — private server environment; do not put this file in ZIP/Git.
+# CiaNet Self ᵛ¹ˑ³ — private server environment; do not put this file in ZIP/Git.
 API_ID=$API_ID
 API_HASH=$API_HASH
 ADMIN_BOT_TOKEN=$ADMIN_BOT_TOKEN

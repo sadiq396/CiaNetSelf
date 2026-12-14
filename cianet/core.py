@@ -1467,7 +1467,7 @@ def init_db() -> None:
         except Exception:
             pass  # ستون از قبل وجود داره
 
-        # عکس تیکت (ᵥ₁.₂): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
+        # عکس تیکت (ᵛ¹ˑ³): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
         # دیسکِ داده می‌ماند و مسیر نسبی‌اش این‌جا ثبت می‌شود.
         for _col in ("photo_path", "photo_name", "photo_mime"):
             try:
@@ -1549,7 +1549,7 @@ def init_db() -> None:
                       f"{type(_e).__name__}: {_e}")
             else:
                 time.sleep(1.0)
-    # پرداخت کریپتویی (ᵥ₁.₂): جدول‌های کیف پول/فاکتور کریپتو + ستون
+    # پرداخت کریپتویی (ᵛ¹ˑ³): جدول‌های کیف پول/فاکتور کریپتو + ستون
     # pricing.price_usdt + مهاجرت کیف پول TRC20 قدیمی. best-effort مثل
     # بقیه‌ی ensureها؛ خود ماژول هم در هر استفاده ensure می‌کند.
     try:
@@ -1557,7 +1557,7 @@ def init_db() -> None:
         ensure_crypto_tables(DB_PATH)
     except Exception as _e:
         print(f"⚠️ [init_db] ensure_crypto_tables failed: {type(_e).__name__}: {_e}")
-    # کدهای ردیم اشتراک (ᵥ₁.₂)
+    # کدهای ردیم اشتراک (ᵛ¹ˑ³)
     try:
         from cianet.redeem import ensure_redeem_tables
         ensure_redeem_tables(DB_PATH)
@@ -7378,21 +7378,38 @@ def ticket_message_count(ticket_id: int) -> int:
 
 def add_ticket_message(ticket_id: int, sender_role: str, sender_id: int,
                        text: str = "", photo_path: str = None,
-                       photo_name: str = None, photo_mime: str = None) -> int:
-    """پیام تیکت (متن و/یا عکس). photo_path مسیر نسبی زیر DATA_DIR است."""
+                       photo_name: str = None, photo_mime: str = None,
+                       reply_to_message_id: int = None) -> int:
+    """پیام تیکت (متن و/یا عکس). photo_path مسیر نسبی زیر DATA_DIR است.
+
+    reply_to_message_id یعنی این پاسخ روی همان پیام مشخص کاربر/ادمین
+    در همان تیکت ریپلای شده (نخ گفتگو) — فقط وقتی معتبر است که آن پیام
+    مال همین تیکت باشد؛ وگرنه نادیده گرفته می‌شود تا پاسخ اشتباهی
+    به کاربر دیگری نچسبد."""
     with _conn() as c:
-        # خوددرمانی ستون‌های عکس برای DBهای قدیمی که init_db تازه ندیده‌اند
-        for _col in ("photo_path", "photo_name", "photo_mime"):
+        # خوددرمانی ستون‌های عکس/ریپلای برای DBهای قدیمی
+        for _col, _typ in (("photo_path", "TEXT"), ("photo_name", "TEXT"),
+                           ("photo_mime", "TEXT"),
+                           ("reply_to_message_id", "INTEGER")):
             try:
-                c.execute(f"ALTER TABLE ticket_messages ADD COLUMN {_col} TEXT")
+                c.execute(
+                    f"ALTER TABLE ticket_messages ADD COLUMN {_col} {_typ}")
             except Exception:
                 pass
+        _reply_to = None
+        if reply_to_message_id:
+            _row = c.execute(
+                "SELECT id FROM ticket_messages WHERE id = ? "
+                "AND ticket_id = ?",
+                (int(reply_to_message_id), int(ticket_id))).fetchone()
+            if _row:
+                _reply_to = int(reply_to_message_id)
         cur = c.execute(
             "INSERT INTO ticket_messages (ticket_id, sender_role, sender_id, "
-            "text, photo_path, photo_name, photo_mime, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "text, photo_path, photo_name, photo_mime, reply_to_message_id, "
+            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (ticket_id, sender_role, sender_id, text or "",
-             photo_path, photo_name, photo_mime, _now()),
+             photo_path, photo_name, photo_mime, _reply_to, _now()),
         )
         return cur.lastrowid
 
@@ -7400,7 +7417,7 @@ def add_ticket_message(ticket_id: int, sender_role: str, sender_id: int,
 def list_ticket_messages(ticket_id: int) -> list:
     with _conn() as c:
         rows = c.execute(
-            "SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at", (ticket_id,)
+            "SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY id", (ticket_id,)
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -8148,8 +8165,11 @@ HELPER_TOPICS_FA = {
               "`.حذف 10` · `.دشمن` · `.بلاک` · `.آنبلاک` · `.ایدی` · `.مشخصات` · `.سنجاق`"),
     "games": ("🎮 بازی‌ها",
               "🎮 **بازی‌های تضمینی**\n\nکافی است تایپ کنی:\n\n"
-              "`.تاس` ← همیشه ۶\n`.دارت` ← وسطِ هدف\n`.بسکتبال` ← سه امتیازی\n"
-              "`.فوتبال` ← گل\n`.اسلات` ← ۷۷۷"),
+              "`.تاس 6` ← همون 6 میاد (`.تاس 1` ← 1)\n"
+              "`.دارت` ← وسطِ هدف · `.بسکتبال` ← سه امتیازی\n"
+              "`.فوتبال` ← گل · `.بولینگ` ← همه‌ی پین‌ها\n"
+              "`.اسلات` ← 777 · `.اسلات لیمو` ← لیمو\n"
+              "غلط‌ها سریع پاک می‌شن تا همون نتیجه بیاد؛ بدون فوروارد."),
     "crypto": ("💰 کریپتو",
                "💰 **قیمت لحظه‌ای**\n\nکافی است تایپ کنی:\n\n"
                "`.طلا` · `.تتر` · `.ترون` · `.تون` · `.بیت کوین` · `.اتریوم`\n\n"
@@ -8212,8 +8232,9 @@ HELPER_TOPICS_EN = {
               "🛠 **Tools**\n\n`.ردیاب روشن/خاموش` · `.پینگ` · `.ریستارت`\n\n"
               "**Reply:** `.حذف 10` · `.بلاک` · `.آنبلاک` · `.ایدی` · `.سنجاق`"),
     "games": ("🎮 Games",
-              "🎮 **Guaranteed Games**\n\n`.تاس` → 6\n`.دارت` → bullseye\n"
-              "`.بسکتبال` → 3-point\n`.فوتبال` → goal\n`.اسلات` → 777"),
+              "🎮 **Guaranteed Games**\n\n`.تاس 6` → 6 (`.تاس 1` → 1)\n"
+              "`.دارت` → bullseye · `.بسکتبال` → 3-point\n"
+              "`.فوتبال` → goal · `.اسلات` → 777 · `.اسلات لیمو` → lemon"),
     "crypto": ("💰 Prices", "💰 **Live Prices**\n\nSend: `.طلا` · `.تتر` · `.ترون` · `.تون` · `.بیت کوین`"),
     "copy": ("📋 Copy",
              "📋 **Copy & Save**\n\n`.کپی [لینک]` — fetch a message by link\n\n"
@@ -8252,11 +8273,11 @@ HELPER_TRIGGERS = {".پنل", ".راهنما"}  # فقط با نقطه — بد�
 # متن زیر کپشن کارت پنل است؛ نام و آیدی عددی کاربر بالای آن می‌آید و
 # هیچ پاراگراف راهنما/پشتیبانی دیگری به پیام پنل اضافه نمی‌شود.
 HELPER_HOME_FA = (
-    "پنل مدیریت CiaNet Self ᵥ₁.₂\n"
+    "پنل مدیریت CiaNet Self ᵛ¹ˑ³\n"
     "گزینه‌های زیر را انتخاب بکن"
 )
 HELPER_HOME_EN = (
-    "CiaNet Self ᵥ₁.₂ Management Panel\n"
+    "CiaNet Self ᵛ¹ˑ³ Management Panel\n"
     "Choose an option below"
 )
 
@@ -8510,7 +8531,7 @@ DEBUG = os.environ.get("DEBUG", "").strip() == "1"
 # اجراست (مثلاً هنگام گزارش باگ، می‌توان از کاربر خواست این عدد را در
 # ابتدای لاگ اجرا چک کند تا مطمئن شد فایل صحیح deploy شده و __pycache__
 # قدیمی اجرا نمی‌شود).
-BUILD_VERSION = "CiaNet Self ᵥ₁.₂"
+BUILD_VERSION = "CiaNet Self ᵛ¹ˑ³"
 
 # ══════════════════════════════════════════════════════════════════
 #  PATCH (v2.4.0): سیستم چندزبانه (i18n)
@@ -10497,7 +10518,7 @@ _FONT_DIGITS: dict = {
     # هر رقم سه کدپوینت است (رقم + VS16 + enclosing keycap)؛
     # apply_font این را جداگانه مدیریت می‌کند.
     "keycap": [d + "\ufe0f\u20e3" for d in "0123456789"],
-    "segmented": "🯰🯱🯲🯳🯴🯵🯶🯷🯸🯹",
+    "segmented": "０１２３４５６７８９",  # segmented Unicode = tofu on Android
 }
 FONT_FA: dict = {
     "bold": "بولد",
@@ -10598,6 +10619,43 @@ _DICE_MAP: dict = {
 # تشخیص برنده) وجود دارد.
 _DICE_SAFETY_CEILING = 3600  # ثانیه (۱ ساعت) — عملاً هرگز به این نمی‌رسد
 
+# مقدار اسلات تلگرام (۱ تا ۶۴): سه نماد یکسان —
+# BAR=1، انگور=22، لیمو=43، 777=64 (جکپات).
+_SLOT_TARGETS = {
+    "777": 64, "هفت": 64, "7": 64, "۷۷۷": 64,
+    "لیمو": 43, "🍋": 43, "lemon": 43,
+    "انگور": 22, "🍇": 22, "grape": 22,
+    "بار": 1, "bar": 1, "BAR": 1,
+}
+_FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def parse_dice_target(text):
+    """«تاس 6» / «اسلات لیمو» / «اسلات» → (نام بازی, مقدار هدف) یا None.
+
+    بدون آرگومان هدف همان بیشینه است (تاس ۶، اسلات ۷۷۷). آرگومان
+    عددی تاس/دارت/بولینگ ۱..۶ و بسکتبال/فوتبال ۱..۵ است؛ اسلات
+    نماد می‌گیرد (لیمو/انگور/بار/777 یا ایموجی همان نماد).
+    """
+    parts = str(text or "").replace("‌", " ").split()
+    if not parts or parts[0] not in _DICE_MAP:
+        return None
+    name = parts[0]
+    _emoji, max_val = _DICE_MAP[name]
+    if len(parts) == 1:
+        return name, max_val
+    if len(parts) > 2:
+        return None
+    arg = parts[1].translate(_FA_DIGITS)
+    if name == "اسلات":
+        target = _SLOT_TARGETS.get(arg) or _SLOT_TARGETS.get(parts[1])
+        return (name, target) if target else None
+    if arg.isdigit():
+        value = int(arg)
+        if 1 <= value <= max_val:
+            return name, value
+    return None
+
 
 # ══════════════════════════════════════════════════════════
 #  قیمت لحظه‌ای ارز و طلا
@@ -10608,7 +10666,23 @@ _PRICE_MAP: dict = {
     "اتریوم": ("ethereum", "ETHUSDT", "ETHUSDT", "ETH", "Ξ", "eth"),
     "تتر": ("tether", "USDCUSDT", "USDCUSDT", "USDT", "💵", "usdt"),
     "تون": ("the-open-network", "TONUSDT", "TONUSDT", "TON", "💎", "ton"),
+    "تون‌کوین": ("the-open-network", "TONUSDT", "TONUSDT", "TON", "💎", "ton"),
+    "گرام": ("the-open-network", "TONUSDT", "TONUSDT", "TON", "💎", "ton"),
     "ترون": ("tron", "TRXUSDT", "TRXUSDT", "TRX", "🔴", "trx"),
+    "بایننس‌کوین": ("binancecoin", "BNBUSDT", "BNBUSDT", "BNB", "🟡", "bnb"),
+    "بایننس کوین": ("binancecoin", "BNBUSDT", "BNBUSDT", "BNB", "🟡", "bnb"),
+    "سولانا": ("solana", "SOLUSDT", "SOLUSDT", "SOL", "🟣", "sol"),
+    "ریپل": ("ripple", "XRPUSDT", "XRPUSDT", "XRP", "✖️", "xrp"),
+    "دوج‌کوین": ("dogecoin", "DOGEUSDT", "DOGEUSDT", "DOGE", "🐕", "doge"),
+    "دوج کوین": ("dogecoin", "DOGEUSDT", "DOGEUSDT", "DOGE", "🐕", "doge"),
+    "کاردانو": ("cardano", "ADAUSDT", "ADAUSDT", "ADA", "🔵", "ada"),
+    "لایت‌کوین": ("litecoin", "LTCUSDT", "LTCUSDT", "LTC", "Ł", "ltc"),
+    "پولکادات": ("polkadot", "DOTUSDT", "DOTUSDT", "DOT", "⚫", "dot"),
+    "چین‌لینک": ("chainlink", "LINKUSDT", "LINKUSDT", "LINK", "🔗", "link"),
+    "آوالانچ": ("avalanche-2", "AVAXUSDT", "AVAXUSDT", "AVAX", "🔺", "avax"),
+    "شیبا": ("shiba-inu", "SHIBUSDT", "SHIBUSDT", "SHIB", "🐕", "shib"),
+    "نات‌کوین": ("notcoin", "NOTUSDT", "NOTUSDT", "NOT", "⬛", "not"),
+    "طلای دیجیتال": ("tether-gold", "XAUTUSDT", "XAUTUSDT", "XAUT", "🥇", "xaut"),
 }
 
 
@@ -10648,7 +10722,7 @@ async def _price_http_get_bytes(url: str, timeout: int = 8):
 
     def _fetch():
         req = _ur.Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.2)",
+            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.3)",
             "Accept": "image/png,image/jpeg,*/*",
         })
         with _ur.urlopen(req, timeout=timeout) as r:
@@ -10760,6 +10834,123 @@ async def get_coin_logo_bytes(symbol: str):
     return logo
 
 
+
+def _price_num(value):
+    """عدد از متن قیمت (ارقام فارسی/انگلیسی) یا None."""
+    import re as _re
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    txt = str(value).translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+    m = _re.search(r"-?[\d,]*\.?\d+", txt.replace(",", ""))
+    try:
+        return float(m.group(0)) if m else None
+    except Exception:
+        return None
+
+
+def _en_price(value, dec=None):
+    """قیمت با ارقام انگلیسی یکدست و جداکننده هزارگان."""
+    n = _price_num(value)
+    if n is None:
+        return "—"
+    if dec is None:
+        dec = 0 if abs(n) >= 100 else (2 if abs(n) >= 10 else 4)
+    return f"{n:,.{dec}f}"
+
+
+def format_price_caption(title, rows, candles=None, when=None):
+    """کپشن جدولی قیمت (قالب نمونه، برند CiaNet): جدول مونواسپیس
+    تومان/افغانی/دلار + آمار ۲۴ ساعته تغییر/سقف/کف/حجم + تاریخ شمسی
+    و ساعت، همه با ارقام انگلیسی یکدست. سقف/کف از ردیف‌ها یا از
+    ۲۴ کندل ساعتی آخر (داده واقعی) می‌آید؛ داده ساختگی ساخته نمی‌شود.
+    """
+    sym = str(title or "").strip().upper()
+    fa_names = {"BTC": "بیت‌کوین", "ETH": "اتریوم", "USDT": "تتر",
+                "TON": "تون‌کوین", "TRX": "ترون", "GOLD": "طلا",
+                "USD": "دلار آمریکا", "BNB": "بایننس‌کوین",
+                "SOL": "سولانا", "DOGE": "دوج‌کوین", "XRP": "ریپل",
+                "LTC": "لایت‌کوین", "NOT": "نات‌کوین", "PAXG": "طلای دیجیتال",
+                "ADA": "کاردانو", "DOT": "پولکادات", "LINK": "چین‌لینک",
+                "AVAX": "آوالانچ", "SHIB": "شیبا", "XAUT": "طلای دیجیتال"}
+    usd = toman = afn = change = vol = high = low = None
+    extra = []
+    for label, value in list(rows or []):
+        label, value = str(label), str(value)
+        if "سقف" in label or "high" in label.lower():
+            high = _price_num(value)
+        elif "کف" in label or "low" in label.lower():
+            low = _price_num(value)
+        elif "دلار" in label and usd is None and "(" not in label:
+            usd = _price_num(value)
+        elif "تومان" in label and toman is None and "(" not in label:
+            toman = _price_num(value)
+        elif "افغانی" in label and afn is None and "(" not in label:
+            afn = _price_num(value)
+        elif "تغییر" in label:
+            change = _price_num(value)
+        elif "حجم" in label:
+            vol = value
+        elif "ساعت" in label:
+            continue
+        else:
+            extra.append((label, value))
+    data = []
+    for c in (candles or [])[-24:]:
+        try:
+            data.append((float(c[1]), float(c[2])))
+        except Exception:
+            continue
+    if data:
+        if high is None:
+            high = max(h for h, _l in data)
+        if low is None:
+            low = min(l for _h, l in data)
+    # سقف/کف دلاری کندل‌ها به تومان هم تبدیل می‌شود (نرخ جاری)
+    rate = (toman / usd) if (toman and usd) else None
+    when = when or iran_now()
+    try:
+        stamp = f"{when.strftime('%H:%M:%S')} | {jalali_date(when, persian_digits=False)}"
+    except Exception:
+        stamp = ""
+    head_name = fa_names.get(sym, str(title or "").strip())
+    lines = [f"**{head_name}**" + (f" ({sym})" if sym and head_name != sym else "")]
+    table = []
+    if toman is not None:
+        table.append(("قیمت تومان", _en_price(toman, 0) + " تومان"))
+    if afn is not None:
+        table.append(("قیمت افغانی", _en_price(afn, 0 if afn >= 100 else 2) + " افغانی"))
+    if usd is not None:
+        table.append(("قیمت دلار", "$" + _en_price(usd)))
+    for label, value in extra[:6]:
+        table.append((label, str(value).translate(
+            str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))))
+    if change is not None or high is not None or low is not None or vol:
+        table.append(("", ""))
+        table.append(("آمار 24 ساعته", ""))
+        if change is not None:
+            table.append(("تغییرات", f"{change:+.2f}%"))
+        if high is not None:
+            table.append(("سقف", ("$" + _en_price(high)) +
+                          (f" | {_en_price(high * rate, 0)} تومان" if rate else "")))
+        if low is not None:
+            table.append(("کف", ("$" + _en_price(low)) +
+                          (f" | {_en_price(low * rate, 0)} تومان" if rate else "")))
+        if vol:
+            table.append(("حجم معاملات", str(vol).translate(
+                str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))))
+    if table:
+        width = max(len(k) for k, _v in table)
+        body = "\n".join(
+            (f"{k:<{width}} | {v}" if v else k) for k, v in table)
+        lines.append("```text\n" + body + "\n```")
+    if stamp:
+        lines.append(f"🕒 {stamp}")
+    lines.append("@CiaNet_Self_bot")
+    return "\n".join(lines)
+
+
 def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
                             candles=None):
     """کارت عکس قیمت کندل‌استیک (۱۲۸۰×۷۲۰) — نمونه GRAM، نسخه تیره.
@@ -10788,6 +10979,7 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
                     "SHIB": "شیبا", "PAXG": "طلای دیجیتال"}
         # ── استخراج مقادیر از rows ──
         usd_s = toman_s = afn_s = change_s = vol_s = time_s = ""
+        high_s = low_s = ""
         extra = []
         for label, value in list(rows or []):
             label, value = str(label), str(value)
@@ -10801,6 +10993,10 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
                 afn_s = value.replace(" افغانی", "")
             elif "تغییر" in label:
                 change_s = value
+            elif "سقف" in label:
+                high_s = value
+            elif "کف" in label:
+                low_s = value
             elif "حجم" in label:
                 vol_s = value
             elif "ساعت" in label:
@@ -10815,18 +11011,18 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
         # ── پس‌زمینه تیره خنثی + پنل شیشه‌ای ──
         grad = Image.new("RGB", (1, H))
         for y in range(H):
-            v = int(5 + 13 * (y / H))
-            grad.putpixel((0, y), (v, v, v + 3))
+            v = 0  # پس‌زمینه سیاه خالص (نمونه کاربر)
+            grad.putpixel((0, y), (v, v, v + 2))
         img = grad.resize((W, H)).convert("RGBA")
         glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         gd = ImageDraw.Draw(glow)
-        gd.ellipse((-260, -300, 380, 340), fill=tuple(accent) + (36,))
-        gd.ellipse((940, 420, 1460, 940), fill=(255, 255, 255, 20))
+        gd.ellipse((-260, -300, 380, 340), fill=tuple(accent) + (0,))
+        gd.ellipse((940, 420, 1460, 940), fill=(255, 255, 255, 0))
         img = Image.alpha_composite(img, glow.filter(ImageFilter.GaussianBlur(90)))
         panel = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         pd = ImageDraw.Draw(panel)
         pd.rounded_rectangle((36, 36, W - 36, H - 36), radius=34,
-                             fill=(17, 17, 21, 226),
+                             fill=(5, 5, 8, 242),
                              outline=(255, 255, 255, 56), width=2)
         img = Image.alpha_composite(img, panel)
         draw = ImageDraw.Draw(img)
@@ -10917,10 +11113,31 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
                                    outline=(255, 255, 255, 64), width=2)
             draw.text((W - 72 - pw / 2, 112), pair, font=pf,
                       fill=white, anchor="mm")
-        # ── قیمت بزرگ دلار + قرص تغییر ──
-        price_txt = usd_s or "—"
-        draw.text((72, 186), price_txt, font=_fit(price_txt, 760, 104),
-                  fill=white, anchor="la")
+        # ── سقف/کف زیر نام (مثل نمونه) از ردیف یا ۲۴ کندل آخر ──
+        _hl_data = []
+        for _c in (candles or [])[-24:]:
+            try:
+                _hl_data.append((float(_c[1]), float(_c[2])))
+            except Exception:
+                continue
+        _hi_n = _price_num(high_s) or (max(h for h, _l in _hl_data) if _hl_data else None)
+        _lo_n = _price_num(low_s) or (min(l for _h, l in _hl_data) if _hl_data else None)
+        if _hi_n and _lo_n:
+            _hl = f"H: {_en_price(_hi_n)}  •  L: {_en_price(_lo_n)}"
+            draw.text((cx + r + 26, cy + 62), _hl, font=_font(24, bold=False),
+                      fill=muted, anchor="la")
+        # ── قیمت بزرگ: تومان (مثل نمونه) وگرنه دلار + قرص تغییر ──
+        _toman_n = _price_num(toman_s)
+        if _toman_n:
+            price_txt = _en_price(_toman_n, 0)
+            _pf = _fit(price_txt, 820, 112)
+            draw.text((72, 186), price_txt, font=_pf, fill=white, anchor="la")
+            draw.text((72 + draw.textlength(price_txt, font=_pf) + 18, 238),
+                      "IRT", font=_font(44), fill=(45, 212, 191, 255), anchor="la")
+        else:
+            price_txt = usd_s or "—"
+            draw.text((72, 186), price_txt, font=_fit(price_txt, 760, 104),
+                      fill=white, anchor="la")
         if change_s:
             up = not change_s.strip().startswith("-")
             col = green if up else red
@@ -10937,7 +11154,9 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
         # سمت راست، مقدار چپِ آن با فاصله — تا مثل قبل به هم نچسبند
         # و ترتیب خواندن راست‌به‌چپ درست بماند («تومان 294,619»).
         segments = []
-        if toman_s:
+        if _toman_n and usd_s:
+            segments.append(("دلار", usd_s))
+        elif toman_s:
             segments.append(("تومان", toman_s))
         if afn_s:
             segments.append(("افغانی", afn_s))
@@ -11067,20 +11286,25 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
         # ── پایین: یوزرنیم + برند/ساعت ──
         draw.text((72, 646), "@CiaNet_Self_bot", font=_font(27),
                   fill=tuple(accent) + (255,), anchor="la")
-        # نسخه ᵥ₁.₂ دستی رسم می‌شود چون فونت وزیرمتن گلیف ᵥ₁₂ ندارد
+        # نسخه ᵛ¹ˑ³ دستی رسم می‌شود چون فونت وزیرمتن گلیف ᵥ₁₂ ندارد
         # و خالی چاپ می‌شد؛ v و ارقام کوچک و پایین‌تر کشیده می‌شوند.
         _bf, _vf = _font(25, bold=False), _font(17, bold=False)
-        _time_part = f"  ·  {time_s}" if time_s else ""
+        try:
+            _stamp = iran_now()
+            _date_s = jalali_date(_stamp, persian_digits=False)
+            _time_part = f"  ·  {time_s or _stamp.strftime('%H:%M:%S')}  |  {_date_s}"
+        except Exception:
+            _time_part = f"  ·  {time_s}" if time_s else ""
         _tw = draw.textlength(_time_part, font=_bf) if _time_part else 0
         _brand = "CiaNet Self "
         _bw2 = draw.textlength(_brand, font=_bf)
-        _vw = draw.textlength("v1.2", font=_vf)
+        _vw = draw.textlength("v1.3", font=_vf)
         _rx = W - 72
         if _time_part:
             draw.text((_rx, 646), _time_part, font=_bf, fill=muted,
                       anchor="ra")
             _rx -= _tw
-        draw.text((_rx - _vw, 660), "v1.2", font=_vf, fill=muted,
+        draw.text((_rx - _vw, 660), "v1.3", font=_vf, fill=muted,
                   anchor="la")
         draw.text((_rx - _vw - _bw2, 646), _brand, font=_bf, fill=muted,
                   anchor="la")
@@ -13080,6 +13304,7 @@ __all__ = [
     'DEFAULT_CARD_NUMBER',
     'DOWNLOADS_DIR',
     'ENEMY_REPLIES', 'render_price_card_bytes', 'fetch_price_candles',
+    'format_price_caption',
     'FEATURE_LABELS',
     'FLOOD_RECOVER_GRACE',
     'FONT_CHOICES',

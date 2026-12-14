@@ -134,7 +134,10 @@ assert '"unofficial_warning"' not in panel_src
 assert "go(needsActivation() ? 'login' : 'home')" in app_js
 assert "if (needsActivation() && SELF_PAGES[prev]) prev = 'login'" in app_js
 assert "connectionMode: 1" in app_js and "twoFa: 1" in app_js
-assert app_js.count('class="code-box"') == 5
+# Mini App no longer asks phone/code: inactive = locked, activate via bot
+assert 'lgPhone' not in app_js and 'self-login/phone' not in app_js
+assert 'سلف فعال نیست' in app_js and 'از ربات اصلی فعالش کن.' in app_js
+assert 'data-activate' in app_js and "'_bot?start'" in app_js
 assert "initDataUnsafe" in app_js and "self_logged_in: false" in app_js
 
 # backend activation gate (extract + exec the pure helper)

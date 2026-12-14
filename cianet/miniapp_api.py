@@ -42,9 +42,11 @@ import urllib.request
 
 # ─── Telegram WebApp initData validation ─────────────────────────────
 
-# initData is considered stale after 24h (Telegram recommends checking
-# auth_date; the Mini App itself always sends fresh data).
-INIT_DATA_MAX_AGE_SEC = 24 * 3600
+# initData is considered stale after 7 days. Telegram recommends
+# checking auth_date but sets no maximum; a 24h cut-off rejected real
+# users when the server clock was ahead or Telegram reused a cached
+# WebView session, showing "initData نامعتبر است" for a live login.
+INIT_DATA_MAX_AGE_SEC = 7 * 24 * 3600
 
 
 def validate_init_data(init_data: str, bot_token, max_age_sec=None):
@@ -60,7 +62,7 @@ def validate_init_data(init_data: str, bot_token, max_age_sec=None):
             Mini App can be opened from the main bot or the
             support/helper bot.
         max_age_sec: reject data older than this (auth_date check);
-            None disables the age check. Defaults to 24h.
+            None disables the age check. Defaults to 7 days.
 
     Returns:
         The parsed ``user`` dict (Telegram user object) on success,
@@ -97,29 +99,43 @@ def validate_init_data(init_data: str, bot_token, max_age_sec=None):
     received_hash = data.pop("hash", None)
     if not received_hash:
         return None
-    # Telegram also sends "signature" for third-party validation; it is
-    # not part of the Bot-API hash check and must be excluded too.
-    data.pop("signature", None)
     if max_age_sec is not None:
         try:
             auth_date = int(data.get("auth_date", "0"))
         except (TypeError, ValueError):
             return None
-        if auth_date <= 0 or (time.time() - auth_date) > max_age_sec:
+        age = time.time() - auth_date
+        # Reject stale data; tolerate a server clock up to a day
+        # behind Telegram instead of rejecting every real login.
+        if auth_date <= 0 or age > max_age_sec or age < -86400:
             return None
-    data_check_string = "\n".join(
-        f"{k}={v}" for k, v in sorted(data.items())
-    )
+    # Bot API 8.0+ initData carries "signature" (Ed25519, for
+    # third-party validation). For the bot-token hash check Telegram
+    # includes EVERY field except "hash" — signature stays IN.
+    # Excluding it (the old code) made every modern client fail with
+    # "initData نامعتبر است" and the self look inactive. Accept the
+    # legacy excluded variant too: both still require a valid HMAC
+    # with a real bot token, so neither can be forged.
+    check_variants = []
+    for exclude_signature in (False, True):
+        items = [(k, v) for k, v in pairs if k != "hash"
+                 and not (exclude_signature and k == "signature")]
+        dcs = "\n".join(f"{k}={v}" for k, v in sorted(items))
+        if dcs not in check_variants:
+            check_variants.append(dcs)
     matched = False
     for token in tokens:
         secret_key = hmac.new(
             b"WebAppData", token.encode("utf-8"), hashlib.sha256
         ).digest()
-        computed = hmac.new(
-            secret_key, data_check_string.encode("utf-8"), hashlib.sha256
-        ).hexdigest()
-        if hmac.compare_digest(computed, received_hash):
-            matched = True
+        for data_check_string in check_variants:
+            computed = hmac.new(
+                secret_key, data_check_string.encode("utf-8"),
+                hashlib.sha256).hexdigest()
+            if hmac.compare_digest(computed, received_hash):
+                matched = True
+                break
+        if matched:
             break
     if not matched:
         return None
@@ -1881,7 +1897,7 @@ _CG_IDS = ",".join(c[0] for c in COINS)
 _CG_BY_ID = {c[0]: c for c in COINS}
 
 _MARKET_CACHE = {"ts": 0.0, "data": None}
-_MARKET_TTL_SEC = 60
+_MARKET_TTL_SEC = 15  # بازار زنده: تازه‌سازی واقعی هر ~۱۵ ثانیه
 _USDT_IRR_CACHE = {"ts": 0.0, "rate": None}
 _USD_AFN_CACHE = {"ts": 0.0, "rate": None}
 _HTTP_TIMEOUT_SEC = 10
@@ -2417,9 +2433,65 @@ _WMO_FA = {
 }
 
 
+_KNOWN_CITIES = {
+    "kabul": ("Kabul", "کابل", 34.529, 69.171), "کابل": ("Kabul", "کابل", 34.529, 69.171),
+    "tehran": ("Tehran", "تهران", 35.689, 51.389), "تهران": ("Tehran", "تهران", 35.689, 51.389),
+    "herat": ("Herat", "هرات", 34.352, 62.204), "هرات": ("Herat", "هرات", 34.352, 62.204),
+    "mazar": ("Mazar-i-Sharif", "مزار شریف", 36.709, 67.111),
+    "مزار": ("Mazar-i-Sharif", "مزار شریف", 36.709, 67.111),
+    "مزار شریف": ("Mazar-i-Sharif", "مزار شریف", 36.709, 67.111),
+    "kandahar": ("Kandahar", "قندهار", 31.629, 65.737), "قندهار": ("Kandahar", "قندهار", 31.629, 65.737),
+    "jalalabad": ("Jalalabad", "جلال‌آباد", 34.426, 70.451),
+    "جلال آباد": ("Jalalabad", "جلال‌آباد", 34.426, 70.451),
+    "kunduz": ("Kunduz", "قندوز", 36.728, 68.869), "قندوز": ("Kunduz", "قندوز", 36.728, 68.869),
+    "mashhad": ("Mashhad", "مشهد", 36.260, 59.616), "مشهد": ("Mashhad", "مشهد", 36.260, 59.616),
+    "isfahan": ("Isfahan", "اصفهان", 32.654, 51.668), "اصفهان": ("Isfahan", "اصفهان", 32.654, 51.668),
+    "shiraz": ("Shiraz", "شیراز", 29.592, 52.583), "شیراز": ("Shiraz", "شیراز", 29.592, 52.583),
+    "tabriz": ("Tabriz", "تبریز", 38.080, 46.292), "تبریز": ("Tabriz", "تبریز", 38.080, 46.292),
+}
+
+
+def _weather_wttr(lat, lon, name_en="", name_fa="", country=""):
+    """Fallback wttr.in وقتی Open-Meteo جواب نمی‌دهد."""
+    d = _http_get_json(
+        f"https://wttr.in/{float(lat)},{float(lon)}?format=j1")
+    cur = ((d or {}).get("current_condition") or [{}])[0]
+    if not cur:
+        return None
+    forecast = []
+    for day in (d.get("weather") or [])[:5]:
+        forecast.append({
+            "date": day.get("date"), "code": None, "condition": "",
+            "icon": "🌤️", "desc_fa": "",
+            "max_c": _safe_float(day.get("maxtempC")),
+            "min_c": _safe_float(day.get("mintempC")),
+            "rain_pct": None})
+    desc = ((cur.get("weatherDesc") or [{}])[0].get("value") or "")
+    return {
+        "name_en": name_en, "name_fa": name_fa or name_en,
+        "country": country, "lat": float(lat), "lon": float(lon),
+        "temp_c": _safe_float(cur.get("temp_C")),
+        "feels_c": _safe_float(cur.get("FeelsLikeC")),
+        "humidity": _safe_float(cur.get("humidity")),
+        "wind_kmh": _safe_float(cur.get("windspeedKmph")),
+        "is_day": 1, "code": None, "condition": desc,
+        "icon": "🌤️", "desc_fa": desc, "time": cur.get("observation_time"),
+        "forecast": forecast, "source": "wttr",
+    }
+
+
 def _weather_for(lat, lon, name_en="", name_fa="", country=""):
-    """Current weather + 5-day forecast for one coordinate pair
-    (Open-Meteo, free, no key). Returns a city dict or None."""
+    """آب‌وهوای فعلی + پیش‌بینی ۵ روزه؛ Open-Meteo اول، wttr.in جایگزین."""
+    try:
+        city = _weather_openmeteo(lat, lon, name_en, name_fa, country)
+        if city:
+            return city
+    except Exception:
+        pass
+    return _weather_wttr(lat, lon, name_en, name_fa, country)
+
+
+def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
     d = _http_get_json(
         "https://api.open-meteo.com/v1/forecast"
         f"?latitude={float(lat)}&longitude={float(lon)}"
@@ -2503,13 +2575,25 @@ def search_cities(query, count=8):
     q = str(query or "").strip()
     if len(q) < 2:
         return []
-    try:
-        d = _http_get_json(
-            "https://geocoding-api.open-meteo.com/v1/search?name="
-            + urllib.parse.quote(q)
-            + f"&count={int(count)}&language=fa&format=json")
-    except Exception:
-        return []
+    known = _KNOWN_CITIES.get(q.lower()) or _KNOWN_CITIES.get(q)
+    head = []
+    if known:
+        head = [{"name": known[0], "name_fa": known[1], "country": "",
+                 "country_code": "", "admin1": "",
+                 "lat": known[2], "lon": known[3], "timezone": ""}]
+    d = None
+    for lang in ("fa", "en"):
+        try:
+            d = _http_get_json(
+                "https://geocoding-api.open-meteo.com/v1/search?name="
+                + urllib.parse.quote(q)
+                + f"&count={int(count)}&language={lang}&format=json")
+            if (d or {}).get("results"):
+                break
+        except Exception:
+            d = None
+    if not d:
+        return head
     out = []
     for r in (d or {}).get("results") or []:
         try:
@@ -2524,7 +2608,9 @@ def search_cities(query, count=8):
             })
         except (KeyError, TypeError, ValueError):
             continue
-    return out
+    seen = {(round(x["lat"], 2), round(x["lon"], 2)) for x in head}
+    return head + [x for x in out
+                   if (round(x["lat"], 2), round(x["lon"], 2)) not in seen]
 
 
 def fetch_weather_at(lat, lon, name=""):
@@ -3379,3 +3465,47 @@ def claim_any_reporter_request(db_path):
     claimed = _reporter_row(row)
     claimed["status"] = "running"
     return claimed
+
+
+def format_login_at(epoch):
+    """تاریخ/ساعت لاگین سلف: شمسی + ساعت 12 ساعته با ارقام انگلیسی،
+    مثل «6:45:20 عصر | 1405/09/22». None اگر زمان نامعتبر باشد."""
+    try:
+        ts = int(epoch)
+        if ts <= 0:
+            return None
+        from datetime import datetime, timedelta, timezone
+        # کابل UTC+4:30
+        dt = datetime.fromtimestamp(
+            ts, tz=timezone(timedelta(hours=4, minutes=30)))
+        from cianet.core import jalali_date
+        hour12 = dt.hour % 12 or 12
+        period = "صبح" if dt.hour < 12 else ("ظهر" if dt.hour == 12 else "عصر")
+        if dt.hour >= 19:
+            period = "شب"
+        return (f"{hour12}:{dt.minute:02d}:{dt.second:02d} {period} | "
+                f"{jalali_date(dt, persian_digits=False)}")
+    except Exception:
+        return None
+
+
+def admin_login_info(cfg):
+    """{user_id: (login_phone, activated_at)} از اکانت‌های سلف config.
+
+    شماره همان شماره‌ای است که کاربر هنگام فعال‌سازی سلف داده؛ فقط
+    برای پنل ادمین استفاده می‌شود و به کاربر عادی داده نمی‌شود."""
+    out = {}
+    for acc in (cfg or {}).values():
+        if not isinstance(acc, dict):
+            continue
+        phone = acc.get("phone")
+        activated = acc.get("activated_at")
+        for key in ("tg_user_id", "user_id", "owner_user_id"):
+            try:
+                uid = int(acc.get(key))
+            except (TypeError, ValueError):
+                continue
+            prev = out.get(uid)
+            if prev is None or (activated or 0) >= (prev[1] or 0):
+                out[uid] = (phone, activated)
+    return out
