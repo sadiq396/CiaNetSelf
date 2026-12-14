@@ -17,11 +17,8 @@
 | `ADMIN_BOT_TOKEN` / `HELPER_BOT_TOKEN` | توکن ربات اصلی و پشتیبانی از BotFather |
 | `HELPER_BOT_USERNAME` | یوزرنیم ربات پشتیبانی |
 | `ADMIN_ID` | آیدی عددی تلگرام ادمین |
-| `PANEL_ADMIN_USER` / `PANEL_ADMIN_PASS_HASH` | ورود پنل وب (هش bcrypt) |
-| `PANEL_SESSION_SECRET` | رشتهٔ تصادفی طولانی |
 | `PANEL_URL` | دامنهٔ HTTPS سرویس، مثل `https://your-app.up.railway.app` |
 | `PANEL_CORS_ORIGINS` | همان دامنه |
-| `PANEL_COOKIE_SECURE` | `1` |
 | `SELFBOT_DATA_DIR` | `/data` |
 
 `PORT` را Railway خودش می‌دهد؛ پنل روی همان پورت گوش می‌دهد. دستی تنظیمش نکن.

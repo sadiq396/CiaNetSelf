@@ -42,6 +42,21 @@ def _pil():
     return Image, ImageDraw, ImageFont
 
 
+def _fa_len(draw, text, font) -> float:
+    """عرض متن (فارسی/لاتین) همان‌طور که با fa_text رسم می‌شود."""
+    from cianet.fa_text import fa_textlength
+    return fa_textlength(draw, text, font)
+
+
+def _draw_fa(draw, xy, text, font, fill, anchor="ma"):
+    """رسم متن کارت پروفایل با شکل‌دهی درست فارسی (fa_text)."""
+    if any("\u0600" <= ch <= "\u06ff" for ch in str(text)):
+        from cianet.fa_text import draw_fa
+        draw_fa(draw, xy, text, font, fill, anchor=anchor)
+    else:
+        draw.text(xy, str(text), font=font, fill=fill, anchor=anchor)
+
+
 def _load_font(ImageFont, size: int, bold: bool = False):
     """DejaVuSans اگر روی سیستم باشد، وگرنه فونت پیش‌فرض PIL. هرگز کرش نمی‌کند."""
     bundled = (_BUNDLED_BOLD,) if bold else (_BUNDLED_REGULAR, _BUNDLED_BOLD)
@@ -53,7 +68,8 @@ def _load_font(ImageFont, size: int, bold: bool = False):
     for path in candidates:
         try:
             if os.path.exists(path):
-                return ImageFont.truetype(path, size)
+                from cianet.fa_text import fa_font
+                return fa_font(path, size)
         except Exception:
             continue
     try:
@@ -69,12 +85,12 @@ def _fit_font(Image, ImageDraw, ImageFont, text: str, max_width: int, start_size
     font = _load_font(ImageFont, size, bold=bold)
     probe = Image.new("RGB", (8, 8))
     draw = ImageDraw.Draw(probe)
-    while size > 12 and draw.textlength(text, font=font) > max_width:
+    while size > 12 and _fa_len(draw, text, font) > max_width:
         size -= 2
         font = _load_font(ImageFont, size, bold=bold)
-    if draw.textlength(text, font=font) > max_width and len(text) > 3:
+    if _fa_len(draw, text, font) > max_width and len(text) > 3:
         text = text[: max(3, len(text) - 3)] + "…"
-        while size > 12 and draw.textlength(text, font=font) > max_width:
+        while size > 12 and _fa_len(draw, text, font) > max_width:
             size -= 2
             font = _load_font(ImageFont, size, bold=bold)
     return font, text
@@ -136,13 +152,8 @@ def _gradient_circle(Image, ImageDraw, size: int, letter: str):
 
         draw = ImageDraw.Draw(img)
         font = _load_font(_IF, int(size * 0.5), bold=True)
-        draw.text(
-            (size / 2, size / 2),
-            letter,
-            font=font,
-            fill=(255, 255, 255, 255),
-            anchor="mm",
-        )
+        _draw_fa(draw, (size / 2, size / 2), letter, font,
+                 (255, 255, 255, 255), anchor="mm")
     return img
 
 
@@ -153,8 +164,8 @@ def _draw_centered_text(Image, draw, ImageDraw, ImageFont, cx: float, y: float, 
         return y
     font, text = _fit_font(Image, ImageDraw, ImageFont, text, max_width, size, bold=bold)
     # سایه
-    draw.text((cx + 2, y + 2), text, font=font, fill=(0, 0, 0, 200), anchor="ma")
-    draw.text((cx, y), text, font=font, fill=fill, anchor="ma")
+    _draw_fa(draw, (cx + 2, y + 2), text, font, (0, 0, 0, 200), anchor="ma")
+    _draw_fa(draw, (cx, y), text, font, fill, anchor="ma")
     try:
         height = font.getbbox(text)[3]
     except Exception:
@@ -165,10 +176,11 @@ def _draw_centered_text(Image, draw, ImageDraw, ImageFont, cx: float, y: float, 
 def _text_size(draw, text, font):
     """(عرض، ارتفاع) متن با فونت داده‌شده."""
     try:
-        box = draw.textbbox((0, 0), text, font=font)
-        return box[2] - box[0], box[3] - box[1]
+        from cianet.fa_text import shape_fa
+        box = draw.textbbox((0, 0), shape_fa(text), font=font)
+        return int(_fa_len(draw, text, font)), box[3] - box[1]
     except Exception:
-        return int(draw.textlength(text, font=font)), getattr(font, "size", 20)
+        return int(_fa_len(draw, text, font)), getattr(font, "size", 20)
 
 
 def _compose_premium_text(Image, ImageDraw, ImageFont, frame, cx, top_y,
@@ -255,8 +267,8 @@ def _compose_premium_text(Image, ImageDraw, ImageFont, frame, cx, top_y,
                 radius=int((th + chip_pad_y * 2) / 2),
                 fill=(255, 255, 255, 34), outline=(255, 255, 255, 120), width=2)
         # سایه‌ی متن + خود متن (وسط‌چین)
-        draw.text((cx + 2, y + 2), txt, font=font, fill=(0, 0, 0, 190), anchor="ma")
-        draw.text((cx, y), txt, font=font, fill=fill, anchor="ma")
+        _draw_fa(draw, (cx + 2, y + 2), txt, font, (0, 0, 0, 190), anchor="ma")
+        _draw_fa(draw, (cx, y), txt, font, fill, anchor="ma")
         y += th + gap
     frame.alpha_composite(text_layer)
 
@@ -345,6 +357,29 @@ def _compose(frame_path, photo, name, username, user_id, out_path,
         os.makedirs(out_dir, exist_ok=True)
     frame.convert("RGB").save(out_path)
     return out_path
+
+
+def panel_display_name(first_name=None, last_name=None) -> str:
+    """نام نمایشی کپشن پنل؛ یوزرنیم عمداً در کپشن نمی‌آید."""
+    name = " ".join(
+        str(part).strip() for part in (first_name, last_name)
+        if part and str(part).strip()
+    )
+    return name or "کاربر"
+
+
+def build_panel_caption(name, user_id) -> str:
+    """کپشن دقیق پیام واحد `.پنل`.
+
+    فقط نام و آیدی عددی در بالا و دو خط ثابت پنل زیر آن؛ هیچ متن
+    راهنما/پشتیبانی دیگری به پیام پنل چسبانده نمی‌شود.
+    """
+    display_name = str(name or "").strip() or "کاربر"
+    return (
+        f"{display_name} • {user_id}\n\n"
+        "پنل مدیریت CiaNet Self ᵛ¹ˑ³\n"
+        "گزینه‌های زیر را انتخاب بکن"
+    )
 
 
 def build_welcome_card(frame_path, photo_path_or_bytes_or_None, name, username,

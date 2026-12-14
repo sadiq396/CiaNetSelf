@@ -4,9 +4,9 @@
 هسته‌ی مشترک CiaNet Self.
 
 این ماژول بخشی از بسته‌ی CiaNet Self است و تنظیمات مشترک، دسترسی به
-دیتابیس‌ها، وضعیت حساب‌ها و توابع پایه را در اختیار ربات‌ها و پنل وب
+دیتابیس‌ها، وضعیت حساب‌ها و توابع پایه را در اختیار ربات‌ها و مینی‌اپ
 قرار می‌دهد. نقطه‌ی اجرای برنامه main.py است؛ ساختار پکیج cianet/ و
-مسیرهای پنل وب باید هنگام بسته‌بندی حفظ شوند.
+مسیرهای مینی‌اپ باید هنگام بسته‌بندی حفظ شوند.
 
 ربات راهنما/پشتیبانی از توکن مستقل خودش استفاده می‌کند تا polling ربات
 اصلی با آن تداخل نکند.
@@ -1467,7 +1467,7 @@ def init_db() -> None:
         except Exception:
             pass  # ستون از قبل وجود داره
 
-        # عکس تیکت (𝒗₁.₁): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
+        # عکس تیکت (ᵛ¹ˑ³): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
         # دیسکِ داده می‌ماند و مسیر نسبی‌اش این‌جا ثبت می‌شود.
         for _col in ("photo_path", "photo_name", "photo_mime"):
             try:
@@ -1549,7 +1549,7 @@ def init_db() -> None:
                       f"{type(_e).__name__}: {_e}")
             else:
                 time.sleep(1.0)
-    # پرداخت کریپتویی (𝒗₁.₁): جدول‌های کیف پول/فاکتور کریپتو + ستون
+    # پرداخت کریپتویی (ᵛ¹ˑ³): جدول‌های کیف پول/فاکتور کریپتو + ستون
     # pricing.price_usdt + مهاجرت کیف پول TRC20 قدیمی. best-effort مثل
     # بقیه‌ی ensureها؛ خود ماژول هم در هر استفاده ensure می‌کند.
     try:
@@ -1557,7 +1557,7 @@ def init_db() -> None:
         ensure_crypto_tables(DB_PATH)
     except Exception as _e:
         print(f"⚠️ [init_db] ensure_crypto_tables failed: {type(_e).__name__}: {_e}")
-    # کدهای ردیم اشتراک (𝒗₁.₁)
+    # کدهای ردیم اشتراک (ᵛ¹ˑ³)
     try:
         from cianet.redeem import ensure_redeem_tables
         ensure_redeem_tables(DB_PATH)
@@ -1685,9 +1685,19 @@ def get_role(user_id: int, owner_id: int) -> str:
     # هم چک می‌شه (defensive: در زمان تعریفِ تابع OWNER_IDS هنوز موجود
     # نیست ولی در زمان فراخوانی هست — Python late-binding).
     try:
-        _extra_owners = OWNER_IDS
+        _extra_owners = set(OWNER_IDS)
     except NameError:
         _extra_owners = set()
+    # Live env too: a service that imported core before ADMIN_ID /
+    # OWNER_IDS were in its environment captured OWNER_ID=0, which
+    # locked the real admin out of the bot panel (and disagreed with
+    # the Mini App, which reads ADMIN_ID live). Env is the same
+    # authoritative config on every surface.
+    for _raw in (os.environ.get("ADMIN_ID"), os.environ.get("OWNER_IDS")):
+        for _part in str(_raw or "").replace(";", ",").split(","):
+            _part = _part.strip().strip('"').strip("'")
+            if _part.isdigit() and int(_part) > 0:
+                _extra_owners.add(int(_part))
     if user_id == owner_id or (_extra_owners and user_id in _extra_owners):
         return ROLE_OWNER
     with _conn() as c:
@@ -2800,7 +2810,7 @@ def referral_link(bot_username: str, user_id: int) -> str:
 
 def parse_referral_arg(text: str):
     """از «/start ref_12345» آیدیِ دعوت‌کننده را بیرون می‌کشد."""
-    m = re.search(r"/start\s+ref_(\d{3,20})\b", text or "")
+    m = re.search(r"(?i)^/start(?:@[A-Za-z0-9_]+)?\s+ref_(\d{3,20})\b", text or "")
     return int(m.group(1)) if m else None
 
 
@@ -7235,7 +7245,7 @@ def authorize_sensitive_account_action(actor_id: int, account_tag: str):
         # نتواند از دستگاه جدیدی لاگین کند.OWNER فقط می‌تواند login_guard
         # را روی اکانت‌های خودش toggle کند. عملیاتِ حساسِ دیگر (مانند
         # disable/enable) همچنان روی همه مجاز است — چون برای disable/enable
-        # مسیر recovery از web panel وجود دارد، ولی login_guard هیچ راه
+        # مسیر recovery از مینی‌اپ وجود دارد، ولی login_guard هیچ راه
         # recovery از داخل ربات ندارد.
         # این restriction فقط برای login_guard:Capability_login_guard
         # applies نیست (چون فقط در _toggle_login_guard چک می‌شود)، ولی
@@ -7368,21 +7378,38 @@ def ticket_message_count(ticket_id: int) -> int:
 
 def add_ticket_message(ticket_id: int, sender_role: str, sender_id: int,
                        text: str = "", photo_path: str = None,
-                       photo_name: str = None, photo_mime: str = None) -> int:
-    """پیام تیکت (متن و/یا عکس). photo_path مسیر نسبی زیر DATA_DIR است."""
+                       photo_name: str = None, photo_mime: str = None,
+                       reply_to_message_id: int = None) -> int:
+    """پیام تیکت (متن و/یا عکس). photo_path مسیر نسبی زیر DATA_DIR است.
+
+    reply_to_message_id یعنی این پاسخ روی همان پیام مشخص کاربر/ادمین
+    در همان تیکت ریپلای شده (نخ گفتگو) — فقط وقتی معتبر است که آن پیام
+    مال همین تیکت باشد؛ وگرنه نادیده گرفته می‌شود تا پاسخ اشتباهی
+    به کاربر دیگری نچسبد."""
     with _conn() as c:
-        # خوددرمانی ستون‌های عکس برای DBهای قدیمی که init_db تازه ندیده‌اند
-        for _col in ("photo_path", "photo_name", "photo_mime"):
+        # خوددرمانی ستون‌های عکس/ریپلای برای DBهای قدیمی
+        for _col, _typ in (("photo_path", "TEXT"), ("photo_name", "TEXT"),
+                           ("photo_mime", "TEXT"),
+                           ("reply_to_message_id", "INTEGER")):
             try:
-                c.execute(f"ALTER TABLE ticket_messages ADD COLUMN {_col} TEXT")
+                c.execute(
+                    f"ALTER TABLE ticket_messages ADD COLUMN {_col} {_typ}")
             except Exception:
                 pass
+        _reply_to = None
+        if reply_to_message_id:
+            _row = c.execute(
+                "SELECT id FROM ticket_messages WHERE id = ? "
+                "AND ticket_id = ?",
+                (int(reply_to_message_id), int(ticket_id))).fetchone()
+            if _row:
+                _reply_to = int(reply_to_message_id)
         cur = c.execute(
             "INSERT INTO ticket_messages (ticket_id, sender_role, sender_id, "
-            "text, photo_path, photo_name, photo_mime, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "text, photo_path, photo_name, photo_mime, reply_to_message_id, "
+            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (ticket_id, sender_role, sender_id, text or "",
-             photo_path, photo_name, photo_mime, _now()),
+             photo_path, photo_name, photo_mime, _reply_to, _now()),
         )
         return cur.lastrowid
 
@@ -7390,7 +7417,7 @@ def add_ticket_message(ticket_id: int, sender_role: str, sender_id: int,
 def list_ticket_messages(ticket_id: int) -> list:
     with _conn() as c:
         rows = c.execute(
-            "SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at", (ticket_id,)
+            "SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY id", (ticket_id,)
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -7422,7 +7449,7 @@ if ADMIN_ID == 0:
     print("\n" + "=" * 60)
     print("🚨 خطای حیاتی: متغیر ADMIN_ID تنظیم نشده!")
     print("🚨 بدون این متغیر، کاربر به‌عنوان ROLE_USER شناخته می‌شه و")
-    print("🚨 منوی OWNER/ADMIN (شامل لایسنس، آپدیت، پنل وب و...) رو نمی‌بینه.")
+    print("🚨 منوی OWNER/ADMIN (شامل لایسنس، آپدیت و...) رو نمی‌بینه.")
     print("🚨 راه‌حل:")
     print("🚨   echo ADMIN_ID=YOUR_TELEGRAM_ID | sudo tee -a /etc/selfbot.env")
     print("🚨   sudo systemctl restart selfbot")
@@ -8094,62 +8121,66 @@ HELPER_SESSION_NAME = "helper_bot"
 HELPER_TOPICS_FA = {
     "time": ("🕐 تایم",
              "🕐 **تایم و بیو**\n\n"
-             "`تایم روشن` / `تایم خاموش`\n`بیو روشن` / `بیو خاموش`\n\n"
+             "`.تایم روشن` / `.تایم خاموش`\n`.بیو روشن` / `.بیو خاموش`\n\n"
              "ساعت و تاریخ را به اسم یا بیوی تو اضافه می‌کند.\n\n"
-             "دستور نقطه‌دار هم کار می‌کند: `.تایم روشن` / `.تایم خاموش`\n"
+             "دستورها فقط با نقطه کار می‌کنند.\n"
              "دکمه‌ی «🕐 ساعت الان» ساعت زنده‌ی کابل/تهران را نشان می‌دهد و\n"
              "صفحه‌ی ساعت در مینی‌اپ دکمه‌ی روشن/خاموش خودش را دارد.\n\n"
              "__فونت‌ها:__ bold · double · sans · sans_bold · mono"),
     "tabchi": ("🔁 تبچی",
                "🔁 **تبچی** (ارسال خودکار تکراری)\n\n"
-               "۱) `تبچی روشن`\n۲) روی پیامِ موردنظر ریپلای کن\n"
-               "۳) `انتخاب تبچی 10`\n\n"
-               "`تبچی زمان [دقیقه]` — تغییر فاصله\n"
-               "`تبچی وضعیت` — دیدن وضعیت\n`تبچی خاموش`\n\n"
+               "۱) `.تبچی روشن`\n۲) روی پیامِ موردنظر ریپلای کن\n"
+               "۳) `.انتخاب تبچی 10`\n\n"
+               "`.تبچی زمان [دقیقه]` — تغییر فاصله\n"
+               "`.تبچی وضعیت` — دیدن وضعیت\n`.تبچی خاموش`\n\n"
                "⏱ فاصله‌ی مجاز: ۵ تا ۱۴۴۰ دقیقه"),
     "mute": ("🔇 سکوت",
              "🔇 **سکوت**\n\n"
-             "`سکوت روشن` / `سکوت خاموش`\n"
+             "`.سکوت روشن` / `.سکوت خاموش`\n"
              "پیام‌های ورودیِ پیوی خودکار حذف می‌شوند.\n\n"
-             "`سکوت پیوی روشن` / `سکوت پیوی خاموش`\n"
+             "`.سکوت پیوی روشن` / `.سکوت پیوی خاموش`\n"
              "فقط برای همان چتی که در آن هستی."),
     "online": ("🟢 آنلاین",
-               "🟢 **آنلاین دائمی**\n\n`آنلاین روشن` / `آنلاین خاموش`\n\n"
+               "🟢 **آنلاین دائمی**\n\n`.آنلاین روشن` / `.آنلاین خاموش`\n\n"
                "اکانتت همیشه آنلاین نشان داده می‌شود."),
     "read": ("✅ تیک",
              "✅ **تیک خودکار**\n\n"
-             "`تیک پیوی روشن` / `تیک پیوی خاموش`\n"
-             "`تیک گروه روشن` / `تیک گروه خاموش`\n"
-             "`تیک کانال روشن` / `تیک کانال خاموش`"),
+             "`.تیک پیوی روشن` / `.تیک پیوی خاموش`\n"
+             "`.تیک گروه روشن` / `.تیک گروه خاموش`\n"
+             "`.تیک کانال روشن` / `.تیک کانال خاموش`"),
     "profile": ("👤 پروفایل",
                 "👤 **پروفایل**\n\n"
-                "`اسم جدید [نام]` — تغییر نام\n`فونت [نام]` — تغییر فونت\n\n"
-                "**عکس پروفایل:** روی یک عکس ریپلای کن و بنویس `عکس پروفایل`\n\n"
+                "`.اسم جدید [نام]` — تغییر نام\n`.فونت [نام]` — تغییر فونت\n\n"
+                "**عکس پروفایل:** روی یک عکس ریپلای کن و بنویس `.عکس پروفایل`\n\n"
                 "__فونت‌ها:__ bold · double · sans · mono · normal"),
     "tools": ("🛠 ابزارها",
               "🛠 **ابزارها — همه‌ی قابلیت‌ها اینجاست**\n\n"
-              "روی «📖 راهنمای کامل» بزن یا یک دسته را انتخاب کن؛\n"
-              "همه‌ی ۶۶ قابلیت با دستور نقطه‌دار و مثال آمده‌اند.\n\n"
+              "روی «📖 راهنما» بزن و یک بخش را انتخاب کن؛ هر بخش جدا و کوتاه می‌آید\n"
+             "و روی هر دستور بزنی کپی می‌شود؛\n"
+              "همه‌ی قابلیت‌ها با دستور نقطه‌دار آمده‌اند.\n\n"
               "**دستورهای سریع:**\n"
-              "`ردیاب روشن` / `ردیاب خاموش` — ذخیره‌ی پیام‌های حذف/ادیت‌شده\n"
-              "`پینگ` — سرعت پاسخ\n`ریستارت` — راه‌اندازی دوباره\n\n"
+              "`.ردیاب روشن` / `.ردیاب خاموش` — ذخیره‌ی پیام‌های حذف/ادیت‌شده\n"
+              "`.پینگ` — سرعت پاسخ\n`.ریستارت` — راه‌اندازی دوباره\n\n"
               "**با ریپلای روی یک پیام:**\n"
-              "`حذف 10` · `دشمن` · `بلاک` · `آنبلاک` · `ایدی` · `مشخصات` · `سنجاق`"),
+              "`.حذف 10` · `.دشمن` · `.بلاک` · `.آنبلاک` · `.ایدی` · `.مشخصات` · `.سنجاق`"),
     "games": ("🎮 بازی‌ها",
               "🎮 **بازی‌های تضمینی**\n\nکافی است تایپ کنی:\n\n"
-              "`تاس` ← همیشه ۶\n`دارت` ← وسطِ هدف\n`بسکتبال` ← سه امتیازی\n"
-              "`فوتبال` ← گل\n`اسلات` ← ۷۷۷"),
+              "`.تاس 6` ← همون 6 میاد (`.تاس 1` ← 1)\n"
+              "`.دارت` ← وسطِ هدف · `.بسکتبال` ← سه امتیازی\n"
+              "`.فوتبال` ← گل · `.بولینگ` ← همه‌ی پین‌ها\n"
+              "`.اسلات` ← 777 · `.اسلات لیمو` ← لیمو\n"
+              "غلط‌ها سریع پاک می‌شن تا همون نتیجه بیاد؛ بدون فوروارد."),
     "crypto": ("💰 کریپتو",
                "💰 **قیمت لحظه‌ای**\n\nکافی است تایپ کنی:\n\n"
-               "`طلا` · `تتر` · `ترون` · `تون` · `بیت کوین` · `اتریوم`\n\n"
+               "`.طلا` · `.تتر` · `.ترون` · `.تون` · `.بیت کوین` · `.اتریوم`\n\n"
                "قیمت از چند منبع گرفته و میانگین می‌شود.\n"
                "دکمه‌ی «💰 قیمت الان» قیمت زنده را همین‌جا نشان می‌دهد و\n"
-               "در مینی‌اپ نمودار ۷روزه هم هست. دستور نقطه‌دار: `.تتر`"),
+               "در مینی‌اپ نمودار ۷روزه هم هست. دستورها فقط با نقطه کار می‌کنند."),
     "copy": ("📋 کپی",
              "📋 **کپی و ذخیره**\n\n"
-             "`کپی [لینک]` — گرفتنِ محتوای یک پیام\n"
-             "مثال: `کپی https://t.me/channel/123`\n\n"
-             "**با ریپلای:** `ذخیره` · `فوروارد`\n\n"
+             "`.کپی [لینک]` — گرفتنِ محتوای یک پیام\n"
+             "مثال: `.کپی https://t.me/channel/123`\n\n"
+             "**با ریپلای:** `.ذخیره` · `.فوروارد`\n\n"
              "__برای کانال خصوصی باید عضو باشی.__"),
     "broadcast": ("📨 ارسال دسته‌جمعی",
                   "📨 **ارسال دسته‌جمعی**\n\n"
@@ -8158,9 +8189,9 @@ HELPER_TOPICS_FA = {
                   "۱) پیامِ مدنظرت رو پیدا کن یا بفرست\n"
                   "۲) روی همون پیام **ریپلای** بزن\n"
                   "۳) یکی از دستورهای زیر رو تایپ کن:\n\n"
-                  "`ارسال به پیوی` — به همه‌ی PV (مخصوص)\n"
-                  "`ارسال به گروه` — به همه‌ی گروه‌ها\n\n"
-                  "🟢 فارسی یا انگلیسی فرقی نداره: `ارسال به pv` / `ارسال به gp` هم کار می‌کنه.\n\n"
+                  "`.ارسال به پیوی` — به همه‌ی PV (مخصوص)\n"
+                  "`.ارسال به گروه` — به همه‌ی گروه‌ها\n\n"
+                  "🟢 فارسی یا انگلیسی فرقی نداره: `.ارسال به pv` / `.ارسال به gp` هم کار می‌کنه.\n\n"
                   "**نکات:**\n"
                   "• فقط در Saved Messages یا PV خودت کار می‌کنه (نه گروه).\n"
                   "• بین هر ارسال ۱-۳ ثانیه وقفه هست (ضد بن).\n"
@@ -8168,45 +8199,46 @@ HELPER_TOPICS_FA = {
                   "• سقف ۱۰۰۰ چت در هر بار.\n"
                   "• بعد از اتمام، آمار دقیق میاد: موفق / ناموفق / رد شده."),
     "status": ("📊 وضعیت",
-               "📊 **وضعیت**\n\n`وضعیت` — همه‌ی تنظیمات فعلی را یک‌جا نشان می‌دهد:\n"
+               "📊 **وضعیت**\n\n`.وضعیت` — همه‌ی تنظیمات فعلی را یک‌جا نشان می‌دهد:\n"
                "سلف · تایم · تبچی · آنلاین · تیک · سکوت · ردیاب"),
     "tips": ("❓ نکات",
              "❓ **نکات مهم**\n\n"
              "• دستورهای ریپلای را حتماً روی همان پیامِ هدف بزن.\n"
              "• دستورها را در چتِ خودت تایپ کن، نه در این ربات.\n"
-             "• `!help` راهنمای کامل را در تلگرام نشان می‌دهد.\n"
-             "• `!myexpire` مدت باقی‌مانده‌ی اشتراکت را می‌گوید."),
+             "• `.راهنما` راهنمای بخش‌بندی‌شده را نشان می‌دهد؛ `.پنل` فقط پنل است.\n"
+             "• `.وضعیت` وضعیت سلف و تنظیماتت را نشان می‌دهد."),
 }
 
 HELPER_TOPICS_EN = {
     "time": ("🕐 Time",
-             "🕐 **Time & Bio**\n\n`time on` / `time off`\n`bio on` / `bio off`\n\n"
+             "🕐 **Time & Bio**\n\n`.تایم روشن` / `.تایم خاموش`\n`.بیو روشن` / `.بیو خاموش`\n\n"
              "Adds a live clock to your name or bio.\n\n"
              "__Fonts:__ bold · double · sans · sans_bold · mono"),
     "tabchi": ("🔁 Repeat",
-               "🔁 **Auto-Repeat**\n\n1) `tabchi on`\n2) Reply to the target message\n"
-               "3) `set tabchi 10`\n\n`tabchi interval [min]` · `tabchi status` · `tabchi off`\n\n"
+               "🔁 **Auto-Repeat**\n\n1) `.تبچی روشن`\n2) Reply to the target message\n"
+               "3) `.انتخاب تبچی 10`\n\n`.تبچی زمان [دقیقه]` · `.تبچی وضعیت` · `.تبچی خاموش`\n\n"
                "⏱ Range: 5–1440 minutes"),
     "mute": ("🔇 Mute",
-             "🔇 **Mute**\n\n`mute all on` / `mute all off`\n"
-             "Auto-deletes incoming PMs.\n\n`mute pm on` / `mute pm off`"),
-    "online": ("🟢 Online", "🟢 **Always Online**\n\n`online on` / `online off`"),
+             "🔇 **Mute**\n\n`.سکوت روشن` / `.سکوت خاموش`\n"
+             "Auto-deletes incoming PMs.\n\n`.سکوت پیوی روشن` / `.سکوت پیوی خاموش`"),
+    "online": ("🟢 Online", "🟢 **Always Online**\n\n`.آنلاین همیشه روشن` / `.حضور عادی`"),
     "read": ("✅ Read",
-             "✅ **Auto Read**\n\n`read pm on/off`\n`read group on/off`\n`read channel on/off`"),
+             "✅ **Auto Read**\n\n`.تیک پیوی روشن/خاموش`\n`.تیک گروه روشن/خاموش`\n`.تیک کانال روشن/خاموش`"),
     "profile": ("👤 Profile",
-                "👤 **Profile**\n\n`set name [name]` · `font [name]`\n\n"
-                "**Photo:** reply to a photo with `set photo`\n\n"
+                "👤 **Profile**\n\n`.اسم جدید [نام]` · `.فونت [نام]`\n\n"
+                "**Photo:** reply to a photo with `.عکس پروفایل`\n\n"
                 "__Fonts:__ bold · double · sans · mono · normal"),
     "tools": ("🛠 Tools",
-              "🛠 **Tools**\n\n`tracker on/off` · `ping` · `restart`\n\n"
-              "**Reply:** `delete 10` · `block` · `unblock` · `id` · `pin`"),
+              "🛠 **Tools**\n\n`.ردیاب روشن/خاموش` · `.پینگ` · `.ریستارت`\n\n"
+              "**Reply:** `.حذف 10` · `.بلاک` · `.آنبلاک` · `.ایدی` · `.سنجاق`"),
     "games": ("🎮 Games",
-              "🎮 **Guaranteed Games**\n\n`dice` → 6\n`dart` → bullseye\n"
-              "`basketball` → 3-point\n`football` → goal\n`slot` → 777"),
-    "crypto": ("💰 Prices", "💰 **Live Prices**\n\nSend: `gold` · `usdt` · `trx` · `ton`"),
+              "🎮 **Guaranteed Games**\n\n`.تاس 6` → 6 (`.تاس 1` → 1)\n"
+              "`.دارت` → bullseye · `.بسکتبال` → 3-point\n"
+              "`.فوتبال` → goal · `.اسلات` → 777 · `.اسلات لیمو` → lemon"),
+    "crypto": ("💰 Prices", "💰 **Live Prices**\n\nSend: `.طلا` · `.تتر` · `.ترون` · `.تون` · `.بیت کوین`"),
     "copy": ("📋 Copy",
-             "📋 **Copy & Save**\n\n`copy [link]` — fetch a message by link\n\n"
-             "**Reply:** `save` · `forward`"),
+             "📋 **Copy & Save**\n\n`.کپی [لینک]` — fetch a message by link\n\n"
+             "**Reply:** `.ذخیره` · `.فوروارد`"),
     "broadcast": ("📨 Broadcast",
                    "📨 **Broadcast**\n\n"
                    "Forward a message to ALL your private chats or ALL your groups at once.\n\n"
@@ -8214,41 +8246,39 @@ HELPER_TOPICS_EN = {
                    "1) Find or send the message you want to broadcast\n"
                    "2) **Reply** on that message\n"
                    "3) Type one of:\n\n"
-                   "`ارسال به پیوی` — to all PV (private chats)\n"
-                   "`ارسال به گروه` — to all groups\n\n"
-                   "🟢 Persian or English triggers both work: `ارسال به pv` / `ارسال به gp`\n\n"
+                   "`.ارسال به پیوی` — to all PV (private chats)\n"
+                   "`.ارسال به گروه` — to all groups\n\n"
+                   "🟢 Persian or English triggers both work: `.ارسال به pv` / `.ارسال به gp`\n\n"
                    "**Notes:**\n"
                    "• Only works in Saved Messages or your own chat (not in groups).\n"
                    "• 1-3 second delay between each forward (anti-ban).\n"
                    "• 60-second cooldown between uses.\n"
                    "• Max 1000 chats per broadcast.\n"
                    "• Final report: success / failed / skipped counts."),
-    "status": ("📊 Status", "📊 **Status**\n\n`status` — shows every current setting."),
+    "status": ("📊 Status", "📊 **Status**\n\n`.وضعیت` — shows every current setting."),
     "tips": ("❓ Tips",
              "❓ **Tips**\n\n• Reply commands must be sent on the target message.\n"
              "• Type commands in your own chats, not here.\n"
-             "• `!help` shows the full command list.\n"
-             "• `!myexpire` shows your remaining subscription."),
+             "• `.راهنما` shows the sectioned help; `.پنل` is the panel only.\n"
+             "• Commands work only with a dot prefix; without a dot nothing runs."),
 }
 
-HELPER_ORDER = ("time", "tabchi", "mute", "online", "read", "profile",
-                "tools", "games", "crypto", "copy", "broadcast", "status", "tips")
+# «کپی» و «آنلاین» این‌جا نیستند — نسخه‌ی کاری‌شان («کپی محتوا» و
+# «همیشه آنلاین/آفلاین») داخل دکمه‌ی ابزارهاست و تکراری نمی‌آیند.
+HELPER_ORDER = ("time", "tabchi", "mute", "read", "profile",
+                "games", "crypto", "broadcast", "status", "tips")
 
-HELPER_TRIGGERS = {"پنل", "راهنما", "منو", "panel", "help", "menu"}  # v2.23.9 (AUDIT-47 51-d#6): «h» حذف شد
+HELPER_TRIGGERS = {".پنل", ".راهنما"}  # فقط با نقطه — بدون نقطه پنل نمی‌آید
 
+# متن زیر کپشن کارت پنل است؛ نام و آیدی عددی کاربر بالای آن می‌آید و
+# هیچ پاراگراف راهنما/پشتیبانی دیگری به پیام پنل اضافه نمی‌شود.
 HELPER_HOME_FA = (
-    "🛟 **CiaNet Self Support**\n\n"
-    "مرکز راهنمایی ربات CiaNet Self. روی هر بخش بزن تا دستورهایش بیاید.\n"
-    "__این دستورها را در چت‌های خودت تایپ می‌کنی، نه اینجا.__\n"
-    "همه‌ی قابلیت‌ها هم با دکمه و هم با دستور نقطه‌دار (مثل `.پنل`) کار می‌کنند.\n"
-    "🌐 مینی‌اپ از دکمه‌ی زیر باز می‌شود؛ همه‌ی ۶۶ قابلیت داخل «🛠 ابزارها» هست.\n"
+    "پنل مدیریت CiaNet Self ᵛ¹ˑ³\n"
+    "گزینه‌های زیر را انتخاب بکن"
 )
 HELPER_HOME_EN = (
-    "🛟 **CiaNet Self Support**\n\n"
-    "Official help center for CiaNet Self. Tap a section to see its commands.\n"
-    "__You type these in your own chats, not here.__\n"
-    "Every feature works both via button and via dot command (e.g. `.panel`).\n"
-    "🌐 Open the Mini App from the button below; all 57 features are inside «🛠 Tools».\n"
+    "CiaNet Self ᵛ¹ˑ³ Management Panel\n"
+    "Choose an option below"
 )
 
 
@@ -8501,7 +8531,7 @@ DEBUG = os.environ.get("DEBUG", "").strip() == "1"
 # اجراست (مثلاً هنگام گزارش باگ، می‌توان از کاربر خواست این عدد را در
 # ابتدای لاگ اجرا چک کند تا مطمئن شد فایل صحیح deploy شده و __pycache__
 # قدیمی اجرا نمی‌شود).
-BUILD_VERSION = "CiaNet Self 𝒗₁.₁"
+BUILD_VERSION = "CiaNet Self ᵛ¹ˑ³"
 
 # ══════════════════════════════════════════════════════════════════
 #  PATCH (v2.4.0): سیستم چندزبانه (i18n)
@@ -8550,7 +8580,6 @@ _STRINGS: dict = {
     # ── UI labels ──
     "login_title": {"fa": "🌐 CiaNet Self", "en": "🌐 CiaNet Self"},
     "login_subtitle": {"fa": "ورود مدیر", "en": "Admin Login"},
-    "dashboard_title": {"fa": "داشبورد", "en": "Dashboard"},
     "users_title": {"fa": "کاربران", "en": "Users"},
     "accounts_title": {"fa": "سلف‌بات‌ها", "en": "Selfbots"},
     "finance_title": {"fa": "امور مالی", "en": "Finance"},
@@ -9144,13 +9173,26 @@ def account_belongs_to(acc: dict, tag: str, user_id: int) -> bool:
     """
     if not isinstance(acc, dict) or not user_id:
         return False
-    if acc.get("owner_user_id") == user_id:
-        return True
-    if acc.get("tg_user_id") == user_id:
-        return True
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return False
+    # Legacy entries may carry only user_id, and old configs may store
+    # ids as strings — int-cast every claim (same rule as
+    # cianet.self_login.self_is_activated, so bot and Mini App agree).
+    for _k in ("owner_user_id", "tg_user_id", "user_id"):
+        try:
+            if int(acc.get(_k)) == uid:
+                return True
+        except (TypeError, ValueError):
+            pass
     entry = ACCOUNTS.get(tag)
-    if entry is not None and getattr(entry.bot, "my_id", None) == user_id:
-        return True
+    if entry is not None:
+        try:
+            if int(getattr(entry.bot, "my_id", None)) == uid:
+                return True
+        except (TypeError, ValueError):
+            pass
     return False
 
 
@@ -9535,6 +9577,29 @@ async def ensure_started(tag: str, config: dict, caller: str = "?",
     برگشت: (ready: bool, status: str) — مثل _await_account_ready.
     """
     print(f"[{tag}][RUNTIME][REQUEST] caller={caller}")
+    # Official API mode (§14): the shared per-user mode is the truth on
+    # every surface. Starting a Telethon runtime for an owner who
+    # chose official would resurrect the unofficial session (at boot
+    # it ran until the presence loop noticed and logged it out).
+    # A fresh login flips the mode back to unofficial first
+    # (cianet.self_login.mark_activated), so this only blocks
+    # boot/watcher/manual starts while official is selected.
+    try:
+        _cm_uid = None
+        if isinstance(config, dict):
+            for _k in ("owner_user_id", "tg_user_id", "user_id"):
+                try:
+                    _cm_uid = int(config.get(_k))
+                    break
+                except (TypeError, ValueError):
+                    continue
+        if _cm_uid:
+            from cianet import miniapp_api as _cm_ma
+            if _cm_ma.get_connection_mode(DB_PATH, _cm_uid) == "official":
+                print(f"[{tag}][RUNTIME][REJECT] official mode (caller={caller})")
+                return False, "official_mode"
+    except Exception:
+        pass
     if _MAINTENANCE_MODE or SHUTTING_DOWN:
         reason = "maintenance" if _MAINTENANCE_MODE else "shutting_down"
         print(f"[{tag}][RUNTIME][REJECT] {reason} فعال است — استارت رد شد (caller={caller})")
@@ -9753,18 +9818,21 @@ def load_config() -> dict:
         _CONFIG_CACHE_MTIME = 0.0
         return {}
     try:
-        mtime = os.path.getmtime(CONFIG_FILE)
-        size = os.path.getsize(CONFIG_FILE)
+        _st = os.stat(CONFIG_FILE)
+        mtime, size = _st.st_mtime, _st.st_size
+        inode = _st.st_ino
     except OSError:
         mtime = 0.0
         size = -1
+        inode = -1
     # از کش استفاده کن اگه فایل تغییری نکرده
     # v2.19.4 (AUDIT-36 M7): mtime به‌تنهایی کافی نیست — روی فایل‌سیستم‌های
     # با گرانولاریتیِ درشت (برخی mountهای شبکه / writeهای پشت‌سرهم) فایلِ
     # خرابِ هم‌mtime از کش سرو می‌شد و CONFIG_INVALID گزارش نمی‌شد و گاردِ
     # save هم دور زده می‌شد. حالا (mtime, size) هر دو باید یکی باشند.
     if _CONFIG_CACHE is not None and _CONFIG_CACHE_MTIME == mtime \
-            and getattr(load_config, "_cache_size", None) == size:
+            and getattr(load_config, "_cache_size", None) == size \
+            and getattr(load_config, "_cache_inode", None) == inode:
         _config_state = CONFIG_VALID
         # یک کپی برگردون تا caller نتونه کش رو mutate کنه
         # v2.12.28 (HUNT-5 #2): deepcopy به‌جای shallow dict() — قبلاً
@@ -9781,6 +9849,7 @@ def load_config() -> dict:
         _CONFIG_CACHE = cfg
         _CONFIG_CACHE_MTIME = mtime
         load_config._cache_size = size
+        load_config._cache_inode = inode
         # v2.12.28: deepcopy
         import copy as _copy_mod2
         return _copy_mod2.deepcopy(cfg)
@@ -9866,7 +9935,7 @@ def _spawn_dedicated_bot(bot_id: int, owner_id: int, token: str) -> str:
     # HelperBotی بالا نمی‌آورد — به پشتیبانی از طریق AdminBot خودش
     # (با ADMIN_BOT_TOKEN که در بالا pass شد) جواب می‌دهد.
     env.pop("HELPER_BOT_TOKEN", None)
-    # v2.23.10 (Task 54 · CRITICAL): پنل وب در زیرپروسه‌ی اختصاصی هرگز
+    # v2.23.10 (Task 54 · CRITICAL): بک‌اند مینی‌اپ در زیرپروسه‌ی اختصاصی هرگز
     # بالا نمی‌آید. env پدر عیناً کپی می‌شود (dict(os.environ))، پس بدون
     # این سطر، CIANET_EMBED_PANEL=1 پدر به فرزند می‌رسد و فرزند پنل را
     # روی همان پورتِ نمونه‌ی اصلی bind می‌کند → Errno 98 → SystemExit
@@ -10449,7 +10518,7 @@ _FONT_DIGITS: dict = {
     # هر رقم سه کدپوینت است (رقم + VS16 + enclosing keycap)؛
     # apply_font این را جداگانه مدیریت می‌کند.
     "keycap": [d + "\ufe0f\u20e3" for d in "0123456789"],
-    "segmented": "🯰🯱🯲🯳🯴🯵🯶🯷🯸🯹",
+    "segmented": "０１２３４５６７８９",  # segmented Unicode = tofu on Android
 }
 FONT_FA: dict = {
     "bold": "بولد",
@@ -10550,6 +10619,43 @@ _DICE_MAP: dict = {
 # تشخیص برنده) وجود دارد.
 _DICE_SAFETY_CEILING = 3600  # ثانیه (۱ ساعت) — عملاً هرگز به این نمی‌رسد
 
+# مقدار اسلات تلگرام (۱ تا ۶۴): سه نماد یکسان —
+# BAR=1، انگور=22، لیمو=43، 777=64 (جکپات).
+_SLOT_TARGETS = {
+    "777": 64, "هفت": 64, "7": 64, "۷۷۷": 64,
+    "لیمو": 43, "🍋": 43, "lemon": 43,
+    "انگور": 22, "🍇": 22, "grape": 22,
+    "بار": 1, "bar": 1, "BAR": 1,
+}
+_FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def parse_dice_target(text):
+    """«تاس 6» / «اسلات لیمو» / «اسلات» → (نام بازی, مقدار هدف) یا None.
+
+    بدون آرگومان هدف همان بیشینه است (تاس ۶، اسلات ۷۷۷). آرگومان
+    عددی تاس/دارت/بولینگ ۱..۶ و بسکتبال/فوتبال ۱..۵ است؛ اسلات
+    نماد می‌گیرد (لیمو/انگور/بار/777 یا ایموجی همان نماد).
+    """
+    parts = str(text or "").replace("‌", " ").split()
+    if not parts or parts[0] not in _DICE_MAP:
+        return None
+    name = parts[0]
+    _emoji, max_val = _DICE_MAP[name]
+    if len(parts) == 1:
+        return name, max_val
+    if len(parts) > 2:
+        return None
+    arg = parts[1].translate(_FA_DIGITS)
+    if name == "اسلات":
+        target = _SLOT_TARGETS.get(arg) or _SLOT_TARGETS.get(parts[1])
+        return (name, target) if target else None
+    if arg.isdigit():
+        value = int(arg)
+        if 1 <= value <= max_val:
+            return name, value
+    return None
+
 
 # ══════════════════════════════════════════════════════════
 #  قیمت لحظه‌ای ارز و طلا
@@ -10560,7 +10666,23 @@ _PRICE_MAP: dict = {
     "اتریوم": ("ethereum", "ETHUSDT", "ETHUSDT", "ETH", "Ξ", "eth"),
     "تتر": ("tether", "USDCUSDT", "USDCUSDT", "USDT", "💵", "usdt"),
     "تون": ("the-open-network", "TONUSDT", "TONUSDT", "TON", "💎", "ton"),
+    "تون‌کوین": ("the-open-network", "TONUSDT", "TONUSDT", "TON", "💎", "ton"),
+    "گرام": ("the-open-network", "TONUSDT", "TONUSDT", "TON", "💎", "ton"),
     "ترون": ("tron", "TRXUSDT", "TRXUSDT", "TRX", "🔴", "trx"),
+    "بایننس‌کوین": ("binancecoin", "BNBUSDT", "BNBUSDT", "BNB", "🟡", "bnb"),
+    "بایننس کوین": ("binancecoin", "BNBUSDT", "BNBUSDT", "BNB", "🟡", "bnb"),
+    "سولانا": ("solana", "SOLUSDT", "SOLUSDT", "SOL", "🟣", "sol"),
+    "ریپل": ("ripple", "XRPUSDT", "XRPUSDT", "XRP", "✖️", "xrp"),
+    "دوج‌کوین": ("dogecoin", "DOGEUSDT", "DOGEUSDT", "DOGE", "🐕", "doge"),
+    "دوج کوین": ("dogecoin", "DOGEUSDT", "DOGEUSDT", "DOGE", "🐕", "doge"),
+    "کاردانو": ("cardano", "ADAUSDT", "ADAUSDT", "ADA", "🔵", "ada"),
+    "لایت‌کوین": ("litecoin", "LTCUSDT", "LTCUSDT", "LTC", "Ł", "ltc"),
+    "پولکادات": ("polkadot", "DOTUSDT", "DOTUSDT", "DOT", "⚫", "dot"),
+    "چین‌لینک": ("chainlink", "LINKUSDT", "LINKUSDT", "LINK", "🔗", "link"),
+    "آوالانچ": ("avalanche-2", "AVAXUSDT", "AVAXUSDT", "AVAX", "🔺", "avax"),
+    "شیبا": ("shiba-inu", "SHIBUSDT", "SHIBUSDT", "SHIB", "🐕", "shib"),
+    "نات‌کوین": ("notcoin", "NOTUSDT", "NOTUSDT", "NOT", "⬛", "not"),
+    "طلای دیجیتال": ("tether-gold", "XAUTUSDT", "XAUTUSDT", "XAUT", "🥇", "xaut"),
 }
 
 
@@ -10600,7 +10722,7 @@ async def _price_http_get_bytes(url: str, timeout: int = 8):
 
     def _fetch():
         req = _ur.Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.1)",
+            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.3)",
             "Accept": "image/png,image/jpeg,*/*",
         })
         with _ur.urlopen(req, timeout=timeout) as r:
@@ -10614,7 +10736,11 @@ async def _price_http_get_bytes(url: str, timeout: int = 8):
 # و برای طلا اگر هر دو نشد، مدال طلایی محلی با Pillow ساخته می‌شود.
 COIN_LOGO_CG_IDS = {
     "BTC": "bitcoin", "ETH": "ethereum", "USDT": "tether",
-    "TON": "toncoin", "TRX": "tron", "GOLD": "tether-gold",
+    "TON": "the-open-network", "TRX": "tron", "GOLD": "tether-gold",
+    "BNB": "binancecoin", "SOL": "solana", "DOGE": "dogecoin",
+    "XRP": "ripple", "LTC": "litecoin", "NOT": "notcoin",
+    "ADA": "cardano", "DOT": "polkadot", "LINK": "chainlink",
+    "AVAX": "avalanche-2", "SHIB": "shiba-inu", "PAXG": "pax-gold",
 }
 _CG_IMG = "https://assets.coingecko.com/coins/images/{}/large/{}"
 COIN_LOGO_STATIC = {
@@ -10694,7 +10820,8 @@ async def get_coin_logo_bytes(symbol: str):
     # ۲) URL ثابت CDN کوین‌گکو
     if logo is None:
         try:
-            raw = await _price_http_get_bytes(COIN_LOGO_STATIC[sym], timeout=8)
+            raw = await _price_http_get_bytes(
+                COIN_LOGO_STATIC.get(sym, ""), timeout=8)
             if _looks_like_image(raw):
                 logo = raw
         except Exception:
@@ -10707,87 +10834,634 @@ async def get_coin_logo_bytes(symbol: str):
     return logo
 
 
-def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120)):
-    """کارت عکس قیمت (۱۲۸۰×۷۲۰): پس‌زمینه تیره شیشه‌ای + لوگوی سکه.
 
-    rows: [(label, value)] با متن لاتین/عدد (شکل‌دهی فارسی در PIL
-    بدون reshaper خراب می‌شود؛ متن فارسی کامل در کپشن پیام می‌آید).
-    برای دستور قیمت در گروه: عکس + کپشن، نه متن تنها.
+def _price_num(value):
+    """عدد از متن قیمت (ارقام فارسی/انگلیسی) یا None."""
+    import re as _re
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    txt = str(value).translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+    m = _re.search(r"-?[\d,]*\.?\d+", txt.replace(",", ""))
+    try:
+        return float(m.group(0)) if m else None
+    except Exception:
+        return None
+
+
+def _en_price(value, dec=None):
+    """قیمت با ارقام انگلیسی یکدست و جداکننده هزارگان."""
+    n = _price_num(value)
+    if n is None:
+        return "—"
+    if dec is None:
+        dec = 0 if abs(n) >= 100 else (2 if abs(n) >= 10 else 4)
+    return f"{n:,.{dec}f}"
+
+
+def format_price_caption(title, rows, candles=None, when=None):
+    """کپشن جدولی قیمت (قالب نمونه، برند CiaNet): جدول مونواسپیس
+    تومان/افغانی/دلار + آمار ۲۴ ساعته تغییر/سقف/کف/حجم + تاریخ شمسی
+    و ساعت، همه با ارقام انگلیسی یکدست. سقف/کف از ردیف‌ها یا از
+    ۲۴ کندل ساعتی آخر (داده واقعی) می‌آید؛ داده ساختگی ساخته نمی‌شود.
+    """
+    sym = str(title or "").strip().upper()
+    fa_names = {"BTC": "بیت‌کوین", "ETH": "اتریوم", "USDT": "تتر",
+                "TON": "تون‌کوین", "TRX": "ترون", "GOLD": "طلا",
+                "USD": "دلار آمریکا", "BNB": "بایننس‌کوین",
+                "SOL": "سولانا", "DOGE": "دوج‌کوین", "XRP": "ریپل",
+                "LTC": "لایت‌کوین", "NOT": "نات‌کوین", "PAXG": "طلای دیجیتال",
+                "ADA": "کاردانو", "DOT": "پولکادات", "LINK": "چین‌لینک",
+                "AVAX": "آوالانچ", "SHIB": "شیبا", "XAUT": "طلای دیجیتال"}
+    usd = toman = afn = change = vol = high = low = None
+    extra = []
+    for label, value in list(rows or []):
+        label, value = str(label), str(value)
+        if "سقف" in label or "high" in label.lower():
+            high = _price_num(value)
+        elif "کف" in label or "low" in label.lower():
+            low = _price_num(value)
+        elif "دلار" in label and usd is None and "(" not in label:
+            usd = _price_num(value)
+        elif "تومان" in label and toman is None and "(" not in label:
+            toman = _price_num(value)
+        elif "افغانی" in label and afn is None and "(" not in label:
+            afn = _price_num(value)
+        elif "تغییر" in label:
+            change = _price_num(value)
+        elif "حجم" in label:
+            vol = value
+        elif "ساعت" in label:
+            continue
+        else:
+            extra.append((label, value))
+    data = []
+    for c in (candles or [])[-24:]:
+        try:
+            data.append((float(c[1]), float(c[2])))
+        except Exception:
+            continue
+    if data:
+        if high is None:
+            high = max(h for h, _l in data)
+        if low is None:
+            low = min(l for _h, l in data)
+    # سقف/کف دلاری کندل‌ها به تومان هم تبدیل می‌شود (نرخ جاری)
+    rate = (toman / usd) if (toman and usd) else None
+    when = when or iran_now()
+    try:
+        stamp = f"{when.strftime('%H:%M:%S')} | {jalali_date(when, persian_digits=False)}"
+    except Exception:
+        stamp = ""
+    head_name = fa_names.get(sym, str(title or "").strip())
+    lines = [f"**{head_name}**" + (f" ({sym})" if sym and head_name != sym else "")]
+    table = []
+    if toman is not None:
+        table.append(("قیمت تومان", _en_price(toman, 0) + " تومان"))
+    if afn is not None:
+        table.append(("قیمت افغانی", _en_price(afn, 0 if afn >= 100 else 2) + " افغانی"))
+    if usd is not None:
+        table.append(("قیمت دلار", "$" + _en_price(usd)))
+    for label, value in extra[:6]:
+        table.append((label, str(value).translate(
+            str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))))
+    if change is not None or high is not None or low is not None or vol:
+        table.append(("", ""))
+        table.append(("آمار 24 ساعته", ""))
+        if change is not None:
+            table.append(("تغییرات", f"{change:+.2f}%"))
+        if high is not None:
+            table.append(("سقف", ("$" + _en_price(high)) +
+                          (f" | {_en_price(high * rate, 0)} تومان" if rate else "")))
+        if low is not None:
+            table.append(("کف", ("$" + _en_price(low)) +
+                          (f" | {_en_price(low * rate, 0)} تومان" if rate else "")))
+        if vol:
+            table.append(("حجم معاملات", str(vol).translate(
+                str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))))
+    if table:
+        width = max(len(k) for k, _v in table)
+        body = "\n".join(
+            (f"{k:<{width}} | {v}" if v else k) for k, v in table)
+        lines.append("```text\n" + body + "\n```")
+    if stamp:
+        lines.append(f"🕒 {stamp}")
+    lines.append("@CiaNet_Self_bot")
+    return "\n".join(lines)
+
+
+def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
+                            candles=None):
+    """کارت عکس قیمت کندل‌استیک (۱۲۸۰×۷۲۰) — نمونه GRAM، نسخه تیره.
+
+    لوگو+نماد بالا-چپ، چیپ جفت بالا-راست، قیمت بزرگ دلار، قرص تغییر
+    ۲۴ ساعته، نمودار شمعی با محور قیمت، تومان/افغانی کوچک و یوزرنیم
+    ربات پایین. rows: [(label, value)] فارسی؛ candles: [(o,h,l,c)]
+    داده واقعی (fetch_price_candles) — بدون آن نمودار خالی با خط قیمت
+    فعلی کشیده می‌شود، کندل ساختگی ساخته نمی‌شود.
+    متن فارسی با fa_text شکل داده می‌شود (بدون libraqm هم درست است).
     """
     try:
         import io as _io
+        import re as _re
         from PIL import Image, ImageDraw, ImageFilter, ImageFont
+        from cianet.fa_text import draw_fa, fa_textlength
         W, H = 1280, 720
-        img = Image.new("RGB", (W, H), (10, 8, 24))
-        draw = ImageDraw.Draw(img, "RGBA")
+        sym = str(title).strip().upper()
+        fa_names = {"BTC": "بیت‌کوین", "ETH": "اتریوم", "USDT": "تتر",
+                    "TON": "تون‌کوین", "TRX": "ترون", "GOLD": "طلا",
+                    "USD": "دلار آمریکا", "BNB": "بایننس‌کوین",
+                    "SOL": "سولانا", "DOGE": "دوج‌کوین", "XRP": "ریپل",
+                    "LTC": "لایت‌کوین", "NOT": "نات‌کوین",
+                    "ADA": "کاردانو", "DOT": "پولکادات",
+                    "LINK": "چین‌لینک", "AVAX": "آوالانچ",
+                    "SHIB": "شیبا", "PAXG": "طلای دیجیتال"}
+        # ── استخراج مقادیر از rows ──
+        usd_s = toman_s = afn_s = change_s = vol_s = time_s = ""
+        high_s = low_s = ""
+        extra = []
+        for label, value in list(rows or []):
+            label, value = str(label), str(value)
+            if "(" in label and ")" in label:
+                extra.append((label, value))  # نرخ فیات: دلار (USD) …
+            elif "دلار" in label and not usd_s:
+                usd_s = value
+            elif "تومان" in label and not toman_s:
+                toman_s = value.replace(" تومان", "")
+            elif "افغانی" in label and not afn_s:
+                afn_s = value.replace(" افغانی", "")
+            elif "تغییر" in label:
+                change_s = value
+            elif "سقف" in label:
+                high_s = value
+            elif "کف" in label:
+                low_s = value
+            elif "حجم" in label:
+                vol_s = value
+            elif "ساعت" in label:
+                time_s = value
+            else:
+                extra.append((label, value))
+        _usd_from_extra = False
+        if not usd_s and extra:  # طلا: اولین ردیف قیمت اصلی است
+            usd_s = extra[0][1].replace(" تومان", "")
+            _usd_from_extra = True
+            toman_s = toman_s or ""
+        # ── پس‌زمینه تیره خنثی + پنل شیشه‌ای ──
+        grad = Image.new("RGB", (1, H))
         for y in range(H):
-            t = y / H
-            draw.line([(0, y), (W, y)], fill=(
-                int(16 + 26 * t), int(10 + 8 * t), int(38 + 30 * (1 - t))))
-        # هاله‌های نئونی
+            v = 0  # پس‌زمینه سیاه خالص (نمونه کاربر)
+            grad.putpixel((0, y), (v, v, v + 2))
+        img = grad.resize((W, H)).convert("RGBA")
         glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         gd = ImageDraw.Draw(glow)
-        gd.ellipse((-220, -260, 420, 380), fill=accent + (90,))
-        gd.ellipse((900, 380, 1420, 900), fill=(40, 120, 255, 80))
-        img = Image.alpha_composite(
-            img.convert("RGBA"), glow.filter(ImageFilter.GaussianBlur(90)))
-        draw = ImageDraw.Draw(img, "RGBA")
-        # پنل شیشه‌ای
-        draw.rounded_rectangle((56, 56, W - 56, H - 56), radius=36,
-                               fill=(255, 255, 255, 14),
-                               outline=(255, 255, 255, 46), width=2)
+        gd.ellipse((-260, -300, 380, 340), fill=tuple(accent) + (0,))
+        gd.ellipse((940, 420, 1460, 940), fill=(255, 255, 255, 0))
+        img = Image.alpha_composite(img, glow.filter(ImageFilter.GaussianBlur(90)))
+        panel = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        pd = ImageDraw.Draw(panel)
+        pd.rounded_rectangle((36, 36, W - 36, H - 36), radius=34,
+                             fill=(5, 5, 8, 242),
+                             outline=(255, 255, 255, 56), width=2)
+        img = Image.alpha_composite(img, panel)
+        draw = ImageDraw.Draw(img)
+        _fonts_dir = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "assets", "fonts")
 
         def _font(size, bold=True):
-            name = ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
-            for base in ("/usr/share/fonts/truetype/dejavu/",
-                         "/usr/share/fonts/"):
+            names = (("Vazirmatn-Bold.ttf", "Vazirmatn-Regular.ttf")
+                     if bold else
+                     ("Vazirmatn-Regular.ttf", "Vazirmatn-Bold.ttf"))
+            for name in names:
                 try:
-                    return ImageFont.truetype(base + name, size)
+                    from cianet.fa_text import fa_font
+                    return fa_font(os.path.join(_fonts_dir, name), size)
                 except Exception:
                     continue
-            return ImageFont.load_default()
+            try:
+                return ImageFont.load_default(size=size)
+            except TypeError:
+                return ImageFont.load_default()
 
-        # لوگوی سکه در دایره (یا حرف اول نماد)
-        cx, cy, r = 250, 300, 128
-        draw.ellipse((cx - r - 10, cy - r - 10, cx + r + 10, cy + r + 10),
-                     outline=accent + (255,), width=5)
+        def _fit(text, max_w, start, bold=True):
+            size, font = start, _font(start, bold=bold)
+            while size > 24 and fa_textlength(draw, text, font) > max_w:
+                size -= 3
+                font = _font(size, bold=bold)
+            return font
+
+        white = (245, 245, 248, 255)
+        muted = (168, 168, 178, 255)
+        green = (52, 211, 153, 255)
+        red = (248, 113, 113, 255)
+        # ── بالا-چپ: لوگوی دایره‌ای بدون اعوجاج + نماد + نام فارسی ──
+        cx, cy, r = 118, 112, 46
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r),
+                     fill=(26, 26, 32, 255),
+                     outline=(255, 255, 255, 70), width=2)
         pasted = False
         if logo_bytes:
             try:
                 logo = Image.open(_io.BytesIO(logo_bytes)).convert("RGBA")
-                logo = logo.resize((2 * r, 2 * r))
-                mask = Image.new("L", (2 * r, 2 * r), 0)
-                ImageDraw.Draw(mask).ellipse((0, 0, 2 * r, 2 * r), fill=255)
-                img.paste(logo, (cx - r, cy - r), mask)
+                bbox = logo.getchannel("A").getbbox()
+                if bbox:
+                    logo = logo.crop(bbox)
+                logo.thumbnail((int(2 * r * 0.94), int(2 * r * 0.94)),
+                               Image.LANCZOS)  # حفظ نسبت ابعاد، بدون کشش
+                _mask = Image.new("L", logo.size, 0)
+                ImageDraw.Draw(_mask).ellipse(
+                    (0, 0, logo.width, logo.height), fill=255)
+                logo.putalpha(_mask)
+                img.alpha_composite(logo, (cx - logo.width // 2,
+                                           cy - logo.height // 2))
                 pasted = True
             except Exception:
                 pasted = False
+        draw = ImageDraw.Draw(img)
         if not pasted:
-            draw.ellipse((cx - r, cy - r, cx + r, cy + r),
-                         fill=(30, 26, 60, 255))
-            draw.text((cx, cy), str(title)[:4], font=_font(72),
-                      fill=(255, 255, 255, 255), anchor="mm")
-        draw = ImageDraw.Draw(img, "RGBA")
-        draw.text((cx, cy + r + 58), "CiaNet Self", font=_font(34),
-                  fill=(255, 255, 255, 210), anchor="mm")
-        # عنوان و ردیف‌های قیمت
-        x = 470
-        draw.text((x, 120), str(title), font=_font(84),
-                  fill=(255, 255, 255, 255))
-        draw.rounded_rectangle((x, 228, x + 150, 238), radius=5,
-                               fill=accent + (255,))
-        y = 285
-        for label, value in list(rows)[:5]:
-            draw.text((x, y), str(label), font=_font(36, bold=False),
-                      fill=(190, 195, 220, 255))
-            draw.text((W - 110, y), str(value), font=_font(42),
-                      fill=(255, 255, 255, 255), anchor="ra")
-            y += 78
+            _glyph = "$" if any(ord(ch) > 127 for ch in str(title)) \
+                else sym[:4]
+            draw.text((cx, cy), _glyph,
+                      font=_fit(_glyph, 2 * r - 18, 34), fill=white,
+                      anchor="mm")
+        _fa_title = any(ord(ch) > 127 for ch in str(title))
+        if _fa_title:
+            draw_fa(draw, (cx + r + 24, cy - 26), str(title).strip(),
+                    _font(42), white, anchor="la")
+        else:
+            draw.text((cx + r + 24, cy - 26), sym, font=_font(46),
+                      fill=white, anchor="la")
+        if sym in fa_names:
+            draw_fa(draw, (cx + r + 26, cy + 30), fa_names[sym],
+                    _font(28, bold=False), muted, anchor="la")
+        # ── بالا-راست: چیپ جفت (فیات/طلا: «قیمت تومان» فارسی) ──
+        pf = _font(30)
+        if _fa_title or sym == "GOLD":
+            pair = "قیمت تومان"
+            pw = fa_textlength(draw, pair, pf) + 56
+            draw.rounded_rectangle((W - 72 - pw, 76, W - 72, 148),
+                                   radius=36, fill=(40, 40, 48, 255),
+                                   outline=(255, 255, 255, 64), width=2)
+            draw_fa(draw, (W - 72 - pw / 2, 112), pair, pf, white,
+                    anchor="mm")
+        else:
+            pair = f"{sym}/USD" if sym == "USDT" else f"{sym}/USDT"
+            pw = draw.textlength(pair, font=pf) + 56
+            draw.rounded_rectangle((W - 72 - pw, 76, W - 72, 148),
+                                   radius=36, fill=(40, 40, 48, 255),
+                                   outline=(255, 255, 255, 64), width=2)
+            draw.text((W - 72 - pw / 2, 112), pair, font=pf,
+                      fill=white, anchor="mm")
+        # ── سقف/کف زیر نام (مثل نمونه) از ردیف یا ۲۴ کندل آخر ──
+        _hl_data = []
+        for _c in (candles or [])[-24:]:
+            try:
+                _hl_data.append((float(_c[1]), float(_c[2])))
+            except Exception:
+                continue
+        _hi_n = _price_num(high_s) or (max(h for h, _l in _hl_data) if _hl_data else None)
+        _lo_n = _price_num(low_s) or (min(l for _h, l in _hl_data) if _hl_data else None)
+        if _hi_n and _lo_n:
+            _hl = f"H: {_en_price(_hi_n)}  •  L: {_en_price(_lo_n)}"
+            draw.text((cx + r + 26, cy + 62), _hl, font=_font(24, bold=False),
+                      fill=muted, anchor="la")
+        # ── قیمت بزرگ: تومان (مثل نمونه) وگرنه دلار + قرص تغییر ──
+        _toman_n = _price_num(toman_s)
+        if _toman_n:
+            price_txt = _en_price(_toman_n, 0)
+            _pf = _fit(price_txt, 820, 112)
+            draw.text((72, 186), price_txt, font=_pf, fill=white, anchor="la")
+            draw.text((72 + draw.textlength(price_txt, font=_pf) + 18, 238),
+                      "IRT", font=_font(44), fill=(45, 212, 191, 255), anchor="la")
+        else:
+            price_txt = usd_s or "—"
+            draw.text((72, 186), price_txt, font=_fit(price_txt, 760, 104),
+                      fill=white, anchor="la")
+        if change_s:
+            up = not change_s.strip().startswith("-")
+            col = green if up else red
+            ctxt = f"{change_s}  ·  24h"
+            cf = _font(32)
+            cw = draw.textlength(ctxt, font=cf) + 48
+            draw.rounded_rectangle((72, 316, 72 + cw, 378), radius=31,
+                                   fill=((16, 52, 40, 255) if up else (64, 28, 32, 255)),
+                                   outline=col, width=2)
+            draw.text((72 + cw / 2, 347), ctxt, font=cf, fill=col,
+                      anchor="mm")
+        # ── تومان/افغانی/حجم: قطعه‌های جدا با فاصله‌ی واضح ──
+        # هر قطعه (برچسب فارسی، مقدار لاتین) جدا رسم می‌شود: برچسب
+        # سمت راست، مقدار چپِ آن با فاصله — تا مثل قبل به هم نچسبند
+        # و ترتیب خواندن راست‌به‌چپ درست بماند («تومان 294,619»).
+        segments = []
+        if _toman_n and usd_s:
+            segments.append(("دلار", usd_s))
+        elif toman_s:
+            segments.append(("تومان", toman_s))
+        if afn_s:
+            segments.append(("افغانی", afn_s))
+        if vol_s:
+            segments.append(("حجم معاملات", vol_s))
+        # ردیف‌های اضافه (طلای ۲۴ عیار، بقیه نرخ‌های فیات) گم نشوند:
+        # اولین ردیف اضافه قیمت بزرگ شده، بقیه اینجا می‌آیند.
+        if _usd_from_extra and extra:
+            segments.insert(0, (extra[0][0], ""))
+        _extra_rest = extra[1:] if _usd_from_extra else extra
+        for _lab, _val in _extra_rest[:3]:
+            segments.append((_lab, _val))
+        if segments:
+            _sf = _font(30, bold=False)
+            _gap_seg, _gap_lv = 44, 16  # فاصله بین قطعه‌ها / برچسب-مقدار
+            _avail = 620
+
+            def _seg_w(seg):
+                lab, val = seg
+                w = fa_textlength(draw, lab, _sf)
+                if val:
+                    w += _gap_lv + draw.textlength(val, font=_sf)
+                return w
+
+            # چیدن در حداکثر دو ردیف راست‌چین
+            _rows, _cur, _cur_w = [], [], 0
+            for seg in segments:
+                sw = _seg_w(seg)
+                add = sw if not _cur else sw + _gap_seg
+                if _cur and _cur_w + add > _avail and len(_rows) < 1:
+                    _rows.append(_cur)
+                    _cur, _cur_w = [seg], sw
+                else:
+                    _cur.append(seg)
+                    _cur_w += add
+            if _cur:
+                _rows.append(_cur)
+            for ri, row in enumerate(_rows[:2]):
+                yy = 334 if len(_rows) == 1 else 318 + ri * 44
+                xx = W - 72
+                for si, (lab, val) in enumerate(row):
+                    draw_fa(draw, (xx, yy), lab, _sf, muted, anchor="rm")
+                    xx -= fa_textlength(draw, lab, _sf)
+                    if val:
+                        xx -= _gap_lv
+                        draw.text((xx, yy), val, font=_sf, fill=white,
+                                  anchor="rm")
+                        xx -= draw.textlength(val, font=_sf)
+                    if si < len(row) - 1:
+                        xx -= _gap_seg / 2
+                        draw.text((xx, yy), "·", font=_sf, fill=muted,
+                                  anchor="mm")
+                        xx -= _gap_seg / 2
+        # ── نمودار کندل‌استیک + محور قیمت ──
+        x0, x1, y0, y1 = 72, 1108, 410, 622
+        data = []
+        for c in (candles or []):
+            try:
+                o, h, l, cl = (float(c[0]), float(c[1]),
+                               float(c[2]), float(c[3]))
+                if h > 0 and l > 0:
+                    data.append((o, h, l, cl))
+            except Exception:
+                continue
+        data = data[-48:]
+        if data:
+            hi = max(c[1] for c in data)
+            lo = min(c[2] for c in data)
+        else:
+            m = _re.search(r"[\d,]*\.?\d+", price_txt.replace(",", ""))
+            cur = float(m.group(0)) if m else 1.0
+            hi, lo = cur * 1.01, cur * 0.99
+        pad = (hi - lo) * 0.08 or hi * 0.01 or 1
+        hi, lo = hi + pad, lo - pad
+
+        def _y(v):
+            return y1 - (v - lo) / (hi - lo) * (y1 - y0)
+
+        def _axis(v):
+            if v >= 1000:
+                return f"{v:,.0f}"
+            if v >= 100:
+                return f"{v:,.0f}"
+            if v >= 1:
+                return f"{v:,.4f}" if hi - lo < 0.5 else f"{v:,.2f}"
+            return f"{v:.4f}"
+
+        af = _font(24, bold=False)
+        for i in range(5):
+            v = lo + (hi - lo) * i / 4
+            yy = _y(v)
+            for xx in range(x0, x1, 18):  # خط‌چین افقی
+                draw.line([(xx, yy), (min(xx + 9, x1), yy)],
+                          fill=(255, 255, 255, 30), width=1)
+            draw.text((x1 + 16, yy), _axis(v), font=af, fill=muted,
+                      anchor="lm")
+        if data:
+            step = (x1 - x0) / len(data)
+            bw = max(6, int(step * 0.62))
+            for i, (o, h, l, cl) in enumerate(data):
+                xc = x0 + step * (i + 0.5)
+                col = green if cl >= o else red
+                draw.line([(xc, _y(h)), (xc, _y(l))], fill=col, width=3)
+                top, bot = _y(max(o, cl)), _y(min(o, cl))
+                if bot - top < 7:  # کندل تخت (مثل تتر) هم دیده شود
+                    mid = (top + bot) / 2
+                    top, bot = mid - 3.5, mid + 3.5
+                draw.rectangle(
+                    (xc - bw / 2, top, xc + bw / 2, bot), fill=col)
+            last = data[-1][3]
+            yy = _y(last)
+            for xx in range(x0, x1, 16):
+                draw.line([(xx, yy), (min(xx + 8, x1), yy)],
+                          fill=tuple(accent) + (170,), width=2)
+        else:
+            # هیچ منبعی کندل نداد: به‌جای شبکه‌ی خالی، خط قیمت فعلی +
+            # برچسب واضح (کندل ساختگی ساخته نمی‌شود)
+            m = _re.search(r"[\d,]*\.?\d+", price_txt.replace(",", ""))
+            if m:
+                yy = _y(float(m.group(0)))
+                for xx in range(x0, x1, 16):
+                    draw.line([(xx, yy), (min(xx + 8, x1), yy)],
+                              fill=tuple(accent) + (200,), width=3)
+            draw_fa(draw, ((x0 + x1) / 2, (y0 + y1) / 2 - 34),
+                    "نمودار لحظه‌ای در دسترس نیست", _font(30, bold=False),
+                    muted, anchor="mm")
+        # ── پایین: یوزرنیم + برند/ساعت ──
+        draw.text((72, 646), "@CiaNet_Self_bot", font=_font(27),
+                  fill=tuple(accent) + (255,), anchor="la")
+        # نسخه ᵛ¹ˑ³ دستی رسم می‌شود چون فونت وزیرمتن گلیف ᵥ₁₂ ندارد
+        # و خالی چاپ می‌شد؛ v و ارقام کوچک و پایین‌تر کشیده می‌شوند.
+        _bf, _vf = _font(25, bold=False), _font(17, bold=False)
+        try:
+            _stamp = iran_now()
+            _date_s = jalali_date(_stamp, persian_digits=False)
+            _time_part = f"  ·  {time_s or _stamp.strftime('%H:%M:%S')}  |  {_date_s}"
+        except Exception:
+            _time_part = f"  ·  {time_s}" if time_s else ""
+        _tw = draw.textlength(_time_part, font=_bf) if _time_part else 0
+        _brand = "CiaNet Self "
+        _bw2 = draw.textlength(_brand, font=_bf)
+        _vw = draw.textlength("v1.3", font=_vf)
+        _rx = W - 72
+        if _time_part:
+            draw.text((_rx, 646), _time_part, font=_bf, fill=muted,
+                      anchor="ra")
+            _rx -= _tw
+        draw.text((_rx - _vw, 660), "v1.3", font=_vf, fill=muted,
+                  anchor="la")
+        draw.text((_rx - _vw - _bw2, 646), _brand, font=_bf, fill=muted,
+                  anchor="la")
         buf = _io.BytesIO()
         img.convert("RGB").save(buf, format="PNG")
         return buf.getvalue()
     except Exception:
         return None
+
+
+_CANDLE_CACHE: dict = {}
+
+
+async def fetch_price_candles(symbol: str):
+    """کندل‌های واقعی ۱ ساعته (۴۸ تای آخر) برای کارت قیمت یا [].
+
+    منابع به ترتیب: بایننس (برای USDT معکوس USDCUSDT)، کراکن،
+    بیت‌فینکس، کوین‌گکو OHLC و در آخر تجمیع ساعتی قیمت‌های واقعی
+    کوین‌گکو market_chart. باگ قبلی: برای USDT فقط کوین‌گکو بود و
+    وقتی خالی/محدود برمی‌گشت، کارت فقط خط‌چین بدون کندل می‌شد.
+    کش ۵ دقیقه‌ای؛ هرگز استثنا نمی‌اندازد و کندل ساختگی نمی‌سازد
+    (تجمیع market_chart از نقاط قیمت واقعی همان بازه است).
+    """
+    import asyncio as _aio
+    import time as _time
+    sym = str(symbol or "").strip().upper()
+    if sym == "GOLD":
+        sym = "PAXG"  # طلای دیجیتال = نمودار واقعی طلا
+    if sym not in ("BTC", "ETH", "USDT", "TON", "TRX", "BNB", "SOL",
+                   "DOGE", "XRP", "LTC", "PAXG"):
+        return []
+    cached = _CANDLE_CACHE.get(sym)
+    if cached and _time.time() - cached[0] < 300:
+        return cached[1]
+
+    def _clean(rows):
+        out = []
+        for k in rows or []:
+            try:
+                o, h, l, c = float(k[0]), float(k[1]), float(k[2]), float(k[3])
+            except Exception:
+                continue
+            if o > 0 and h > 0 and l > 0 and c > 0:
+                out.append((o, max(h, o, c), min(l, o, c), c))
+        return out[-48:]
+
+    async def _binance():
+        # USDT جفت USDTUSDT ندارد؛ USDCUSDT معکوسش قیمت USDT به دلار است
+        pair = "USDCUSDT" if sym == "USDT" else f"{sym}USDT"
+        for host in ("api.binance.com", "data-api.binance.vision"):
+            try:
+                d = await _price_http_get(
+                    f"https://{host}/api/v3/klines?symbol={pair}"
+                    "&interval=1h&limit=48", timeout=5)
+                rows = [(k[1], k[2], k[3], k[4]) for k in (d or [])]
+                if sym == "USDT":  # معکوس: o/h/l/c جابه‌جا می‌شوند
+                    rows = [(1 / float(o), 1 / float(l), 1 / float(h),
+                             1 / float(c)) for o, h, l, c in rows
+                            if float(o) > 0 and float(l) > 0]
+                got = _clean(rows)
+                if got:
+                    return got
+            except Exception:
+                continue
+        return []
+
+    async def _kraken():
+        pair = {"BTC": "XBTUSD", "ETH": "ETHUSD", "USDT": "USDTUSD",
+                "TON": "TONUSD", "TRX": "TRXUSD", "SOL": "SOLUSD",
+                "DOGE": "XDGUSD", "XRP": "XRPUSD", "LTC": "LTCUSD",
+                "PAXG": "PAXGUSD"}.get(sym)  # BNB در کراکن نیست
+        if not pair:
+            return []
+        try:
+            d = await _price_http_get(
+                "https://api.kraken.com/0/public/OHLC"
+                f"?pair={pair}&interval=60", timeout=5)
+            result = (d or {}).get("result") or {}
+            for key, rows in result.items():
+                if key == "last":
+                    continue
+                got = _clean([(k[1], k[2], k[3], k[4]) for k in rows])
+                if got:
+                    return got
+        except Exception:
+            pass
+        return []
+
+    async def _bitfinex():
+        pair = {"BTC": "tBTCUSD", "ETH": "tETHUSD", "USDT": "tUSTUSD",
+                "TON": "tTONUSD", "TRX": "tTRXUSD", "SOL": "tSOLUSD",
+                "DOGE": "tDOGE:USD", "XRP": "tXRPUSD", "LTC": "tLTCUSD"}.get(sym)
+        if not pair:
+            return []
+        try:
+            d = await _price_http_get(
+                "https://api-pub.bitfinex.com/v2/candles/"
+                f"trade:1h:{pair}/hist?limit=48&sort=1", timeout=5)
+            # [mts, open, close, high, low, volume]
+            return _clean([(k[1], k[3], k[4], k[2]) for k in (d or [])])
+        except Exception:
+            return []
+
+    _cg_id = {"BTC": "bitcoin", "ETH": "ethereum", "USDT": "tether",
+              "TON": "the-open-network", "TRX": "tron",
+              "BNB": "binancecoin", "SOL": "solana", "DOGE": "dogecoin",
+              "XRP": "ripple", "LTC": "litecoin",
+              "PAXG": "pax-gold"}.get(sym)
+
+    async def _coingecko_ohlc():
+        if not _cg_id:
+            return []
+        try:
+            d = await _price_http_get(
+                f"https://api.coingecko.com/api/v3/coins/{_cg_id}/ohlc"
+                "?vs_currency=usd&days=2", timeout=5)
+            return _clean([(k[1], k[2], k[3], k[4]) for k in (d or [])])
+        except Exception:
+            return []
+
+    async def _coingecko_chart():
+        """تجمیع ساعتی نقاط قیمت واقعی market_chart (آخرین fallback)."""
+        if not _cg_id:
+            return []
+        try:
+            d = await _price_http_get(
+                f"https://api.coingecko.com/api/v3/coins/{_cg_id}"
+                "/market_chart?vs_currency=usd&days=2", timeout=5)
+            prices = (d or {}).get("prices") or []
+            buckets = {}
+            for ts, price in prices:
+                hour = int(ts) // 3600000
+                buckets.setdefault(hour, []).append(float(price))
+            rows = [(v[0], max(v), min(v), v[-1])
+                    for _h, v in sorted(buckets.items()) if v]
+            return _clean(rows)
+        except Exception:
+            return []
+
+    candles = await _binance()
+    if not candles:
+        # بقیه منابع موازی تا سقف زمانی صدازننده (۱۰ ثانیه) رد نشود
+        results = await _aio.gather(
+            _kraken(), _bitfinex(), _coingecko_ohlc(), _coingecko_chart(),
+            return_exceptions=True)
+        for got in results:
+            if isinstance(got, list) and len(got) >= 8:
+                candles = got
+                break
+        if not candles:  # هر داده واقعی، حتی کمتر از ۸ کندل
+            for got in results:
+                if isinstance(got, list) and got:
+                    candles = got
+                    break
+    if candles:
+        _CANDLE_CACHE[sym] = (_time.time(), candles)
+    return candles
 
 
 # ─── نرخ ارزهای فیات (دلار و بقیه، به تومان) ──────────────────────────
@@ -11295,6 +11969,26 @@ async def _fetch_crypto_price(cg_id: str, bn_sym: str, bb_sym: str, coin_key: st
     toman = 0.0
     if coin_key:
         toman = await _get_toman_price(coin_key)
+
+    # فیکس خطای ۸ تست زنده: برای بعضی سکه‌ها (مثل ETH) همه‌ی منابع
+    # تومانی ایرانی خالی برمی‌گشتند و قیمت تومان «—» می‌شد، درحالی‌که
+    # قیمت دلاری بود. حالا اگر تومان مستقیم نیامد، از قیمت دلاری × نرخ
+    # تتر/دلار به تومان محاسبه می‌شود (اول صرافی ایرانی، بعد نرخ فیات).
+    if price > 0 and toman <= 0:
+        rate = 0.0
+        if coin_key != "usdt":
+            try:
+                rate = await _get_usd_toman_rate()
+            except Exception:
+                rate = 0.0
+        if rate <= 0:
+            try:
+                rate, _ = await fetch_fiat_rates()
+                rate = rate or 0.0
+            except Exception:
+                rate = 0.0
+        if rate > 0:
+            toman = price * rate
 
     return price, change, vol, toman
 
@@ -11813,6 +12507,131 @@ async def run_bot(tag, config, interactive=False):
         lock.release()
 
 
+def _config_entry_fingerprint(acc) -> str:
+    try:
+        return hashlib.sha256(json.dumps(
+            acc, sort_keys=True, ensure_ascii=False,
+            default=str).encode("utf-8")).hexdigest()
+    except Exception:
+        return ""
+
+
+async def _config_account_watcher(poll_seconds: float = 10.0) -> None:
+    """Pick up accounts activated outside this process.
+
+    The Mini App (panel service) and this selfbot service share
+    config.json + saas.db + bot_data.db, but only this process owns
+    SelfBot runtimes. Before this watcher, a Mini App login started
+    the selfbot inside the *panel* process: it died with the panel
+    and collided with this service on its next restart (two clients,
+    one session file). Now activation only writes shared state
+    (config entry + enabled + unofficial mode) and this watcher
+    starts the runtime here, exactly like a bot login does.
+
+    Only new/changed entries are started (fingerprint per tag), so
+    an account whose runtime died on a fatal auth error is not
+    restarted every poll. Entries removed from config or marked
+    disabled are stopped and acked in bot_data state
+    (``runtime_stopped_at``) so a Mini App replace-login can wait
+    for the old runtime to really be gone before sending a code.
+    Official-mode entries are never started (ensure_started guard).
+    """
+    seen: dict = {}
+    seen_proxy: dict = {}
+    first_pass = True
+
+    async def _restart_for_proxy(tag, acc):
+        if await ensure_stopped(tag, "config_watcher.proxy"):
+            await ensure_started(tag, acc, caller="config_watcher.proxy")
+    while not SHUTTING_DOWN:
+        try:
+            cfg = load_config()
+            if config_state() == CONFIG_VALID:
+                for tag, acc in list(cfg.items()):
+                    if not isinstance(acc, dict):
+                        continue
+                    fp = _config_entry_fingerprint(acc)
+                    changed = seen.get(tag) != fp
+                    seen[tag] = fp
+                    proxy_fp = _config_entry_fingerprint(
+                        acc.get("proxy") or {})
+                    proxy_changed = (tag in seen_proxy
+                                     and seen_proxy[tag] != proxy_fp)
+                    seen_proxy[tag] = proxy_fp
+                    # Proxy set/removed from Mini App/admin while the
+                    # account runs here: restart it with the new proxy
+                    # (bot flow restarts too). Other config changes do
+                    # not restart a running account.
+                    if (proxy_changed and not first_pass
+                            and not acc.get("disabled")
+                            and is_running(tag)
+                            and not is_starting(tag)
+                            and not is_stopping(tag)):
+                        print(f"[{tag}][WATCHER] پروکسی عوض شد — "
+                              f"ری‌استارت اکانت با پروکسی جدید")
+                        _spawn_bg(_restart_for_proxy(tag, dict(acc)),
+                                  f"config-watcher-proxy:{tag}")
+                        continue
+                    if acc.get("disabled"):
+                        if tag in ACCOUNTS or tag in _RUNTIME_TASKS:
+                            if await ensure_stopped(
+                                    tag, "config_watcher.disabled"):
+                                try:
+                                    set_state(tag, "runtime_stopped_at",
+                                              int(time.time()))
+                                except Exception:
+                                    pass
+                        continue
+                    if first_pass or not changed:
+                        continue
+                    if (is_running(tag) or is_starting(tag)
+                            or is_stopping(tag)
+                            or tag in _RUNTIME_TASKS):
+                        continue
+                    print(f"[{tag}][WATCHER] اکانت تازه/تغییرکرده در "
+                          f"config — استارت در سرویس سلف‌بات")
+                    _spawn_bg(ensure_started(
+                        tag, acc, caller="config_watcher"),
+                        f"config-watcher:{tag}")
+                for tag in list(seen):
+                    if tag not in cfg:
+                        del seen[tag]
+                        seen_proxy.pop(tag, None)
+                        if tag in ACCOUNTS or tag in _RUNTIME_TASKS:
+                            if await ensure_stopped(
+                                    tag, "config_watcher.removed"):
+                                try:
+                                    set_state(tag, "runtime_stopped_at",
+                                              int(time.time()))
+                                except Exception:
+                                    pass
+                # Mini App delete-account (separate panel process):
+                # journal written + config entry removed there; once
+                # the runtime here is stopped, finish the journal
+                # (session files + bot_states) exactly like startup
+                # recovery. Tags still in config are mid-delete in
+                # the bot flow and are left alone.
+                try:
+                    _journal = _load_account_delete_journal()
+                    _pending = [t for t in _journal if t not in cfg
+                                and t not in ACCOUNTS
+                                and t not in _RUNTIME_TASKS
+                                and not is_running(t)
+                                and not is_starting(t)
+                                and not is_stopping(t)]
+                    if _pending:
+                        _recover_account_delete_journal()
+                except Exception as _je:
+                    print(f"⚠️ [config_watcher] delete journal: "
+                          f"{type(_je).__name__}: {_je}")
+                first_pass = False
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"⚠️ [config_watcher] {type(e).__name__}: {e}")
+        await asyncio.sleep(poll_seconds)
+
+
 async def _run_all_accounts(cfg: dict) -> None:
     """
     همه‌ی اکانت‌های cfg را استارت می‌کند و تا رسیدن سیگنال خاموشی صبر
@@ -11843,6 +12662,11 @@ async def _run_all_accounts(cfg: dict) -> None:
         pass
     except Exception as e:
         print(f"⚠️ [update] propagation check ناموفق: {e}")
+
+    # Config watcher first: its first pass records the boot entries
+    # (started by the loop below); anything activated afterwards
+    # from the Mini App / panel process is started here.
+    _spawn_bg(_config_account_watcher(), "config-watcher")
 
     problems = _validate_saas_env()
     if problems:
@@ -12113,11 +12937,11 @@ async def main():
         # add_account() را صدا نزن — چون interactive است و در systemd
         # stdin بسته است، فقط خطای "API ID must be a number" چاپ
         # می‌کنه و گیج‌کننده است. به‌جاش، فقط بگو «هیچ اکانتی نیست»
-        # و منتظر بمون — OWNER از پنل وب یا ربات اکانت اضافه می‌کنه.
+        # و منتظر بمون — OWNER از مینی‌اپ یا ربات اکانت اضافه می‌کنه.
         if len(sys.argv) > 1 and sys.argv[1] == "all":
             print(
                 "ℹ️ هیچ اکانتی در config.json نیست. "
-                "برای اضافه‌کردن اکانت: از پنل وب (port 8000) یا ربات تلگرام استفاده کن."
+                "برای اضافه‌کردن اکانت: از مینی‌اپ یا ربات تلگرام استفاده کن."
             )
         else:
             # در حالت interactive (CLI مستقیم)، wizard رو نشان بده
@@ -12126,7 +12950,7 @@ async def main():
 
     # v2.8.6 BUGFIX: embed panel در همه‌ی حالت‌ها شروع می‌شه، نه فقط "all".
     # این تضمین می‌کنه که اگه کاربر `python main.py <tag>` یا interactive
-    # اجرا کنه، پنل وب هم بالا بیاد.
+    # اجرا کنه، بک‌اند مینی‌اپ هم بالا بیاد.
     # v2.23.10 (Task 54 · CRITICAL): ربات‌های اختصاصی مستثنی شدند. زیرپروسه‌ی
     # اختصاصی env پدر (شامل CIANET_PANEL_PORT یا پیش‌فرض 8000) را به ارث
     # می‌برد و پورت پنلِ نمونه‌ی اصلی از قبل گرفته شده است → bind شکست
@@ -12135,7 +12959,7 @@ async def main():
     # روشن نمی‌شد»). همان الگوی گاردِ حلقه‌ی scheduled_messages پایین‌تر.
     embed_panel_env = os.environ.get("CIANET_EMBED_PANEL", "1").strip().lower()
     if IS_DEDICATED_BOT:
-        print("ℹ️ [embed_panel] نمونه‌ی ربات اختصاصی است — پنل وب فقط در "
+        print("ℹ️ [embed_panel] نمونه‌ی ربات اختصاصی است — مینی‌اپ فقط در "
               "نمونه‌ی اصلی اجرا می‌شود (تداخل پورت با سرور اصلی).")
     elif embed_panel_env in ("1", "true", "yes"):
         panel_port = int(os.environ.get("CIANET_PANEL_PORT", "8000"))
@@ -12148,10 +12972,10 @@ async def main():
             _EMBED_PANEL_TASK = _spawn_bg(
                 _embed_web_panel(port=panel_port), "embed_web_panel"
             )
-            print(f"🌐 [embed_panel] web panel در همین پروسه روی port {panel_port} شروع شد")
+            print(f"🌐 [embed_panel] مینی‌اپ در همین پروسه روی port {panel_port} شروع شد")
 
     # BUG-1 (P1-4): حلقه‌ی ارسالِ پیام‌های زمان‌بندی‌شده — این قابلیت از طریق
-    # پنل وب به کاربران فروخته می‌شود (جدول scheduled_messages) ولی حلقه‌اش
+    # سلف به کاربران فروخته می‌شود (جدول scheduled_messages) ولی حلقه‌اش
     # هیچ‌جا spawn نمی‌شد، پس پیام‌ها هرگز ارسال نمی‌شدند. فقط در نمونه‌ی
     # اصلی spawn می‌شود: زیرپروسه‌های «ربات اختصاصی» (SELFBOT_DEDICATED_BOT)
     # دیتابیسِ جدا و خالی از scheduled_messages دارند و حلقه‌ی بی‌اثر
@@ -12238,12 +13062,12 @@ def _run_forever():
             time.sleep(wait_time)
 
 
-# ─── v2.8.5: Embed Web Panel into selfbot process ─────────────────────
-# این تابع uvicorn را در همین event loop اجرا می‌کند تا web panel
+# ─── Embed Mini App backend into selfbot process ─────────────────────
+# این تابع uvicorn را در همین event loop اجرا می‌کند تا بک‌اند مینی‌اپ
 # دسترسی مستقیم به ACCOUNTS dict و Telethon clients داشته باشد.
 
 async def _embed_web_panel(host: str = "127.0.0.1", port: int = 8000):
-    """شروع web panel در همین پروسه — برای دسترسی به Telethon clients.
+    """شروع مینی‌اپ در همین پروسه — برای دسترسی به Telethon clients.
 
     v2.23.10 (Task 54): SystemExit هم بلعیده می‌شود. uvicorn روی شکستِ
     bind (پورتِ اشغال) داخل serve فقط sys.exit(1) می‌زند — SystemExit از
@@ -12263,7 +13087,7 @@ async def _embed_web_panel(host: str = "127.0.0.1", port: int = 8000):
         # در همین event loop اجرا کن — نه پروسه‌ی جدا
         await server.serve()
     except (Exception, SystemExit) as e:
-        print(f"⚠️ [embed_panel] خطا در شروع web panel (port {port}): "
+        print(f"⚠️ [embed_panel] خطا در شروع مینی‌اپ (port {port}): "
               f"{type(e).__name__}: {e} — بقیه‌ی سیستم ادامه می‌دهد.")
     except BaseException as e:  # noqa: BLE001 — KeyboardInterrupt و امثالش
         print(f"⚠️ [embed_panel] توقف با {type(e).__name__}.")
@@ -12405,9 +13229,9 @@ async def _scheduled_message_loop():
 #        (key:{value} guarded against arbitrary-key writes).
 #
 # Panel link:
-#  10. owner_panel_link              ✗→✓ FIXED: alias for _show_owner_web_panel
-#  11. panel_link:                   ✗→✓ FIXED: alias for _show_owner_web_panel
-#        (real button uses owner_web_panel — these were spec-only names)
+#  10. owner_panel_link              ✗→✓ FIXED: alias for _show_owner_miniapp
+#  11. panel_link:                   ✗→✓ FIXED: alias for _show_owner_miniapp
+#        (real button uses owner_miniapp — these were spec-only names)
 #
 # Backup:
 #  12. owner_backup                  ⚠→✓ FIXED: password was sent to
@@ -12479,7 +13303,8 @@ __all__ = [
     'DEFAULT_CARD_HOLDER',
     'DEFAULT_CARD_NUMBER',
     'DOWNLOADS_DIR',
-    'ENEMY_REPLIES', 'render_price_card_bytes',
+    'ENEMY_REPLIES', 'render_price_card_bytes', 'fetch_price_candles',
+    'format_price_caption',
     'FEATURE_LABELS',
     'FLOOD_RECOVER_GRACE',
     'FONT_CHOICES',

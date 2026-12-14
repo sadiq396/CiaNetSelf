@@ -8,9 +8,12 @@ Contents:
   * Telegram WebApp initData validation (per Telegram docs):
     data_check_string = sorted "key=value" lines (excluding "hash"),
     secret key = HMAC-SHA256(b"WebAppData", bot_token),
-    compare with hmac.compare_digest. The bot token is ALWAYS passed in
-    by the caller (the existing ADMIN_BOT_TOKEN value from core) — it is
-    never hardcoded here and never read from a new env name.
+    compare with hmac.compare_digest. Bot tokens are ALWAYS passed in
+    by the caller (the existing ADMIN_BOT_TOKEN / HELPER_BOT_TOKEN
+    values from core) — never hardcoded here. The Mini App may be
+    opened from EITHER bot (main or support/helper), and Telegram
+    signs initData with the token of the bot it was opened from, so
+    every configured bot token must be tried.
   * tg_user_profiles table (Telegram profile DB, plan §5): upsert/sync
     from a Telegram user dict. The phone is stored ONLY when Telegram
     itself provides it; a missing phone is never fabricated and never
@@ -25,8 +28,10 @@ Contents:
 No secrets are logged or returned by anything in this module.
 """
 
+import base64
 import hashlib
 import hmac
+import os
 import ipaddress
 import json
 import sqlite3
@@ -37,21 +42,27 @@ import urllib.request
 
 # ─── Telegram WebApp initData validation ─────────────────────────────
 
-# initData is considered stale after 24h (Telegram recommends checking
-# auth_date; the Mini App itself always sends fresh data).
-INIT_DATA_MAX_AGE_SEC = 24 * 3600
+# initData is considered stale after 7 days. Telegram recommends
+# checking auth_date but sets no maximum; a 24h cut-off rejected real
+# users when the server clock was ahead or Telegram reused a cached
+# WebView session, showing "initData نامعتبر است" for a live login.
+INIT_DATA_MAX_AGE_SEC = 7 * 24 * 3600
 
 
-def validate_init_data(init_data: str, bot_token: str, max_age_sec=None):
+def validate_init_data(init_data: str, bot_token, max_age_sec=None):
     """Validate Telegram WebApp ``initData``.
 
     Args:
         init_data: raw query string from Telegram (the value of the
             ``X-Telegram-Init-Data`` header / ``Telegram.WebApp.initData``).
-        bot_token: bot token, passed in by the caller (existing
-            ADMIN_BOT_TOKEN value from core). Never hardcoded here.
+        bot_token: one bot token OR an iterable of bot tokens, passed
+            in by the caller (existing ADMIN_BOT_TOKEN and
+            HELPER_BOT_TOKEN values from core). Never hardcoded here.
+            initData signed by ANY of them is accepted, because the
+            Mini App can be opened from the main bot or the
+            support/helper bot.
         max_age_sec: reject data older than this (auth_date check);
-            None disables the age check. Defaults to 24h.
+            None disables the age check. Defaults to 7 days.
 
     Returns:
         The parsed ``user`` dict (Telegram user object) on success,
@@ -66,7 +77,17 @@ def validate_init_data(init_data: str, bot_token: str, max_age_sec=None):
         max_age_sec = INIT_DATA_MAX_AGE_SEC
     if not init_data or not isinstance(init_data, str):
         return None
-    if not bot_token:
+    if isinstance(bot_token, str):
+        tokens = [bot_token]
+    else:
+        try:
+            tokens = list(bot_token or [])
+        except TypeError:
+            tokens = []
+    # Dedupe, drop empties; order preserved.
+    tokens = list(dict.fromkeys(
+        t.strip() for t in tokens if isinstance(t, str) and t.strip()))
+    if not tokens:
         return None
     try:
         # parse_qsl decodes percent-encoding; keep_blank_values so a
@@ -78,26 +99,45 @@ def validate_init_data(init_data: str, bot_token: str, max_age_sec=None):
     received_hash = data.pop("hash", None)
     if not received_hash:
         return None
-    # Telegram also sends "signature" for third-party validation; it is
-    # not part of the Bot-API hash check and must be excluded too.
-    data.pop("signature", None)
     if max_age_sec is not None:
         try:
             auth_date = int(data.get("auth_date", "0"))
         except (TypeError, ValueError):
             return None
-        if auth_date <= 0 or (time.time() - auth_date) > max_age_sec:
+        age = time.time() - auth_date
+        # Reject stale data; tolerate a server clock up to a day
+        # behind Telegram instead of rejecting every real login.
+        if auth_date <= 0 or age > max_age_sec or age < -86400:
             return None
-    data_check_string = "\n".join(
-        f"{k}={v}" for k, v in sorted(data.items())
-    )
-    secret_key = hmac.new(
-        b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256
-    ).digest()
-    computed = hmac.new(
-        secret_key, data_check_string.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
-    if not hmac.compare_digest(computed, received_hash):
+    # Bot API 8.0+ initData carries "signature" (Ed25519, for
+    # third-party validation). For the bot-token hash check Telegram
+    # includes EVERY field except "hash" — signature stays IN.
+    # Excluding it (the old code) made every modern client fail with
+    # "initData نامعتبر است" and the self look inactive. Accept the
+    # legacy excluded variant too: both still require a valid HMAC
+    # with a real bot token, so neither can be forged.
+    check_variants = []
+    for exclude_signature in (False, True):
+        items = [(k, v) for k, v in pairs if k != "hash"
+                 and not (exclude_signature and k == "signature")]
+        dcs = "\n".join(f"{k}={v}" for k, v in sorted(items))
+        if dcs not in check_variants:
+            check_variants.append(dcs)
+    matched = False
+    for token in tokens:
+        secret_key = hmac.new(
+            b"WebAppData", token.encode("utf-8"), hashlib.sha256
+        ).digest()
+        for data_check_string in check_variants:
+            computed = hmac.new(
+                secret_key, data_check_string.encode("utf-8"),
+                hashlib.sha256).hexdigest()
+            if hmac.compare_digest(computed, received_hash):
+                matched = True
+                break
+        if matched:
+            break
+    if not matched:
         return None
     raw_user = data.get("user")
     if not raw_user:
@@ -132,10 +172,14 @@ def ensure_tg_user_profiles_table(db_path):
             "  phone TEXT,"  # NULL unless Telegram itself provided it
             "  is_premium INTEGER DEFAULT 0,"
             "  photo_file_id TEXT,"
+            "  photo_url TEXT,"
             "  last_seen TEXT,"
             "  updated_at TEXT"
             ")"
         )
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(tg_user_profiles)")}
+        if "photo_url" not in cols:
+            conn.execute("ALTER TABLE tg_user_profiles ADD COLUMN photo_url TEXT")
 
 
 def upsert_tg_profile(db_path, user):
@@ -157,6 +201,7 @@ def upsert_tg_profile(db_path, user):
         phone = str(phone).strip() or None
     bio = user.get("bio") or user.get("about")
     photo = user.get("photo_file_id")
+    photo_url = user.get("photo_url")
     with _connect(db_path) as conn:
         row = conn.execute(
             "SELECT phone FROM tg_user_profiles WHERE user_id = ?",
@@ -166,8 +211,8 @@ def upsert_tg_profile(db_path, user):
             conn.execute(
                 "INSERT INTO tg_user_profiles "
                 "(user_id, username, first_name, last_name, bio, phone,"
-                " is_premium, photo_file_id, last_seen, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " is_premium, photo_file_id, photo_url, last_seen, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     int(user["id"]),
                     user.get("username"),
@@ -177,6 +222,7 @@ def upsert_tg_profile(db_path, user):
                     phone,
                     1 if user.get("is_premium") else 0,
                     photo,
+                    photo_url,
                     now,
                     now,
                 ),
@@ -193,6 +239,7 @@ def upsert_tg_profile(db_path, user):
                 " phone = ?,"
                 " is_premium = ?,"
                 " photo_file_id = COALESCE(?, photo_file_id),"
+                " photo_url = COALESCE(?, photo_url),"
                 " last_seen = ?, updated_at = ?"
                 " WHERE user_id = ?",
                 (
@@ -203,6 +250,7 @@ def upsert_tg_profile(db_path, user):
                     phone if phone is not None else stored_phone,
                     1 if user.get("is_premium") else 0,
                     photo,
+                    photo_url,
                     now,
                     now,
                     int(user["id"]),
@@ -218,7 +266,7 @@ def get_tg_profile(db_path, user_id):
         with _connect(db_path) as conn:
             row = conn.execute(
                 "SELECT user_id, username, first_name, last_name, bio,"
-                " phone, is_premium, photo_file_id, last_seen, updated_at"
+                " phone, is_premium, photo_file_id, photo_url, last_seen, updated_at"
                 " FROM tg_user_profiles WHERE user_id = ?",
                 (int(user_id),),
             ).fetchone()
@@ -302,6 +350,98 @@ def save_bot_theme(db_path, theme):
     if not isinstance(theme, dict):
         raise ValueError("theme must be a dict")
     return save_theme(db_path, BOT_THEME_USER_ID, theme)
+
+
+# ─── Shared UI language (Mini App + bot panel, one source) ───────────
+# The Mini App language and the bot-panel language are the SAME setting,
+# stored once in the shared SaaS DB (saas.db / DB_PATH). Changing it in
+# either place is seen in the other; localStorage is only a paint cache.
+
+def ensure_user_ui_prefs_table(db_path):
+    with _connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS user_ui_prefs ("
+            "  user_id INTEGER PRIMARY KEY,"
+            "  lang TEXT NOT NULL DEFAULT 'fa',"
+            "  updated_at TEXT"
+            ")"
+        )
+
+
+def get_ui_lang(db_path, user_id):
+    """Shared UI language for a user: 'fa' (default) or 'en'."""
+    try:
+        ensure_user_ui_prefs_table(db_path)
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT lang FROM user_ui_prefs WHERE user_id = ?",
+                (int(user_id),),
+            ).fetchone()
+    except Exception:
+        return "fa"
+    return "en" if row and row["lang"] == "en" else "fa"
+
+
+def set_ui_lang(db_path, user_id, lang):
+    """Store the shared UI language. Returns the stored value."""
+    lang = "en" if lang == "en" else "fa"
+    ensure_user_ui_prefs_table(db_path)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO user_ui_prefs (user_id, lang, updated_at)"
+            " VALUES (?, ?, ?)"
+            " ON CONFLICT(user_id) DO UPDATE SET"
+            " lang = excluded.lang, updated_at = excluded.updated_at",
+            (int(user_id), lang, now),
+        )
+    return lang
+
+# ─── Connection mode: official / unofficial Telegram API (§14) ──────
+# One shared row for Mini App + bot panel + dot command + selfbot
+# service. unofficial = Telethon selfbot connected (Telegram itself may
+# show the unofficial-client warning). official = self session is
+# terminated, only the official Bot API remains; when Telegram clears
+# its warning is Telegram's decision, never promised instant.
+
+CONNECTION_MODES = ("official", "unofficial")
+
+
+def ensure_miniapp_settings_table(db_path):
+    with _connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS miniapp_settings ("
+            "  user_id INTEGER, key TEXT, value TEXT,"
+            "  PRIMARY KEY(user_id, key))")
+
+
+def get_connection_mode(db_path, user_id):
+    """Shared connection mode; default unofficial (a connected
+    Telethon selfbot is an unofficial client)."""
+    try:
+        ensure_miniapp_settings_table(db_path)
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT value FROM miniapp_settings"
+                " WHERE user_id = ? AND key = 'connection_mode'",
+                (int(user_id),)).fetchone()
+    except Exception:
+        return "unofficial"
+    return "official" if row and row["value"] == "official" else "unofficial"
+
+
+def set_connection_mode(db_path, user_id, mode):
+    mode = str(mode or "").strip().lower()
+    if mode not in CONNECTION_MODES:
+        raise ValueError("mode باید official یا unofficial باشد")
+    ensure_miniapp_settings_table(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO miniapp_settings (user_id, key, value)"
+            " VALUES (?, 'connection_mode', ?)"
+            " ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
+            (int(user_id), mode))
+    return mode
 
 
 # ─── Keyword alerts (plan §16) ────────────────────────────────────────
@@ -413,22 +553,55 @@ def ensure_format_mode_table(db_path):
         )
 
 
-def get_format_mode(db_path, user_id):
-    """Active global format mode for a user, or None when off."""
+FORMAT_MODE_ORDER = ("quote", "spoiler", "mono", "italic", "bold",
+                     "underline", "strike")
+
+
+def normalize_format_modes(value):
+    """Canonical list of independently-enabled formats.
+
+    Stored comma-joined in the existing ``mode`` column, so old rows
+    (single mode) keep working with no migration. Each of the seven
+    formats has its own on/off switch (Mini App, panel button and dot
+    command share this one state); turning one on never turns another
+    off.
+    """
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        raw = list(value)
+    else:
+        raw = str(value).replace("،", ",").split(",")
+    out = []
+    for item in raw:
+        canonical = normalize_format_mode(item)
+        if canonical and canonical not in out:
+            out.append(canonical)
+    return [m for m in FORMAT_MODE_ORDER if m in out]
+
+
+def get_format_modes(db_path, user_id):
+    """All independently-enabled global formats for a user ([] = off)."""
     try:
         ensure_format_mode_table(db_path)
         with _connect(db_path) as conn:
             row = conn.execute(
                 "SELECT mode FROM user_format_mode WHERE user_id = ?",
                 (int(user_id),)).fetchone()
-        return normalize_format_mode(row["mode"]) if row else None
+        return normalize_format_modes(row["mode"] if row else None)
     except Exception:
-        return None
+        return []
 
 
-def set_format_mode(db_path, user_id, mode):
-    """Set/clear the global format mode; returns the stored mode/None."""
-    canonical = normalize_format_mode(mode)
+def get_format_mode(db_path, user_id):
+    """First active format (back-compat) or None when all off."""
+    modes = get_format_modes(db_path, user_id)
+    return modes[0] if modes else None
+
+
+def set_format_modes(db_path, user_id, modes):
+    """Replace the enabled-format set; returns the stored list."""
+    canonical = normalize_format_modes(modes)
     ensure_format_mode_table(db_path)
     with _connect(db_path) as conn:
         conn.execute(
@@ -436,35 +609,87 @@ def set_format_mode(db_path, user_id, mode):
             "VALUES (?, ?, datetime('now')) "
             "ON CONFLICT(user_id) DO UPDATE SET mode = excluded.mode, "
             "updated_at = excluded.updated_at",
-            (int(user_id), canonical),
+            (int(user_id), ",".join(canonical) or None),
         )
     return canonical
 
 
-def toggle_format_mode(db_path, user_id, mode):
-    """Toggle one format in the shared global state.
+def set_format_mode(db_path, user_id, mode):
+    """Legacy single-mode setter: None/'' clears all, else only that one."""
+    canonical = normalize_format_mode(mode)
+    set_format_modes(db_path, user_id, [canonical] if canonical else [])
+    return canonical
 
-    Turning a format on replaces any previously active format (the
-    global state intentionally holds one mode); toggling the active
-    format turns formatting off. Returns the stored mode/None.
-    """
+
+def toggle_format_mode(db_path, user_id, mode):
+    """Toggle ONE format independently; returns the full enabled list."""
     canonical = normalize_format_mode(mode)
     if not canonical:
-        return set_format_mode(db_path, user_id, None)
-    current = get_format_mode(db_path, user_id)
-    return set_format_mode(
-        db_path, user_id, None if current == canonical else canonical)
+        return set_format_modes(db_path, user_id, [])
+    modes = get_format_modes(db_path, user_id)
+    if canonical in modes:
+        modes.remove(canonical)
+    else:
+        modes.append(canonical)
+    return set_format_modes(db_path, user_id, modes)
 
 
 def wrap_format_html(text, mode):
-    """HTML-escape text and wrap in the mode's Telegram HTML tag."""
+    """HTML-escape text and wrap in every enabled format's tag.
+
+    ``mode`` may be a single name, a comma-joined string or a list.
+    Blockquote/spoiler wrap outermost so Telegram renders them sanely.
+    """
     import html as _html
-    canonical = normalize_format_mode(mode)
     body = _html.escape(str(text))
-    if not canonical:
-        return body
-    tag = FORMAT_MODE_TAGS[canonical]
-    return "<{0}>{1}</{0}>".format(tag, body)
+    for canonical in reversed(normalize_format_modes(mode)):
+        tag = FORMAT_MODE_TAGS[canonical]
+        body = "<{0}>{1}</{0}>".format(tag, body)
+    return body
+
+
+def markdown_to_blockquote_html(text, expandable=True):
+    """Bot message -> Telegram expandable blockquote (blue quote block).
+
+    Converts the project's markdown-ish bot text (**bold**, `code`,
+    [label](url)) to safe HTML and wraps the WHOLE message in
+    <blockquote expandable> so edit/delete logs and other bot
+    deliveries render as the highlighted quoted block. User text is
+    escaped first, so a logged message can never inject entities.
+    """
+    import html as _html
+    import re as _re
+    body = _html.escape(str(text or ""))
+    body = _re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
+                   r'<a href="\2">\1</a>', body)
+    body = _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", body, flags=_re.S)
+    body = _re.sub(r"`([^`]+)`", r"<code>\1</code>", body)
+    tag = "blockquote expandable" if expandable else "blockquote"
+    return "<{0}>{1}</blockquote>".format(tag, body)
+
+
+def info_card_text(name, user_id, username=None, phone=None, bio=None,
+                   photo_count=None, status=None, is_premium=False):
+    """Premium .اطلاعات card text (username WITHOUT @, phone hidden
+    unless Telegram/DB actually provided it)."""
+    uname = str(username or "").lstrip("@").strip()
+    lines = [
+        "🪪 **اطلاعات کاربر**",
+        "━━━━━━━━━━━━━━",
+        f"👤 **نام:** {name or '—'}",
+        f"🆔 **آیدی عددی:** `{user_id}`",
+        f"🔖 **یوزرنیم:** {uname if uname else 'ندارد'}",
+        f"📱 **شماره:** {phone if phone else 'مخفی 🔒'}",
+    ]
+    if photo_count is not None:
+        lines.append(f"🖼️ **عکس پروفایل:** {photo_count} عکس")
+    if status:
+        lines.append(f"🟢 **وضعیت:** {status}")
+    if is_premium:
+        lines.append("⭐ **تلگرام پرمیوم:** دارد")
+    lines.append(f"📝 **بیو:**\n{bio if bio else '—'}")
+    lines.append("━━━━━━━━━━━━━━")
+    return "\n".join(lines)
 
 
 # ─── ترجمه خودکار خروجی + ترجمه ریپلای (2026-12-11) ────────────────
@@ -611,9 +836,19 @@ def ensure_copy_tracker_tables(db_path):
             "  old_text TEXT,"
             "  new_text TEXT,"
             "  media_type TEXT,"
-            "  created_at TEXT"
+            "  created_at TEXT,"
+            "  sender_username TEXT,"
+            "  chat_title TEXT,"
+            "  chat_username TEXT"
             ")"
         )
+        # مهاجرت جدول‌های قدیمی tracker_log (ستون‌های تازه .پیام حذف کرده)
+        _cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(tracker_log)")}
+        for _c in ("sender_username", "chat_title", "chat_username"):
+            if _c not in _cols:
+                conn.execute(
+                    f"ALTER TABLE tracker_log ADD COLUMN {_c} TEXT")
 
 
 def _copy_row(row):
@@ -881,6 +1116,363 @@ def finish_delete_request(db_path, request_id, ok, deleted_count=0,
              str(result or "")[:500], int(request_id)))
 
 
+# ─── پاکسازی حساب‌های حذف‌شده (Deleted Account cleanup) ─────────────
+# اسکن: سلف دیالوگ‌ها و مخاطب‌های «حساب حذف‌شده» را پیدا و پیش‌نمایش
+# (تعداد + فهرست) ذخیره می‌کند؛ حذف فقط بعد از تایید کاربر و فقط روی
+# همان فهرست تاییدشده اجرا می‌شود. access_hash فقط در DB می‌ماند و
+# هرگز در خروجی عمومی API نمی‌آید.
+
+def ensure_cleanup_tables(db_path):
+    with _connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS deleted_cleanup_requests ("
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "  user_id INTEGER NOT NULL,"
+            "  action TEXT NOT NULL,"            # scan | run
+            "  scan_id INTEGER,"                # برای run: اسکن تاییدشده
+            "  status TEXT NOT NULL DEFAULT 'pending',"
+            "  found_count INTEGER NOT NULL DEFAULT 0,"
+            "  deleted_count INTEGER NOT NULL DEFAULT 0,"
+            "  preview TEXT,"                   # JSON فهرست پیدا‌شده‌ها
+            "  result TEXT,"
+            "  created_at TEXT,"
+            "  updated_at TEXT"
+            ")"
+        )
+
+
+def _cleanup_preview(row, public=True):
+    try:
+        items = json.loads(row["preview"] or "[]")
+    except Exception:
+        items = []
+    if public:
+        items = [{"id": it.get("id"), "name": it.get("name"),
+                  "kind": it.get("kind")} for it in items
+                 if isinstance(it, dict)]
+    return items
+
+
+def _cleanup_row(row, public=True):
+    return {
+        "id": row["id"], "user_id": row["user_id"],
+        "action": row["action"], "scan_id": row["scan_id"],
+        "status": row["status"], "found_count": row["found_count"],
+        "deleted_count": row["deleted_count"],
+        "preview": _cleanup_preview(row, public=public),
+        "result": row["result"], "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def enqueue_cleanup_request(db_path, user_id, action, scan_id=None):
+    """Queue a deleted-account cleanup scan/run.
+
+    ``run`` requires ``scan_id`` of the user's own finished scan with
+    at least one found account — deletion only ever touches that
+    confirmed preview list.
+    """
+    action = str(action or "").strip().lower()
+    if action not in ("scan", "run"):
+        raise ValueError("عملیات نامعتبر است؛ اول اسکن کن")
+    ensure_cleanup_tables(db_path)
+    with _connect(db_path) as conn:
+        if action == "run":
+            if not scan_id:
+                raise ValueError("اول اسکن کن و فهرست را تایید کن")
+            scan = conn.execute(
+                "SELECT * FROM deleted_cleanup_requests WHERE id = ?"
+                " AND user_id = ? AND action = 'scan'"
+                " AND status = 'done'",
+                (int(scan_id), int(user_id))).fetchone()
+            if scan is None or not _cleanup_preview(scan):
+                raise ValueError(
+                    "اسکن معتبری پیدا نشد؛ دوباره اسکن کن و تایید کن")
+        cur = conn.execute(
+            "INSERT INTO deleted_cleanup_requests (user_id, action,"
+            " scan_id, status, created_at, updated_at)"
+            " VALUES (?, ?, ?, 'pending', datetime('now'),"
+            " datetime('now'))",
+            (int(user_id), action,
+             int(scan_id) if scan_id else None))
+        row = conn.execute(
+            "SELECT * FROM deleted_cleanup_requests WHERE id = ?",
+            (cur.lastrowid,)).fetchone()
+    return _cleanup_row(row)
+
+
+def list_cleanup_requests(db_path, user_id, limit=10):
+    ensure_cleanup_tables(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM deleted_cleanup_requests WHERE user_id = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (int(user_id), max(1, min(int(limit), 50)))).fetchall()
+    return [_cleanup_row(r) for r in rows]
+
+
+def get_cleanup_scan_items(db_path, scan_id):
+    """Internal: full preview items (with access_hash) of a scan."""
+    ensure_cleanup_tables(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM deleted_cleanup_requests WHERE id = ?",
+            (int(scan_id),)).fetchone()
+    return _cleanup_preview(row, public=False) if row else []
+
+
+def claim_next_cleanup_request(db_path, user_ids):
+    ids = [int(u) for u in (user_ids or []) if u]
+    if not ids:
+        return None
+    ensure_cleanup_tables(db_path)
+    marks = ",".join("?" * len(ids))
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT * FROM deleted_cleanup_requests"
+                " WHERE user_id IN (%s)"
+                " AND (status = 'pending' OR (status = 'running' AND"
+                "  updated_at < datetime('now', '-15 minutes')))"
+                " ORDER BY id ASC LIMIT 1" % marks, ids).fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            conn.execute(
+                "UPDATE deleted_cleanup_requests SET status = 'running',"
+                " updated_at = datetime('now') WHERE id = ?",
+                (row["id"],))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    claimed = _cleanup_row(row, public=False)
+    claimed["status"] = "running"
+    return claimed
+
+
+def update_cleanup_progress(db_path, request_id, deleted_count):
+    ensure_cleanup_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE deleted_cleanup_requests SET deleted_count = ?,"
+            " updated_at = datetime('now') WHERE id = ?",
+            (int(deleted_count), int(request_id)))
+
+
+def finish_cleanup_request(db_path, request_id, ok, found_count=0,
+                           deleted_count=0, preview=None, result=""):
+    ensure_cleanup_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE deleted_cleanup_requests SET status = ?,"
+            " found_count = ?, deleted_count = ?, preview = ?,"
+            " result = ?, updated_at = datetime('now') WHERE id = ?",
+            ("done" if ok else "failed", int(found_count),
+             int(deleted_count),
+             json.dumps(preview or [], ensure_ascii=False),
+             str(result or "")[:500], int(request_id)))
+
+
+# ─── حذف کانال/گروه بی‌فعالیت (inactive channel/group cleanup) ───
+# اسکن: سلف کانال‌ها/گروه‌هایی را که دست‌کم ``days`` روز (پیش‌فرض
+# ۶۰ روز = ۲ ماه) فعالیت نداشته‌اند پیدا و پیش‌نمایش (نام + آخرین
+# فعالیت + روزهای بی‌فعالیتی) ذخیره می‌کند؛ خروج فقط بعد از تایید
+# کاربر و فقط از همان فهرست تاییدشده. access_hash فقط در DB می‌ماند.
+
+INACTIVE_KINDS = ("channel", "group")
+INACTIVE_DEFAULT_DAYS = 60
+
+
+def _inactive_kind(kind):
+    kind = str(kind or "").strip().lower()
+    if kind not in INACTIVE_KINDS:
+        raise ValueError("نوع نامعتبر است؛ کانال یا گروه")
+    return kind
+
+
+def _inactive_days(days):
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        days = INACTIVE_DEFAULT_DAYS
+    return max(1, min(days, 3650))
+
+
+def ensure_inactive_tables(db_path):
+    with _connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS inactive_cleanup_requests ("
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "  user_id INTEGER NOT NULL,"
+            "  kind TEXT NOT NULL,"              # channel | group
+            "  action TEXT NOT NULL,"            # scan | run
+            "  scan_id INTEGER,"                # برای run: اسکن تاییدشده
+            "  days INTEGER NOT NULL DEFAULT 60,"
+            "  status TEXT NOT NULL DEFAULT 'pending',"
+            "  found_count INTEGER NOT NULL DEFAULT 0,"
+            "  deleted_count INTEGER NOT NULL DEFAULT 0,"
+            "  preview TEXT,"                   # JSON فهرست پیدا‌شده‌ها
+            "  result TEXT,"
+            "  created_at TEXT,"
+            "  updated_at TEXT"
+            ")"
+        )
+
+
+def _inactive_preview(row, public=True):
+    try:
+        items = json.loads(row["preview"] or "[]")
+    except Exception:
+        items = []
+    if public:
+        items = [{"id": it.get("id"), "name": it.get("name"),
+                  "username": it.get("username"),
+                  "kind": it.get("kind"),
+                  "last_activity": it.get("last_activity"),
+                  "days_inactive": it.get("days_inactive")}
+                 for it in items if isinstance(it, dict)]
+    return items
+
+
+def _inactive_row(row, public=True):
+    return {
+        "id": row["id"], "user_id": row["user_id"],
+        "kind": row["kind"], "action": row["action"],
+        "scan_id": row["scan_id"], "days": row["days"],
+        "status": row["status"], "found_count": row["found_count"],
+        "deleted_count": row["deleted_count"],
+        "preview": _inactive_preview(row, public=public),
+        "result": row["result"], "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def enqueue_inactive_request(db_path, user_id, kind, action,
+                             scan_id=None, days=None):
+    """Queue an inactive channel/group scan/run.
+
+    ``run`` requires ``scan_id`` of the user's own finished scan of
+    the SAME kind with at least one found chat — leaving only ever
+    touches that confirmed preview list.
+    """
+    kind = _inactive_kind(kind)
+    action = str(action or "").strip().lower()
+    if action not in ("scan", "run"):
+        raise ValueError("عملیات نامعتبر است؛ اول اسکن کن")
+    days = _inactive_days(days)
+    ensure_inactive_tables(db_path)
+    with _connect(db_path) as conn:
+        if action == "run":
+            if not scan_id:
+                raise ValueError("اول اسکن کن و فهرست را تایید کن")
+            scan = conn.execute(
+                "SELECT * FROM inactive_cleanup_requests WHERE id = ?"
+                " AND user_id = ? AND kind = ? AND action = 'scan'"
+                " AND status = 'done'",
+                (int(scan_id), int(user_id), kind)).fetchone()
+            if scan is None or not _inactive_preview(scan):
+                raise ValueError(
+                    "اسکن معتبری پیدا نشد؛ دوباره اسکن کن و تایید کن")
+            days = scan["days"]
+        cur = conn.execute(
+            "INSERT INTO inactive_cleanup_requests (user_id, kind,"
+            " action, scan_id, days, status, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, 'pending', datetime('now'),"
+            " datetime('now'))",
+            (int(user_id), kind, action,
+             int(scan_id) if scan_id else None, days))
+        row = conn.execute(
+            "SELECT * FROM inactive_cleanup_requests WHERE id = ?",
+            (cur.lastrowid,)).fetchone()
+    return _inactive_row(row)
+
+
+def list_inactive_requests(db_path, user_id, kind=None, limit=10):
+    ensure_inactive_tables(db_path)
+    with _connect(db_path) as conn:
+        if kind:
+            rows = conn.execute(
+                "SELECT * FROM inactive_cleanup_requests"
+                " WHERE user_id = ? AND kind = ?"
+                " ORDER BY id DESC LIMIT ?",
+                (int(user_id), _inactive_kind(kind),
+                 max(1, min(int(limit), 50)))).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM inactive_cleanup_requests"
+                " WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                (int(user_id),
+                 max(1, min(int(limit), 50)))).fetchall()
+    return [_inactive_row(r) for r in rows]
+
+
+def get_inactive_scan_items(db_path, scan_id):
+    """Internal: full preview items (with access_hash) of a scan."""
+    ensure_inactive_tables(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM inactive_cleanup_requests WHERE id = ?",
+            (int(scan_id),)).fetchone()
+    return _inactive_preview(row, public=False) if row else []
+
+
+def claim_next_inactive_request(db_path, user_ids):
+    ids = [int(u) for u in (user_ids or []) if u]
+    if not ids:
+        return None
+    ensure_inactive_tables(db_path)
+    marks = ",".join("?" * len(ids))
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT * FROM inactive_cleanup_requests"
+                " WHERE user_id IN (%s)"
+                " AND (status = 'pending' OR (status = 'running' AND"
+                "  updated_at < datetime('now', '-15 minutes')))"
+                " ORDER BY id ASC LIMIT 1" % marks, ids).fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            conn.execute(
+                "UPDATE inactive_cleanup_requests"
+                " SET status = 'running',"
+                " updated_at = datetime('now') WHERE id = ?",
+                (row["id"],))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    claimed = _inactive_row(row, public=False)
+    claimed["status"] = "running"
+    return claimed
+
+
+def update_inactive_progress(db_path, request_id, deleted_count):
+    ensure_inactive_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE inactive_cleanup_requests SET deleted_count = ?,"
+            " updated_at = datetime('now') WHERE id = ?",
+            (int(deleted_count), int(request_id)))
+
+
+def finish_inactive_request(db_path, request_id, ok, found_count=0,
+                            deleted_count=0, preview=None, result=""):
+    ensure_inactive_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE inactive_cleanup_requests SET status = ?,"
+            " found_count = ?, deleted_count = ?, preview = ?,"
+            " result = ?, updated_at = datetime('now') WHERE id = ?",
+            ("done" if ok else "failed", int(found_count),
+             int(deleted_count),
+             json.dumps(preview or [], ensure_ascii=False),
+             str(result or "")[:500], int(request_id)))
+
+
 def get_tracker_enabled(db_path, user_id):
     """Shared anti-delete/edit toggle: True/False, or None if never set
     (so the selfbot can migrate its old per-account state once)."""
@@ -912,7 +1504,8 @@ TRACKER_LOG_MAX_PER_USER = 200
 
 def add_tracker_log(db_path, user_id, kind, chat_id=None, sender_id=None,
                     sender_name="", old_text="", new_text="",
-                    media_type=None):
+                    media_type=None, sender_username="", chat_title="",
+                    chat_username=""):
     """Store one deleted/edited previous-version entry for the Mini App
     log view. Keeps only the newest TRACKER_LOG_MAX_PER_USER rows."""
     if kind not in ("deleted", "edited"):
@@ -921,14 +1514,17 @@ def add_tracker_log(db_path, user_id, kind, chat_id=None, sender_id=None,
     with _connect(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO tracker_log (user_id, kind, chat_id, sender_id,"
-            " sender_name, old_text, new_text, media_type, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+            " sender_name, old_text, new_text, media_type, created_at,"
+            " sender_username, chat_title, chat_username)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)",
             (int(user_id), kind,
              int(chat_id) if chat_id is not None else None,
              int(sender_id) if sender_id is not None else None,
              str(sender_name or "")[:200],
              str(old_text or "")[:4000], str(new_text or "")[:4000],
-             media_type))
+             media_type, str(sender_username or "").lstrip("@")[:100],
+             str(chat_title or "")[:200],
+             str(chat_username or "").lstrip("@")[:100]))
         conn.execute(
             "DELETE FROM tracker_log WHERE user_id = ? AND id NOT IN"
             " (SELECT id FROM tracker_log WHERE user_id = ?"
@@ -949,7 +1545,66 @@ def list_tracker_log(db_path, user_id, limit=50):
         "sender_id": r["sender_id"], "sender_name": r["sender_name"],
         "old_text": r["old_text"], "new_text": r["new_text"],
         "media_type": r["media_type"], "created_at": r["created_at"],
+        "sender_username": r["sender_username"],
+        "chat_title": r["chat_title"],
+        "chat_username": r["chat_username"],
     } for r in rows]
+
+
+def deleted_messages_for_sender(db_path, user_id, sender_id, limit=10):
+    """Deleted messages of ONE sender from the anti-delete log
+    (newest first) — backs the reply command `.پیام حذف کرده`."""
+    ensure_copy_tracker_tables(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM tracker_log WHERE user_id = ?"
+            " AND kind = 'deleted' AND sender_id = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (int(user_id), int(sender_id),
+             max(1, min(int(limit), 50)))).fetchall()
+    return [{
+        "id": r["id"], "chat_id": r["chat_id"],
+        "sender_id": r["sender_id"], "sender_name": r["sender_name"],
+        "sender_username": r["sender_username"],
+        "chat_title": r["chat_title"],
+        "chat_username": r["chat_username"],
+        "old_text": r["old_text"], "media_type": r["media_type"],
+        "created_at": r["created_at"],
+    } for r in rows]
+
+
+def deleted_messages_text(rows, sender_name="", sender_id=None,
+                          sender_username=""):
+    """Premium quote text for `.پیام حذف کرده` (empty rows -> '')."""
+    if not rows:
+        return ""
+    name = sender_name or rows[0].get("sender_name") or "—"
+    uname = (sender_username
+             or rows[0].get("sender_username") or "").lstrip("@")
+    lines = [
+        "🗑️ **پیام‌های حذف‌شده کاربر**",
+        "━━━━━━━━━━━━━━",
+        f"👤 **نام:** {name}",
+        f"🔖 **یوزرنیم:** {uname if uname else 'ندارد'}",
+        f"🆔 **آیدی عددی:** `{sender_id or rows[0].get('sender_id')}`",
+        f"📨 **تعداد:** {len(rows)} پیام حذف‌شده",
+        "",
+    ]
+    for i, r in enumerate(rows, 1):
+        where = r.get("chat_title") or (
+            "چت خصوصی (پیوی)" if r.get("chat_id") == r.get("sender_id")
+            else "گروه")
+        if r.get("chat_username"):
+            where += f" | یوزرنیم گروه: {r['chat_username'].lstrip('@')}"
+        lines.append(f"**{i}.** 📍 {where}")
+        if r.get("created_at"):
+            lines.append(f"🕒 {r['created_at']}")
+        txt = (r.get("old_text") or "").strip()
+        media = r.get("media_type")
+        lines.append(txt or (f"[{media or 'رسانه'} حذف‌شده]"))
+        lines.append("")
+    lines.append("━━━━━━━━━━━━━━")
+    return "\n".join(lines).strip()
 
 
 def clear_tracker_log(db_path, user_id):
@@ -1024,6 +1679,35 @@ def set_presence_mode(db_path, user_id, mode):
     return canonical
 
 
+def get_presence_mode_for_ids(db_path, user_ids):
+    """Latest presence mode among all ids of one self account.
+
+    Mini App/helper write keyed by the sender id, while the selfbot
+    owner may be a different id (owner vs Telegram account id) —
+    reading only the first owner id made the toggle do nothing.
+    """
+    ids = []
+    for v in (user_ids or []):
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            continue
+        if v and v not in ids:
+            ids.append(v)
+    if not ids:
+        return None
+    try:
+        ensure_presence_table(db_path)
+        with _connect(db_path) as conn:
+            rows = conn.execute(
+                "SELECT mode, updated_at FROM user_presence_settings"
+                " WHERE user_id IN (%s) ORDER BY updated_at DESC, rowid DESC"
+                % ",".join("?" * len(ids)), ids).fetchall()
+        return normalize_presence_mode(rows[0]["mode"]) if rows else None
+    except Exception:
+        return None
+
+
 # ─── User-editable enemy/friend reply texts ─────────────────────────
 # Texts are written by the user themselves (Mini App / panel / dot
 # command); no built-in profanity pack ships with CiaNet. Enemy falls
@@ -1061,9 +1745,24 @@ def ensure_reply_texts_table(db_path):
 
 
 def _migrate_legacy_enemy_reply(db_path, user_id):
-    """One-time: old single enemy reply becomes first list item."""
+    """One-time: old single enemy reply becomes first list item.
+
+    A marker in miniapp_settings makes it truly one-time: without it,
+    deleting every enemy text resurrected the legacy reply on the
+    next list read, so the user's delete never stuck."""
     try:
+        ensure_miniapp_settings_table(db_path)
         with _connect(db_path) as conn:
+            done = conn.execute(
+                "SELECT value FROM miniapp_settings WHERE user_id = ?"
+                " AND key = 'enemy_reply_migrated'",
+                (int(user_id),)).fetchone()
+            if done:
+                return
+            conn.execute(
+                "INSERT OR REPLACE INTO miniapp_settings"
+                " (user_id, key, value) VALUES (?, 'enemy_reply_migrated', '1')",
+                (int(user_id),))
             row = conn.execute(
                 "SELECT reply FROM enemy_replies WHERE user_id = ?",
                 (int(user_id),)).fetchone()
@@ -1132,6 +1831,32 @@ def delete_reply_text(db_path, user_id, kind, text_id=None, index=None):
     return cur.rowcount > 0
 
 
+def edit_reply_text(db_path, user_id, kind, text, text_id=None, index=None):
+    """ویرایش متن پاسخ دشمن/دوست با آیدی یا شماره لیست (۱-مبنا)."""
+    kind = _reply_kind(kind)
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("متن پاسخ خالی است")
+    if len(text) > REPLY_TEXT_MAX_LEN:
+        raise ValueError("متن پاسخ حداکثر ۵۰۰ کاراکتر است")
+    ensure_reply_texts_table(db_path)
+    if text_id is None and index is not None:
+        items = list_reply_texts(db_path, user_id, kind)
+        if not (1 <= int(index) <= len(items)):
+            raise ValueError("شماره متن پیدا نشد")
+        text_id = items[int(index) - 1]["id"]
+    if text_id is None:
+        raise ValueError("شناسه متن لازم است")
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE user_reply_texts SET text = ?"
+            " WHERE id = ? AND user_id = ? AND kind = ?",
+            (text, int(text_id), int(user_id), kind))
+        if not cur.rowcount:
+            raise ValueError("متن پیدا نشد")
+    return {"id": int(text_id), "kind": kind, "text": text}
+
+
 # ─── Crypto market (plan §6) ──────────────────────────────────────────
 
 # CoinGecko id -> (ticker symbol, display name, logo glyph)
@@ -1172,7 +1897,7 @@ _CG_IDS = ",".join(c[0] for c in COINS)
 _CG_BY_ID = {c[0]: c for c in COINS}
 
 _MARKET_CACHE = {"ts": 0.0, "data": None}
-_MARKET_TTL_SEC = 60
+_MARKET_TTL_SEC = 15  # بازار زنده: تازه‌سازی واقعی هر ~۱۵ ثانیه
 _USDT_IRR_CACHE = {"ts": 0.0, "rate": None}
 _USD_AFN_CACHE = {"ts": 0.0, "rate": None}
 _HTTP_TIMEOUT_SEC = 10
@@ -1372,10 +2097,17 @@ def _binance_items(symbols, usd_to_toman):
     Used both as the full fallback (all coins) and to fill in coins
     that CoinGecko omitted from its response (e.g. TON).
     """
-    tickers = _http_get_json(
-        "https://api.binance.com/api/v3/ticker/24hr?symbols="
-        + urllib.parse.quote(json.dumps([s + "USDT" for s in symbols if s != "USDT"]))
-    )
+    qs = urllib.parse.quote(json.dumps(
+        [s + "USDT" for s in symbols if s != "USDT"]))
+    tickers = None
+    for host in ("https://api.binance.com", "https://data-api.binance.vision"):
+        try:
+            tickers = _http_get_json(f"{host}/api/v3/ticker/24hr?symbols={qs}")
+            break
+        except Exception:
+            continue
+    if tickers is None:
+        raise ValueError("Binance tickers unavailable")
     by_sym = {t.get("symbol"): t for t in tickers if isinstance(t, dict)}
     items = []
     for cg_id, symbol, name, glyph in COINS:
@@ -1400,7 +2132,7 @@ def _binance_items(symbols, usd_to_toman):
         spark = []
         try:
             klines = _http_get_json(
-                "https://api.binance.com/api/v3/klines"
+                "https://data-api.binance.vision/api/v3/klines"
                 f"?symbol={symbol}USDT&interval=1d&limit=7"
             )
             spark = [float(k[4]) for k in klines if len(k) > 4]
@@ -1440,6 +2172,38 @@ def _safe_float(value):
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _simple_price_items(symbols, usd_to_toman):
+    """Last-resort CoinGecko simple/price fill for coins the markets
+    endpoint omitted or returned without a price (BNB empty card).
+    Includes 24h change; never raises."""
+    wanted = [c for c in COINS if c[1] in symbols]
+    if not wanted:
+        return []
+    try:
+        data = _http_get_json(
+            "https://api.coingecko.com/api/v3/simple/price?ids="
+            + urllib.parse.quote(",".join(c[0] for c in wanted))
+            + "&vs_currencies=usd&include_24hr_change=true")
+    except Exception:
+        return []
+    items = []
+    for cg_id, symbol, name, glyph in wanted:
+        d = data.get(cg_id) or {}
+        price = _safe_float(d.get("usd"))
+        if not price:
+            continue
+        items.append({
+            "id": cg_id, "symbol": symbol, "name": name, "logo": glyph,
+            "image": COIN_IMAGE_FALLBACK.get(cg_id), "price_usd": price,
+            "price_toman": (round(price * usd_to_toman)
+                            if usd_to_toman else None),
+            "change_24h": _safe_float(d.get("usd_24h_change")),
+            "high_24h": None, "low_24h": None, "market_cap": None,
+            "volume_24h": None, "sparkline_7d": [],
+        })
+    return items
 
 
 def fetch_market(usd_to_toman=None):
@@ -1491,22 +2255,48 @@ def fetch_market(usd_to_toman=None):
         }
     # CoinGecko sometimes omits a coin from its response (observed:
     # TON). Fill the gaps from Binance so the list stays complete.
-    missing_symbols = []
-    if source == "coingecko":
-        present = {it["symbol"] for it in items}
-        missing = [c[1] for c in COINS if c[1] not in present]
-        if missing:
+    # Every canonical coin must render with a price: fill coins the
+    # primary source omitted OR returned priceless (BNB empty-card bug)
+    # from Binance, then CoinGecko simple/price, then the last cached
+    # snapshot; only then a placeholder row (frontend shows a dash,
+    # never a blank card).
+    items = [it for it in items if it.get("price_usd")]
+    present = {it["symbol"] for it in items}
+    missing = [c[1] for c in COINS if c[1] not in present]
+    if missing:
+        for filler in (_binance_items, _simple_price_items):
+            if not missing:
+                break
             try:
-                filled = _binance_items(missing, usd_to_toman)
+                filled = [f for f in filler(missing, usd_to_toman)
+                          if f.get("price_usd")]
+            except Exception:
+                filled = []
+            if filled:
                 items.extend(filled)
                 present = {it["symbol"] for it in items}
-                source = "coingecko+binance"
-            except Exception:
-                pass
-            missing_symbols = [s for s in missing if s not in present]
-            # Keep the canonical COINS order.
-            order = {c[1]: i for i, c in enumerate(COINS)}
-            items.sort(key=lambda it: order.get(it["symbol"], 99))
+                missing = [s for s in missing if s not in present]
+                source = (source or "") + "+fill"
+        if missing and cached:
+            stale = {it["symbol"]: it for it in cached.get("items") or []
+                     if it.get("price_usd")}
+            for sym in list(missing):
+                if sym in stale:
+                    items.append(dict(stale[sym]))
+                    missing.remove(sym)
+        for cg_id, symbol, name, glyph in COINS:
+            if symbol in missing:
+                items.append({
+                    "id": cg_id, "symbol": symbol, "name": name,
+                    "logo": glyph, "image": COIN_IMAGE_FALLBACK.get(cg_id),
+                    "price_usd": None, "price_toman": None,
+                    "change_24h": None, "high_24h": None, "low_24h": None,
+                    "market_cap": None, "volume_24h": None,
+                    "sparkline_7d": [], "note": "price_unavailable",
+                })
+        order = {c[1]: i for i, c in enumerate(COINS)}
+        items.sort(key=lambda it: order.get(it["symbol"], 99))
+    missing_symbols = missing
     # USD + gold rows (plan §6: BTC..NOT + USD/IRR + gold).
     if usd_to_toman:
         items.append({
@@ -1643,9 +2433,65 @@ _WMO_FA = {
 }
 
 
+_KNOWN_CITIES = {
+    "kabul": ("Kabul", "کابل", 34.529, 69.171), "کابل": ("Kabul", "کابل", 34.529, 69.171),
+    "tehran": ("Tehran", "تهران", 35.689, 51.389), "تهران": ("Tehran", "تهران", 35.689, 51.389),
+    "herat": ("Herat", "هرات", 34.352, 62.204), "هرات": ("Herat", "هرات", 34.352, 62.204),
+    "mazar": ("Mazar-i-Sharif", "مزار شریف", 36.709, 67.111),
+    "مزار": ("Mazar-i-Sharif", "مزار شریف", 36.709, 67.111),
+    "مزار شریف": ("Mazar-i-Sharif", "مزار شریف", 36.709, 67.111),
+    "kandahar": ("Kandahar", "قندهار", 31.629, 65.737), "قندهار": ("Kandahar", "قندهار", 31.629, 65.737),
+    "jalalabad": ("Jalalabad", "جلال‌آباد", 34.426, 70.451),
+    "جلال آباد": ("Jalalabad", "جلال‌آباد", 34.426, 70.451),
+    "kunduz": ("Kunduz", "قندوز", 36.728, 68.869), "قندوز": ("Kunduz", "قندوز", 36.728, 68.869),
+    "mashhad": ("Mashhad", "مشهد", 36.260, 59.616), "مشهد": ("Mashhad", "مشهد", 36.260, 59.616),
+    "isfahan": ("Isfahan", "اصفهان", 32.654, 51.668), "اصفهان": ("Isfahan", "اصفهان", 32.654, 51.668),
+    "shiraz": ("Shiraz", "شیراز", 29.592, 52.583), "شیراز": ("Shiraz", "شیراز", 29.592, 52.583),
+    "tabriz": ("Tabriz", "تبریز", 38.080, 46.292), "تبریز": ("Tabriz", "تبریز", 38.080, 46.292),
+}
+
+
+def _weather_wttr(lat, lon, name_en="", name_fa="", country=""):
+    """Fallback wttr.in وقتی Open-Meteo جواب نمی‌دهد."""
+    d = _http_get_json(
+        f"https://wttr.in/{float(lat)},{float(lon)}?format=j1")
+    cur = ((d or {}).get("current_condition") or [{}])[0]
+    if not cur:
+        return None
+    forecast = []
+    for day in (d.get("weather") or [])[:5]:
+        forecast.append({
+            "date": day.get("date"), "code": None, "condition": "",
+            "icon": "🌤️", "desc_fa": "",
+            "max_c": _safe_float(day.get("maxtempC")),
+            "min_c": _safe_float(day.get("mintempC")),
+            "rain_pct": None})
+    desc = ((cur.get("weatherDesc") or [{}])[0].get("value") or "")
+    return {
+        "name_en": name_en, "name_fa": name_fa or name_en,
+        "country": country, "lat": float(lat), "lon": float(lon),
+        "temp_c": _safe_float(cur.get("temp_C")),
+        "feels_c": _safe_float(cur.get("FeelsLikeC")),
+        "humidity": _safe_float(cur.get("humidity")),
+        "wind_kmh": _safe_float(cur.get("windspeedKmph")),
+        "is_day": 1, "code": None, "condition": desc,
+        "icon": "🌤️", "desc_fa": desc, "time": cur.get("observation_time"),
+        "forecast": forecast, "source": "wttr",
+    }
+
+
 def _weather_for(lat, lon, name_en="", name_fa="", country=""):
-    """Current weather + 5-day forecast for one coordinate pair
-    (Open-Meteo, free, no key). Returns a city dict or None."""
+    """آب‌وهوای فعلی + پیش‌بینی ۵ روزه؛ Open-Meteo اول، wttr.in جایگزین."""
+    try:
+        city = _weather_openmeteo(lat, lon, name_en, name_fa, country)
+        if city:
+            return city
+    except Exception:
+        pass
+    return _weather_wttr(lat, lon, name_en, name_fa, country)
+
+
+def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
     d = _http_get_json(
         "https://api.open-meteo.com/v1/forecast"
         f"?latitude={float(lat)}&longitude={float(lon)}"
@@ -1729,13 +2575,25 @@ def search_cities(query, count=8):
     q = str(query or "").strip()
     if len(q) < 2:
         return []
-    try:
-        d = _http_get_json(
-            "https://geocoding-api.open-meteo.com/v1/search?name="
-            + urllib.parse.quote(q)
-            + f"&count={int(count)}&language=fa&format=json")
-    except Exception:
-        return []
+    known = _KNOWN_CITIES.get(q.lower()) or _KNOWN_CITIES.get(q)
+    head = []
+    if known:
+        head = [{"name": known[0], "name_fa": known[1], "country": "",
+                 "country_code": "", "admin1": "",
+                 "lat": known[2], "lon": known[3], "timezone": ""}]
+    d = None
+    for lang in ("fa", "en"):
+        try:
+            d = _http_get_json(
+                "https://geocoding-api.open-meteo.com/v1/search?name="
+                + urllib.parse.quote(q)
+                + f"&count={int(count)}&language={lang}&format=json")
+            if (d or {}).get("results"):
+                break
+        except Exception:
+            d = None
+    if not d:
+        return head
     out = []
     for r in (d or {}).get("results") or []:
         try:
@@ -1750,7 +2608,9 @@ def search_cities(query, count=8):
             })
         except (KeyError, TypeError, ValueError):
             continue
-    return out
+    seen = {(round(x["lat"], 2), round(x["lon"], 2)) for x in head}
+    return head + [x for x in out
+                   if (round(x["lat"], 2), round(x["lon"], 2)) not in seen]
 
 
 def fetch_weather_at(lat, lon, name=""):
@@ -2110,7 +2970,542 @@ def fetch_ip_info(ip=None):
     else:
         info["clean"] = None
         info["verdict_fa"] = "وضعیت تمیزی آی‌پی مشخص نشد"
+    # IP security / cleanliness score (heuristic, honest label).
+    _score = 100; _risks = []
+    if info.get("proxy"):
+        _score -= 55; _risks.append("پروکسی/VPN شناسایی شد")
+    if info.get("hosting"):
+        _score -= 35; _risks.append("آی‌پی دیتاسنتر/سرور است")
+    if info.get("proxy") is None and info.get("hosting") is None:
+        _score = None; _risks.append("پرچم پروکسی/دیتاسنتر در دسترس نبود")
+    if info.get("mobile"):
+        _risks.append("اتصال موبایل")
+    info["security_score"] = _score
+    info["security_level_fa"] = (
+        "نامشخص" if _score is None else
+        "امن و تمیز" if _score >= 90 else
+        "متوسط" if _score >= 60 else "پرخطر / ناتمیز")
+    info["security_risks_fa"] = _risks
     info["flag"] = _flag_emoji(info.get("country_code"))
     parts = [info.get("city"), info.get("region"), info.get("country")]
     info["address"] = "، ".join(str(x) for x in parts if x)
     return info
+
+
+# ─── Internet speed test: Mini App only ─────────────────────
+# Speed is measured client-side in the Mini App (the user's own
+# phone/connection) via /api/miniapp/speedtest/* in web_panel.py.
+# There is deliberately no server-side speed test: the bot panel
+# has no speed button and `.تست سرعت` only redirects to the
+# Mini App.
+
+
+# ─── Reporter + admin per-account queues (parity pass 2, 2026-12-12) ──
+# The Mini App backend normally runs in its own service, separate from
+# the selfbot process that owns the Telethon clients. Live-account
+# actions therefore go through shared-DB queues (same pattern as the
+# copy/delete queues above) and are claimed/executed by the account's
+# own SelfBot; the Mini App polls the row for the real result and
+# never claims success on enqueue alone.
+#
+# Secret payloads (2FA passwords) are NEVER stored plaintext: they are
+# Fernet-encrypted with a key derived from a server secret both
+# services already share via env (CIANET_BACKUP_PASS, else a bot
+# token), wiped from the row the moment the selfbot claims it, and
+# the row expires. Without any shared secret the enqueue fails closed.
+
+REPORTER_TARGET_TYPES = ("channel", "group", "user")
+REPORTER_CATEGORIES = ("scam", "fake")
+REPORTER_SCOPES = ("peer", "msgs")
+
+ADMIN_ACCOUNT_ACTIONS = (
+    "send_message", "sessions_list", "sessions_kill", "sessions_wipe",
+    "tfa_status", "tfa_change", "tfa_remove", "tfa_email",
+    "tfa_reset", "tfa_reset_cancel",
+)
+# Actions whose payload carries a secret (2FA password) — encrypted.
+ADMIN_ACCOUNT_SECRET_ACTIONS = ("tfa_change", "tfa_remove", "tfa_email")
+
+
+def _queue_secret_key():
+    for name in ("CIANET_BACKUP_PASS", "ADMIN_BOT_TOKEN",
+                 "HELPER_BOT_TOKEN"):
+        v = os.environ.get(name, "").strip()
+        if v:
+            return base64.urlsafe_b64encode(
+                hashlib.sha256(("cianet-miniapp-queue:" + v).encode())
+                .digest())
+    return None
+
+
+def _queue_secret_raw_key():
+    for name in ("CIANET_BACKUP_PASS", "ADMIN_BOT_TOKEN",
+                 "HELPER_BOT_TOKEN"):
+        v = os.environ.get(name, "").strip()
+        if v:
+            return hashlib.sha256(
+                ("cianet-miniapp-queue:" + v).encode()).digest()
+    return None
+
+
+def _hmac_ctr_crypt(enc_key, nonce, data):
+    out = bytearray()
+    counter = 0
+    while len(out) < len(data):
+        out += hmac.new(enc_key, nonce + counter.to_bytes(8, "big"),
+                        hashlib.sha256).digest()
+        counter += 1
+    return bytes(a ^ b for a, b in zip(data, out))
+
+
+def encrypt_queue_secret(payload):
+    """Encrypt a dict for a queue row. Raises ValueError when no shared
+    server secret is configured (fail closed, never plaintext).
+    Fernet when the cryptography package is present; otherwise a
+    stdlib HMAC-CTR + encrypt-then-MAC construction (same code both
+    sides, random nonce, constant-time tag check, 15-minute TTL)."""
+    raw_key = _queue_secret_raw_key()
+    if raw_key is None:
+        raise ValueError(
+            "رمزنگاری صف در دسترس نیست (CIANET_BACKUP_PASS یا توکن ربات "
+            "در محیط سرویس پنل تنظیم نشده) — این کار را از ربات انجام بده.")
+    body = json.dumps({"ts": int(time.time()),
+                       "data": payload or {}}).encode("utf-8")
+    try:
+        from cryptography.fernet import Fernet
+        return Fernet(base64.urlsafe_b64encode(raw_key)).encrypt(
+            body).decode("ascii")
+    except ImportError:
+        pass
+    enc_key = hmac.new(raw_key, b"enc", hashlib.sha256).digest()
+    mac_key = hmac.new(raw_key, b"mac", hashlib.sha256).digest()
+    nonce = os.urandom(16)
+    cipher = _hmac_ctr_crypt(enc_key, nonce, body)
+    tag = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
+    return "v1." + base64.urlsafe_b64encode(
+        nonce + tag + cipher).decode("ascii")
+
+
+def decrypt_queue_secret(token):
+    raw_key = _queue_secret_raw_key()
+    if raw_key is None or not token:
+        return None
+    token = str(token)
+    try:
+        if token.startswith("v1."):
+            blob = base64.urlsafe_b64decode(token[3:].encode("ascii"))
+            nonce, tag, cipher = blob[:16], blob[16:48], blob[48:]
+            mac_key = hmac.new(raw_key, b"mac", hashlib.sha256).digest()
+            expect = hmac.new(mac_key, nonce + cipher,
+                              hashlib.sha256).digest()
+            if not hmac.compare_digest(tag, expect):
+                return None
+            enc_key = hmac.new(raw_key, b"enc", hashlib.sha256).digest()
+            raw = _hmac_ctr_crypt(enc_key, nonce, cipher)
+        else:
+            from cryptography.fernet import Fernet
+            raw = Fernet(base64.urlsafe_b64encode(raw_key)).decrypt(
+                token.encode("ascii"), ttl=900)
+        wrapped = json.loads(raw.decode("utf-8"))
+        if not isinstance(wrapped, dict):
+            return None
+        if abs(int(time.time()) - int(wrapped.get("ts") or 0)) > 900:
+            return None
+        data = wrapped.get("data")
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def ensure_parity2_queue_tables(db_path):
+    with _connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS reporter_requests ("
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "  user_id INTEGER NOT NULL,"
+            "  target_type TEXT NOT NULL,"
+            "  target TEXT NOT NULL,"
+            "  category TEXT NOT NULL,"
+            "  scope TEXT NOT NULL DEFAULT 'peer',"
+            "  status TEXT NOT NULL DEFAULT 'pending',"
+            "  stop_requested INTEGER NOT NULL DEFAULT 0,"
+            "  sent INTEGER NOT NULL DEFAULT 0,"
+            "  failed INTEGER NOT NULL DEFAULT 0,"
+            "  total INTEGER NOT NULL DEFAULT 0,"
+            "  result TEXT,"
+            "  created_at TEXT, updated_at TEXT"
+            ")")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS admin_account_requests ("
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "  tag TEXT NOT NULL,"
+            "  actor_id INTEGER NOT NULL,"
+            "  action TEXT NOT NULL,"
+            "  payload TEXT,"
+            "  secret_enc TEXT,"
+            "  antiban_confirmed INTEGER NOT NULL DEFAULT 0,"
+            "  status TEXT NOT NULL DEFAULT 'pending',"
+            "  result TEXT,"
+            "  created_at TEXT, updated_at TEXT"
+            ")")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_admin_acct_req_tag"
+            " ON admin_account_requests(tag, status, id)")
+
+
+def _reporter_row(row):
+    return {
+        "id": row["id"], "user_id": row["user_id"],
+        "target_type": row["target_type"], "target": row["target"],
+        "category": row["category"], "scope": row["scope"],
+        "status": row["status"],
+        "stop_requested": bool(row["stop_requested"]),
+        "sent": row["sent"], "failed": row["failed"],
+        "total": row["total"], "result": row["result"],
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+
+
+def enqueue_reporter_request(db_path, user_id, target_type, target,
+                             category, scope="peer"):
+    """Queue one reporter burst. Busy guard: one active burst per user
+    (same as the bot). Raises ValueError with a Persian reason."""
+    tt = str(target_type or "").strip().lower()
+    cat = str(category or "").strip().lower()
+    sc = str(scope or "peer").strip().lower()
+    tgt = str(target or "").strip()
+    if tt not in REPORTER_TARGET_TYPES:
+        raise ValueError("نوع هدف نامعتبر است (کانال/گروه/اکانت)")
+    if cat not in REPORTER_CATEGORIES:
+        raise ValueError("دسته گزارش نامعتبر است (کلاهبرداری/جعلی)")
+    if sc not in REPORTER_SCOPES:
+        raise ValueError("محدوده گزارش نامعتبر است")
+    if tt == "user":
+        sc = "peer"
+    if not tgt or len(tgt) > 200:
+        raise ValueError("هدف گزارش را وارد کن (@یوزرنیم، لینک یا آیدی عددی)")
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            busy = conn.execute(
+                "SELECT id FROM reporter_requests WHERE user_id = ? AND"
+                " status IN ('pending','running') LIMIT 1",
+                (int(user_id),)).fetchone()
+            if busy:
+                conn.execute("ROLLBACK")
+                raise ValueError(
+                    "یک گزارش در حال اجراست — صبر کن تمام شود یا متوقفش کن.")
+            cur = conn.execute(
+                "INSERT INTO reporter_requests (user_id, target_type,"
+                " target, category, scope, status, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 'pending', datetime('now'),"
+                " datetime('now'))",
+                (int(user_id), tt, tgt, cat, sc))
+            row = conn.execute(
+                "SELECT * FROM reporter_requests WHERE id = ?",
+                (cur.lastrowid,)).fetchone()
+            conn.execute("COMMIT")
+        except ValueError:
+            raise
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    return _reporter_row(row)
+
+
+def list_reporter_requests(db_path, user_id, limit=10):
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM reporter_requests WHERE user_id = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (int(user_id), max(1, min(int(limit), 50)))).fetchall()
+    return [_reporter_row(r) for r in rows]
+
+
+def claim_next_reporter_request(db_path, user_ids):
+    ids = [int(u) for u in (user_ids or []) if u]
+    if not ids:
+        return None
+    ensure_parity2_queue_tables(db_path)
+    marks = ",".join("?" * len(ids))
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT * FROM reporter_requests WHERE user_id IN (%s)"
+                " AND status = 'pending' ORDER BY id ASC LIMIT 1" % marks,
+                ids).fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            conn.execute(
+                "UPDATE reporter_requests SET status = 'running',"
+                " updated_at = datetime('now') WHERE id = ?", (row["id"],))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    claimed = _reporter_row(row)
+    claimed["status"] = "running"
+    return claimed
+
+
+def reporter_stop_requested(db_path, request_id):
+    try:
+        ensure_parity2_queue_tables(db_path)
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT stop_requested, status FROM reporter_requests"
+                " WHERE id = ?", (int(request_id),)).fetchone()
+        return bool(row and (row["stop_requested"]
+                             or row["status"] == "stopped"))
+    except Exception:
+        return False
+
+
+def request_reporter_stop(db_path, user_id, request_id=None):
+    """Cancel a pending burst or flag a running one to stop.
+    Returns the updated row dict or None."""
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if request_id:
+                row = conn.execute(
+                    "SELECT * FROM reporter_requests WHERE id = ? AND"
+                    " user_id = ?", (int(request_id),
+                                      int(user_id))).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM reporter_requests WHERE user_id = ?"
+                    " AND status IN ('pending','running')"
+                    " ORDER BY id DESC LIMIT 1",
+                    (int(user_id),)).fetchone()
+            if row is None or row["status"] not in ("pending", "running"):
+                conn.execute("ROLLBACK")
+                return None
+            if row["status"] == "pending":
+                conn.execute(
+                    "UPDATE reporter_requests SET status = 'stopped',"
+                    " stop_requested = 1, result = ?,"
+                    " updated_at = datetime('now') WHERE id = ?",
+                    ("قبل از شروع متوقف شد.", row["id"]))
+            else:
+                conn.execute(
+                    "UPDATE reporter_requests SET stop_requested = 1,"
+                    " updated_at = datetime('now') WHERE id = ?",
+                    (row["id"],))
+            row = conn.execute(
+                "SELECT * FROM reporter_requests WHERE id = ?",
+                (row["id"],)).fetchone()
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    return _reporter_row(row)
+
+
+def update_reporter_progress(db_path, request_id, sent, failed, total):
+    try:
+        ensure_parity2_queue_tables(db_path)
+        with _connect(db_path) as conn:
+            conn.execute(
+                "UPDATE reporter_requests SET sent = ?, failed = ?,"
+                " total = ?, updated_at = datetime('now') WHERE id = ?",
+                (int(sent), int(failed), int(total), int(request_id)))
+    except Exception:
+        pass
+
+
+def finish_reporter_request(db_path, request_id, status, result="",
+                            sent=0, failed=0, total=0):
+    if status not in ("done", "failed", "stopped"):
+        status = "failed"
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE reporter_requests SET status = ?, result = ?,"
+            " sent = ?, failed = ?, total = ?,"
+            " updated_at = datetime('now') WHERE id = ?",
+            (status, str(result or "")[:1000], int(sent), int(failed),
+             int(total), int(request_id)))
+
+
+def _admin_acct_row(row, include_secret=False):
+    try:
+        payload = json.loads(row["payload"] or "{}")
+    except (TypeError, ValueError):
+        payload = {}
+    try:
+        result = json.loads(row["result"] or "null")
+    except (TypeError, ValueError):
+        result = row["result"]
+    out = {
+        "id": row["id"], "tag": row["tag"], "actor_id": row["actor_id"],
+        "action": row["action"], "payload": payload,
+        "antiban_confirmed": bool(row["antiban_confirmed"]),
+        "status": row["status"], "result": result,
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+    if include_secret:
+        out["secret_enc"] = row["secret_enc"]
+    return out
+
+
+def enqueue_admin_account_request(db_path, tag, actor_id, action,
+                                  payload=None, secret=None,
+                                  antiban_confirmed=False):
+    """Queue a live-account admin action for that tag's SelfBot.
+    ``secret`` (2FA passwords) is Fernet-encrypted, never plaintext."""
+    act = str(action or "").strip().lower()
+    if act not in ADMIN_ACCOUNT_ACTIONS:
+        raise ValueError("عملیات نامعتبر است")
+    secret_enc = None
+    if secret:
+        secret_enc = encrypt_queue_secret(secret)
+    elif act in ADMIN_ACCOUNT_SECRET_ACTIONS:
+        raise ValueError("اطلاعات لازم برای این عملیات کامل نیست")
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO admin_account_requests (tag, actor_id, action,"
+            " payload, secret_enc, antiban_confirmed, status,"
+            " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?,"
+            " 'pending', datetime('now'), datetime('now'))",
+            (str(tag), int(actor_id), act,
+             json.dumps(payload or {}, ensure_ascii=False), secret_enc,
+             1 if antiban_confirmed else 0))
+        row = conn.execute(
+            "SELECT * FROM admin_account_requests WHERE id = ?",
+            (cur.lastrowid,)).fetchone()
+    return _admin_acct_row(row)
+
+
+def get_admin_account_request(db_path, request_id):
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM admin_account_requests WHERE id = ?",
+            (int(request_id),)).fetchone()
+    return _admin_acct_row(row) if row else None
+
+
+def claim_next_admin_account_request(db_path, tag):
+    """Claim oldest pending request for this tag; the encrypted secret
+    is wiped from the row at claim time and returned only to the
+    claiming selfbot. Stale running rows (>15m) fail closed."""
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                "UPDATE admin_account_requests SET status = 'failed',"
+                " secret_enc = NULL, result = ?,"
+                " updated_at = datetime('now') WHERE tag = ? AND"
+                " status = 'running' AND"
+                " updated_at < datetime('now', '-15 minutes')",
+                (json.dumps({"ok": False, "error":
+                             "عملیات نیمه‌کاره ماند (ری‌استارت سرویس) — "
+                             "دوباره تلاش کن."}, ensure_ascii=False),
+                 str(tag)))
+            row = conn.execute(
+                "SELECT * FROM admin_account_requests WHERE tag = ? AND"
+                " status = 'pending' ORDER BY id ASC LIMIT 1",
+                (str(tag),)).fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            conn.execute(
+                "UPDATE admin_account_requests SET status = 'running',"
+                " secret_enc = NULL, updated_at = datetime('now')"
+                " WHERE id = ?", (row["id"],))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    return _admin_acct_row(row, include_secret=True)
+
+
+def finish_admin_account_request(db_path, request_id, ok, result=None):
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE admin_account_requests SET status = ?, result = ?,"
+            " secret_enc = NULL, updated_at = datetime('now')"
+            " WHERE id = ?",
+            ("done" if ok else "failed",
+             json.dumps(result or {}, ensure_ascii=False)[:8000],
+             int(request_id)))
+
+
+def claim_any_reporter_request(db_path):
+    """Claim oldest pending reporter burst regardless of owner — used
+    only when the owner's multi-account switch is on (bot parity: the
+    burst fires from running system accounts even if the requester's
+    own self is off). Atomic, so exactly one selfbot wins."""
+    ensure_parity2_queue_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT * FROM reporter_requests WHERE status = 'pending'"
+                " ORDER BY id ASC LIMIT 1").fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            conn.execute(
+                "UPDATE reporter_requests SET status = 'running',"
+                " updated_at = datetime('now') WHERE id = ?", (row["id"],))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    claimed = _reporter_row(row)
+    claimed["status"] = "running"
+    return claimed
+
+
+def format_login_at(epoch):
+    """تاریخ/ساعت لاگین سلف: شمسی + ساعت 12 ساعته با ارقام انگلیسی،
+    مثل «6:45:20 عصر | 1405/09/22». None اگر زمان نامعتبر باشد."""
+    try:
+        ts = int(epoch)
+        if ts <= 0:
+            return None
+        from datetime import datetime, timedelta, timezone
+        # کابل UTC+4:30
+        dt = datetime.fromtimestamp(
+            ts, tz=timezone(timedelta(hours=4, minutes=30)))
+        from cianet.core import jalali_date
+        hour12 = dt.hour % 12 or 12
+        period = "صبح" if dt.hour < 12 else ("ظهر" if dt.hour == 12 else "عصر")
+        if dt.hour >= 19:
+            period = "شب"
+        return (f"{hour12}:{dt.minute:02d}:{dt.second:02d} {period} | "
+                f"{jalali_date(dt, persian_digits=False)}")
+    except Exception:
+        return None
+
+
+def admin_login_info(cfg):
+    """{user_id: (login_phone, activated_at)} از اکانت‌های سلف config.
+
+    شماره همان شماره‌ای است که کاربر هنگام فعال‌سازی سلف داده؛ فقط
+    برای پنل ادمین استفاده می‌شود و به کاربر عادی داده نمی‌شود."""
+    out = {}
+    for acc in (cfg or {}).values():
+        if not isinstance(acc, dict):
+            continue
+        phone = acc.get("phone")
+        activated = acc.get("activated_at")
+        for key in ("tg_user_id", "user_id", "owner_user_id"):
+            try:
+                uid = int(acc.get(key))
+            except (TypeError, ValueError):
+                continue
+            prev = out.get(uid)
+            if prev is None or (activated or 0) >= (prev[1] or 0):
+                out[uid] = (phone, activated)
+    return out

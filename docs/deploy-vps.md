@@ -24,7 +24,7 @@ sudo bash install.sh
 | سرویس | کار |
 |---|---|
 | `selfbot` | سلف‌بات + ربات‌های اصلی/پشتیبانی (`python main.py`) |
-| `cianet-panel` | پنل وب + Mini App (`uvicorn web_panel:app` روی `127.0.0.1:8000`) |
+| `cianet-panel` | سرویس Mini App (`uvicorn web_panel:app` روی `127.0.0.1:8000`) |
 
 بعد از آماده‌شدن DNS، HTTPS را فعال کن:
 

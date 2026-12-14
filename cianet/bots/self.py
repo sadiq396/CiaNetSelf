@@ -42,7 +42,7 @@ import time
 from datetime import timezone
 
 # پیشوند دستورهای سلف‌بات (UPGRADE_PLAN §3): همه‌ی دستورها با «.» هم کار
-# می‌کنند (مثل `.پنل`) و شکل بدون نقطه هم مثل قبل کار می‌کند. پیشوند از
+# می‌کنند (مثل `.پنل`)؛ شکل بدون نقطه دستور نیست و کار نمی‌کند. پیشوند از
 # همین‌جا قابل تغییر است؛ فقط یک کاراکترِ اولِ پیام برداشته می‌شود.
 COMMAND_PREFIX = "."
 # گونه‌های نقطه که هم‌ارز «.» پذیرفته می‌شوند: نقطه‌ی تمام‌عرض (U+FF0E) و
@@ -105,6 +105,7 @@ from cianet.core import (
     WARN_NOTIFY_THRESHOLD,
     _DICE_MAP,
     _DICE_SAFETY_CEILING,
+    parse_dice_target,
     _FONT_DIGITS,
     _IRAN_TZ,
     _PRICE_MAP,
@@ -134,6 +135,8 @@ from cianet.core import (
     get_all_state,
     get_coin_logo_bytes,
     render_price_card_bytes,
+    fetch_price_candles,
+    format_price_caption,
     increment_broadcast_daily_count,
     iran_now,
     jalali_date,
@@ -235,6 +238,7 @@ class SelfBot:
         self._uf_backup_check_at = 0.0
         self._reply_lists_cache = (0.0, set(), set(), [], [])
         self._msg_cache: dict = {}
+        self._deleted_by_sender: dict = {}  # sender_id -> [entry+media]
         self._chat_order: dict = {}
         self._msg_chat_index: dict = {}
         self._chat_last_activity: dict = {}
@@ -423,6 +427,15 @@ class SelfBot:
             changed = True
         if changed:
             save_config(cfg)
+        # Durable shared activation record: a running self proves
+        # activation to the Mini App service (separate process) even
+        # if its config view is stale. Owner + account id both.
+        try:
+            from cianet.core import DB_PATH as _db
+            from cianet.self_login import record_activation
+            record_activation(_db, self._owner_ids() + [uid], self.tag)
+        except Exception:
+            pass
 
     def _persist_enemies(self) -> None:
         set_state(self.tag, "enemies", json.dumps(self.enemies))
@@ -670,8 +683,7 @@ class SelfBot:
                         if getattr(e, "is_private", False) and e.chat_id:
                             from cianet.core import DB_PATH as _uf_db0
                             from cianet import user_features as _uf0
-                            _uid0 = self._owner_uid()
-                            if _uid0:
+                            for _uid0 in self._owner_ids():
                                 _uf0.offline_clear_hit(
                                     _uf_db0, _uid0, e.chat_id)
                 except Exception:
@@ -682,15 +694,16 @@ class SelfBot:
             async def in_h(e):
                 await self._safe_handler("in_h", self._on_incoming, e)
 
-            @self.client.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
+            @self.client.on(events.NewMessage(incoming=True))
             async def cache_in_h(e):
+                # گروه هم کش می‌شود (فقط متن) تا لاگ ادیت گروه نسخه قبلی را داشته باشد
                 await self._safe_handler("cache_in_h", self._cache_message, e.message, e.chat_id)
 
             @self.client.on(events.NewMessage(outgoing=True, func=lambda e: e.is_private))
             async def cache_out_h(e):
                 await self._safe_handler("cache_out_h", self._cache_message, e.message, e.chat_id)
 
-            @self.client.on(events.MessageEdited(func=lambda e: e.is_private))
+            @self.client.on(events.MessageEdited())
             async def edit_h(e):
                 await self._safe_handler("edit_h", self._on_edited, e)
 
@@ -954,7 +967,7 @@ class SelfBot:
         self.enabled = state.get("enabled", self.enabled)
         # v2.12.23 (QA10-UX-LONG BUG#1): قبلاً در v2.12.5 هاردکد False
         # بود که persisted True رو override می‌کرد. این یعنی بعد از هر
-        # restart، time کاربر خاموش می‌شد و باید دوباره `تایم روشن` می‌زد.
+        # restart، time کاربر خاموش می‌شد و باید دوباره `.تایم روشن` می‌زد.
         # حالا persisted state رو احترام می‌ذاریم (مثل bio_enabled در خط
         # بعدی).
         self.time_enabled = state.get("time_enabled", self.time_enabled)
@@ -1264,7 +1277,7 @@ class SelfBot:
                     f"• ❌ ناموفق: {fa_digits(sent_fail)}\n"
                     f"• ⏭ رد شده: {fa_digits(skipped)}\n"
                     f"• 📋 مجموع: {fa_digits(_total)}\n\n"
-                    f"برای ادامه، دوباره `ارسال به پیوی` رو بزن."
+                    f"برای ادامه، دوباره `.ارسال به پیوی` رو بزن."
                 )
             except Exception:
                 pass
@@ -1314,8 +1327,24 @@ class SelfBot:
 
     # ─── مالک، تحویل به پیوی ربات، وضعیت مشترک ردیاب ─────────────
     def _owner_ids(self):
-        """همه‌ی آیدی‌هایی که ممکن است مالک این سلف باشند."""
-        cfg = self.cfg if isinstance(self.cfg, dict) else {}
+        """همه‌ی آیدی‌هایی که ممکن است مالک این سلف باشند.
+
+        owner_user_id از config تازه خوانده می‌شود (کش ۳۰ ثانیه‌ای) تا
+        تعیین مالکِ سلفِ بدون مالک در حین اجرا هم صف‌های مینی‌اپ را
+        برای مالک جدید باز کند، بدون ری‌استارت."""
+        cfg = dict(self.cfg) if isinstance(self.cfg, dict) else {}
+        try:
+            if time.time() - getattr(self, "_cfg_owner_at", 0) >= 30:
+                self._cfg_owner_at = time.time()
+                from cianet.core import load_config as _lc
+                fresh = (_lc() or {}).get(self.tag)
+                if isinstance(fresh, dict):
+                    self._cfg_owner_fresh = {
+                        k: fresh.get(k)
+                        for k in ("owner_user_id", "tg_user_id")}
+            cfg.update(getattr(self, "_cfg_owner_fresh", {}) or {})
+        except Exception:
+            pass
         ids = []
         for v in (cfg.get("owner_user_id"), cfg.get("tg_user_id"),
                   self.my_id):
@@ -1347,13 +1376,27 @@ class SelfBot:
                     return "پیوی ربات"
             except Exception:
                 pass
-        # مسیر جایگزین: Saved Messages خود اکانت
+        # مسیر جایگزین: Saved Messages خود اکانت — همان نقل‌قول برجسته
+        from cianet.miniapp_api import markdown_to_blockquote_html
         if file is not None:
-            sent = await self.client.send_file(
-                "me", file, caption=caption or None,
-                voice_note=bool(voice_note))
+            try:
+                sent = await self.client.send_file(
+                    "me", file,
+                    caption=(markdown_to_blockquote_html(caption)
+                             if caption else None),
+                    parse_mode="html" if caption else None,
+                    voice_note=bool(voice_note))
+            except Exception:
+                sent = await self.client.send_file(
+                    "me", file, caption=caption or None,
+                    voice_note=bool(voice_note))
         else:
-            sent = await self.client.send_message("me", text or "")
+            try:
+                sent = await self.client.send_message(
+                    "me", markdown_to_blockquote_html(text or ""),
+                    parse_mode="html")
+            except Exception:
+                sent = await self.client.send_message("me", text or "")
         return "Saved Messages" if sent is not None else None
 
     def _sync_tracker_setting(self, force=False):
@@ -1410,15 +1453,18 @@ class SelfBot:
         if not force and now - getattr(self, "_presence_sync_at", 0.0) < 5:
             return self.presence_mode
         self._presence_sync_at = now
-        owner = self._owner_uid()
-        if not owner:
+        owners = self._owner_ids()
+        if not owners:
             return self.presence_mode
         try:
             from cianet.core import DB_PATH as _db
             from cianet import miniapp_api as _ma
-            shared = _ma.get_presence_mode(_db, owner)
+            # مینی‌اپ/پنل با آیدی فرستنده می‌نویسند که ممکن است آیدی
+            # اکانت تلگرام باشد نه owner اول — همه آیدی‌های این سلف خوانده می‌شود
+            shared = _ma.get_presence_mode_for_ids(_db, owners)
             if shared is None:
-                _ma.set_presence_mode(_db, owner, self.presence_mode)
+                for _o in owners:
+                    _ma.set_presence_mode(_db, _o, self.presence_mode)
             elif shared != self.presence_mode:
                 self.presence_mode = shared
                 self.online_enabled = shared == "online"
@@ -1442,8 +1488,7 @@ class SelfBot:
         self.online_enabled = mode == "online"
         self._presence_sync_at = time.time()
         self._persist(presence_mode=mode, online_enabled=self.online_enabled)
-        owner = self._owner_uid()
-        if owner:
+        for owner in self._owner_ids():
             try:
                 from cianet.core import DB_PATH as _db
                 from cianet import miniapp_api as _ma
@@ -1452,10 +1497,10 @@ class SelfBot:
                 pass
         if apply_now and self.client and self.client.is_connected():
             try:
-                if mode == "online":
-                    await self.client(UpdateStatusRequest(offline=False))
-                elif mode == "offline":
-                    await self.client(UpdateStatusRequest(offline=True))
+                # normal هم یک‌بار آنلاین اعلام می‌شود تا خاموش‌کردن
+                # همیشه‌آفلاین واقعاً دیده شود؛ بعدش تلگرام تصمیم می‌گیرد
+                await self.client(UpdateStatusRequest(
+                    offline=(mode == "offline")))
             except Exception:
                 pass
         return mode
@@ -1468,10 +1513,21 @@ class SelfBot:
         پیام دستور پاک می‌شود. False یعنی fallback متنی لازم است.
         """
         try:
-            card = render_price_card_bytes(title, rows, logo_bytes, accent)
-            data = card or logo_bytes
-            if not data:
+            candles = []
+            try:
+                candles = await asyncio.wait_for(
+                    fetch_price_candles(str(title)), timeout=10)
+            except Exception:
+                candles = []
+            card = render_price_card_bytes(title, rows, logo_bytes, accent,
+                                           candles=candles)
+            # کپشن جدولی مونواسپیس با آمار ۲۴ ساعته (سقف/کف از کندل‌ها)
+            caption = format_price_caption(title, rows, candles=candles)
+            # No bare-logo photo: if the dark candlestick card cannot
+            # be rendered, the caller falls back to the text price.
+            if not card:
                 return False
+            data = card
             bio = io.BytesIO(data)
             bio.name = f"{str(title).lower().replace(' ', '-')}-price.png"
             await self.client.send_file(event.chat_id, bio, caption=caption)
@@ -1501,6 +1557,16 @@ class SelfBot:
             from cianet import miniapp_api as _ma
             from cianet import phase2 as _p2
             uid = self._owner_uid()
+            # مهاجرت یک‌باره‌ی دشمن‌های قدیمی bot_states (به‌ازای چت) به
+            # لیست مشترک enemies/p2_enemies؛ بعد از آن bot_states خالی
+            # می‌شود تا حذف از مینی‌اپ/پنل واقعاً پاسخ را قطع کند.
+            if uid and getattr(self, "enemies", None):
+                _legacy = [int(_t) for _ids in list(self.enemies.values())
+                           for _t in (_ids or [])]
+                self.enemies = {}
+                self._persist_enemies()
+                for _tid in _legacy:
+                    self._set_enemy_shared(_tid, True)
             eids = {int(e["enemy_id"]) for e in _p2.list_enemies(DB_PATH, uid)}
             fids = {int(f["friend_id"]) for f in _p2.list_friends(DB_PATH, uid)}
             etexts = [r["text"] for r in _ma.list_reply_texts(DB_PATH, uid, "enemy")]
@@ -1510,8 +1576,54 @@ class SelfBot:
         self._reply_lists_cache = (now, eids, fids, etexts, ftexts)
         return eids, fids, etexts, ftexts
 
+    def _set_enemy_shared(self, target_id, on):
+        """دشمن در لیست مشترک (enemies + آینه‌ی p2_enemies مینی‌اپ).
+
+        قبلاً `.دشمن روشن` فقط در bot_states به‌ازای چت می‌نوشت و
+        مینی‌اپ/پنل آن را نمی‌دیدند؛ حذف از مینی‌اپ هم پاسخ را قطع
+        نمی‌کرد. حالا هر سه جا یک لیست را می‌خوانند/می‌نویسند.
+        True یعنی وضعیت عوض شد."""
+        uid = self._owner_uid()
+        if not uid or not target_id:
+            return False
+        try:
+            from cianet.core import DB_PATH as _db
+            from cianet import phase2 as _p2
+            from cianet import miniapp_phase2 as _mp2
+            if on:
+                changed = _p2.add_enemy(_db, uid, int(target_id))
+                try:
+                    _mp2.enemies_add(_db, uid,
+                                     {"target_id": int(target_id)})
+                except Exception:
+                    pass
+            else:
+                changed = _p2.remove_enemy(_db, uid, int(target_id))
+                try:
+                    _mp2._mirror(
+                        _db,
+                        "DELETE FROM p2_enemies"
+                        " WHERE user_id = ? AND target_id = ?",
+                        (uid, int(target_id)))
+                except Exception:
+                    pass
+            # نسخه‌ی قدیمی به‌ازای چت هم پاک شود تا دوباره زنده نشود.
+            if getattr(self, "enemies", None):
+                for _chat in list(self.enemies):
+                    if int(target_id) in self.enemies.get(_chat, []):
+                        self.enemies[_chat].remove(int(target_id))
+                        if not self.enemies[_chat]:
+                            self.enemies.pop(_chat, None)
+                self._persist_enemies()
+            self._reply_lists(force=True)
+            return bool(changed)
+        except Exception:
+            return False
+
     def _tracker_log(self, kind, chat_id, sender_id, sender_name,
-                     old_text="", new_text="", media_type=None):
+                     old_text="", new_text="", media_type=None,
+                     sender_username="", chat_title="",
+                     chat_username=""):
         """ثبت نسخه‌ی قبلی در لاگ مینی‌اپ (best-effort)."""
         owner = self._owner_uid()
         if not owner:
@@ -1522,7 +1634,9 @@ class SelfBot:
             _ma.add_tracker_log(
                 _db, owner, kind, chat_id=chat_id, sender_id=sender_id,
                 sender_name=sender_name, old_text=old_text,
-                new_text=new_text, media_type=media_type)
+                new_text=new_text, media_type=media_type,
+                sender_username=sender_username, chat_title=chat_title,
+                chat_username=chat_username)
         except Exception:
             pass
 
@@ -1540,6 +1654,7 @@ class SelfBot:
                 # استوری/عکس پروفایل، صف آمار گروه و بکاپ خودکار
                 # تنظیمات — همه با اکانت خود کاربر و همان DB مشترک.
                 await self._user_features_tick()
+                await self._parity2_tick()
                 req = await asyncio.to_thread(
                     _ma.claim_next_copy_request, _db, self._owner_ids())
                 if not req:
@@ -1550,6 +1665,23 @@ class SelfBot:
                         self._owner_ids())
                     if dreq:
                         await self._run_delete_request(dreq)
+                        continue
+                    # صف «پاکسازی حساب‌های حذف‌شده» مینی‌اپ/پنل:
+                    # اسکن با پیش‌نمایش، حذف فقط بعد از تایید.
+                    creq = await asyncio.to_thread(
+                        _ma.claim_next_cleanup_request, _db,
+                        self._owner_ids())
+                    if creq:
+                        await self._run_cleanup_request(creq)
+                        continue
+                    # صف «حذف کانال/گروه بی‌فعالیت» مینی‌اپ/پنل:
+                    # اسکن با پیش‌نمایش آخرین فعالیت، خروج فقط
+                    # بعد از تایید (پیش‌فرض ۲ ماه بی‌فعالیتی).
+                    ireq = await asyncio.to_thread(
+                        _ma.claim_next_inactive_request, _db,
+                        self._owner_ids())
+                    if ireq:
+                        await self._run_inactive_request(ireq)
                     continue
                 ch_ref, msg_id = _ma.parse_tg_link(req["link"])
                 if not ch_ref:
@@ -1624,6 +1756,14 @@ class SelfBot:
                 await self._run_gstats_request(greq)
         except Exception as e:
             print(f"⚠️ [{self.tag}] آمار گروه: {type(e).__name__}: {e}")
+        # ۴ب) ادمین‌های گروه (مینی‌اپ/پنل/دستور با لینک)
+        try:
+            areq = await asyncio.to_thread(
+                _uf.claim_next_gadm_request, _db, owner_ids)
+            if areq:
+                await self._run_gadm_request(areq)
+        except Exception as e:
+            print(f"⚠️ [{self.tag}] ادمین‌های گروه: {type(e).__name__}: {e}")
         # ۵) بکاپ خودکار تنظیمات (حداکثر هر دقیقه چک می‌شود)
         try:
             if time.time() - getattr(self, "_uf_backup_check_at", 0) >= 60:
@@ -1633,6 +1773,257 @@ class SelfBot:
                         _uf.maybe_auto_backup, _db, _uid)
         except Exception as e:
             print(f"⚠️ [{self.tag}] بکاپ تنظیمات: {type(e).__name__}: {e}")
+
+    # ─── Parity pass 2: صف ریپورتر + عملیات ادمین روی همین اکانت ───
+    async def _parity2_tick(self):
+        """Claim reporter/admin-account queue rows without blocking the
+        copy loop (a reporter burst can run for minutes)."""
+        from cianet.core import DB_PATH as _db
+        from cianet import miniapp_api as _ma
+        tasks = getattr(self, "_parity2_tasks", None)
+        if tasks is None:
+            tasks = self._parity2_tasks = set()
+        # Reporter: only this account's owner requests, one at a time.
+        try:
+            if not getattr(self, "_reporter_miniapp_busy", False):
+                req = await asyncio.to_thread(
+                    _ma.claim_next_reporter_request, _db,
+                    self._owner_ids())
+                if not req:
+                    # Bot parity: with multi-account on, the burst
+                    # fires from running system accounts even when the
+                    # requester's own self is off.
+                    try:
+                        from cianet.core import reporter_multi_account
+                        if reporter_multi_account():
+                            req = await asyncio.to_thread(
+                                _ma.claim_any_reporter_request, _db)
+                    except Exception:
+                        pass
+                if req:
+                    self._reporter_miniapp_busy = True
+                    t = asyncio.create_task(self._run_reporter_request(req))
+                    tasks.add(t)
+                    t.add_done_callback(tasks.discard)
+        except Exception as e:
+            print(f"⚠️ [{self.tag}] صف ریپورتر: {type(e).__name__}: {e}")
+        # Admin per-account actions for THIS tag.
+        try:
+            for _ in range(3):
+                areq = await asyncio.to_thread(
+                    _ma.claim_next_admin_account_request, _db, self.tag)
+                if not areq:
+                    break
+                t = asyncio.create_task(
+                    self._run_admin_account_request(areq))
+                tasks.add(t)
+                t.add_done_callback(tasks.discard)
+        except Exception as e:
+            print(f"⚠️ [{self.tag}] صف ادمین اکانت: {type(e).__name__}: {e}")
+
+    async def _run_reporter_request(self, req):
+        from cianet.core import DB_PATH as _db
+        from cianet import miniapp_api as _ma
+        try:
+            from cianet.bots.reporter import execute_reporter_burst
+            out = await execute_reporter_burst(
+                int(req["user_id"]), self.client, self.tag,
+                req.get("target_type"), req.get("target"),
+                req.get("category"), req.get("scope") or "peer",
+                stop_check=lambda: _ma.reporter_stop_requested(
+                    _db, req["id"]),
+                progress_cb=lambda sent, failed, total:
+                    _ma.update_reporter_progress(
+                        _db, req["id"], sent, failed, total))
+            await asyncio.to_thread(
+                _ma.finish_reporter_request, _db, req["id"],
+                out.get("status") or "failed", out.get("result") or "",
+                out.get("sent") or 0, out.get("failed") or 0,
+                out.get("total") or 0)
+        except Exception as e:
+            try:
+                await asyncio.to_thread(
+                    _ma.finish_reporter_request, _db, req["id"], "failed",
+                    f"خطای داخلی: {type(e).__name__}")
+            except Exception:
+                pass
+        finally:
+            self._reporter_miniapp_busy = False
+
+    async def _run_admin_account_request(self, req):
+        """Execute one queued admin action on this account. Sessions/2FA
+        re-check the central capability gate at execution time; the
+        encrypted secret was already wiped from the DB at claim."""
+        from cianet.core import DB_PATH as _db
+        from cianet import miniapp_api as _ma
+        action = req.get("action") or ""
+        payload = req.get("payload") or {}
+        actor = int(req.get("actor_id") or 0)
+        ok, result = False, {}
+        try:
+            if action.startswith(("sessions_", "tfa_")):
+                from cianet.core import (
+                    authorize_sensitive_account_action,
+                    is_dangerous_account, is_owner_bypass, load_config)
+                allowed, reason = authorize_sensitive_account_action(
+                    actor, self.tag)
+                if not allowed:
+                    raise PermissionError(
+                        "دسترسی امنیت اکانت برای این کاربر مجاز نیست.")
+                if action in ("sessions_kill", "sessions_wipe",
+                              "tfa_reset") \
+                        and not req.get("antiban_confirmed") \
+                        and not is_owner_bypass(actor):
+                    acc = (load_config() or {}).get(self.tag) or {}
+                    acc = dict(acc, tag=self.tag)
+                    if is_dangerous_account(acc):
+                        raise PermissionError(
+                            "این اکانت محافظت Anti-Ban دارد — تأیید "
+                            "اضافه لازم است.")
+            secret = {}
+            if req.get("secret_enc"):
+                secret = _ma.decrypt_queue_secret(req["secret_enc"]) or {}
+                if not secret:
+                    raise ValueError(
+                        "اطلاعات رمزنگاری‌شده منقضی یا ناخوانا شد — "
+                        "دوباره تلاش کن.")
+            if action == "send_message":
+                target = str(payload.get("target") or "").strip()
+                text = str(payload.get("text") or "")
+                if not target or not text.strip():
+                    raise ValueError("مقصد یا متن پیام خالی است.")
+                dest = "me" if target in ("me", "saved", "ذخیره‌ها") \
+                    else (int(target) if re.fullmatch(r"-?\d+", target)
+                          else target.lstrip("@"))
+                msg = await asyncio.wait_for(
+                    self.client.send_message(dest, text), timeout=20)
+                ok, result = True, {
+                    "message": "پیام ارسال شد.",
+                    "message_id": getattr(msg, "id", None)}
+            elif action == "sessions_list":
+                sessions = await self.list_sessions()
+                ok, result = True, {"sessions": [{
+                    "hash": str(s["hash"]), "current": s["current"],
+                    "device": s["device"], "platform": s["platform"],
+                    "app": s["app"], "app_ver": s["app_ver"],
+                    "country": s["country"],
+                    "last": s["last"].isoformat()
+                    if hasattr(s.get("last"), "isoformat") else None,
+                } for s in sessions]}
+            elif action == "sessions_kill":
+                hashes = []
+                for h in (payload.get("hashes") or [])[:50]:
+                    try:
+                        hashes.append(int(h))
+                    except (TypeError, ValueError):
+                        continue
+                if not hashes:
+                    raise ValueError("نشستی انتخاب نشده است.")
+                current = {s["hash"] for s in await self.list_sessions()
+                           if s.get("current")}
+                killed, errors = 0, []
+                for h in hashes:
+                    if h in current:
+                        errors.append("نشست فعلی سلف بسته نمی‌شود.")
+                        continue
+                    try:
+                        await self.terminate_session(h)
+                        killed += 1
+                    except Exception as e:
+                        errors.append(type(e).__name__)
+                ok = killed > 0
+                result = {"message": f"{killed} نشست بسته شد.",
+                          "killed": killed, "errors": errors}
+            elif action == "sessions_wipe":
+                n = await self.terminate_other_sessions()
+                ok, result = True, {
+                    "message": ("همه نشست‌های دیگر بسته شدند."
+                                if n < 0 else
+                                f"{n} نشست دیگر بسته شد."),
+                    "killed": n}
+            elif action == "tfa_status":
+                st = await self.get_2fa_status()
+                ok = bool(st.get("ok"))
+                result = {
+                    "ok_read": ok,
+                    "has_password": bool(st.get("has_password")),
+                    "has_recovery": bool(st.get("has_recovery")),
+                    "hint": st.get("hint") or "",
+                    "email_pattern": st.get("email_pattern") or "",
+                    "login_email_pattern":
+                        st.get("login_email_pattern") or "",
+                    "pending_reset_at": (
+                        st["pending_reset_at"].isoformat()
+                        if st.get("pending_reset_at") else None),
+                    "pending_reset_date_local":
+                        st.get("pending_reset_date_local"),
+                    "message": ("" if ok else
+                                "خواندن وضعیت رمز دو مرحله‌ای ناموفق "
+                                "بود — این به معنی «بدون رمز» نیست."),
+                }
+            elif action in ("tfa_change", "tfa_remove"):
+                out = await self.change_2fa_password(
+                    str(secret.get("old_password") or ""),
+                    str(secret.get("new_password") or "")
+                    if action == "tfa_change" else "",
+                    str(secret.get("hint") or ""))
+                ok = bool(out.get("ok"))
+                result = {"message": (
+                    "رمز دو مرحله‌ای عوض شد."
+                    if ok and action == "tfa_change" else
+                    "رمز دو مرحله‌ای حذف شد." if ok else
+                    "رمز فعلی اشتباه است."
+                    if out.get("error") == "invalid_password" else
+                    "این اکانت رمز دو مرحله‌ای ندارد."
+                    if out.get("error") == "no_password" else
+                    "عملیات ناموفق بود (%s)." % out.get("error"))}
+            elif action == "tfa_email":
+                out = await self.change_2fa_email(
+                    str(secret.get("old_password") or ""),
+                    str(secret.get("email") or ""))
+                ok = bool(out.get("ok"))
+                result = {"message": (
+                    "کد تأیید به ایمیل جدید ارسال شد — تا تأیید کد، "
+                    "ایمیل قبلی فعال می‌ماند."
+                    if out.get("pending_email_confirm") else
+                    "ایمیل بازیابی عوض شد." if ok else
+                    "رمز فعلی اشتباه است."
+                    if out.get("error") == "invalid_password" else
+                    "عملیات ناموفق بود (%s)." % out.get("error")),
+                    "pending_email_confirm":
+                        bool(out.get("pending_email_confirm"))}
+            elif action == "tfa_reset":
+                out = await self.request_2fa_reset()
+                state = out.get("state")
+                at = out.get("at")
+                ok = state in ("ok", "wait", "already")
+                result = {"state": state,
+                          "at": at.isoformat()
+                          if hasattr(at, "isoformat") else None,
+                          "message": {
+                              "ok": "رمز دو مرحله‌ای همین حالا حذف شد.",
+                              "wait": "درخواست بازنشانی ثبت شد — بعد از "
+                                      "پایان انتظار دوباره همین را بزن.",
+                              "already": "بازنشانی از قبل در جریان است.",
+                              "toosoon": "هنوز زود است — بعداً دوباره "
+                                         "تلاش کن.",
+                          }.get(state, "درخواست بازنشانی ناموفق بود.")}
+            elif action == "tfa_reset_cancel":
+                done = await self.cancel_2fa_reset()
+                ok, result = done, {"message": (
+                    "درخواست بازنشانی لغو شد." if done else
+                    "لغو بازنشانی ناموفق بود یا درخواستی در جریان نیست.")}
+            else:
+                raise ValueError("عملیات نامعتبر است.")
+        except Exception as e:
+            ok = False
+            result = {"message": str(e)[:300] or type(e).__name__}
+        try:
+            await asyncio.to_thread(
+                _ma.finish_admin_account_request, _db, req["id"], ok,
+                result)
+        except Exception:
+            pass
 
     async def _run_scheduled(self, item):
         from cianet.core import DB_PATH as _db
@@ -1695,11 +2086,16 @@ class SelfBot:
             entity = await asyncio.wait_for(
                 self._resolve_ref_entity(ref), timeout=30)
         except Exception:
+            _fail = (f"کاربر «{ref}» پیدا نشد یا اکانتت به او دسترسی "
+                     "ندارد. یوزرنیم/آیدی را چک کن؛ فقط استوری‌ای "
+                     "کپی می‌شود که اکانت خودت می‌بیند.")
             await asyncio.to_thread(
-                _uf.finish_story_request, _db, req["id"], False,
-                f"کاربر «{ref}» پیدا نشد یا اکانتت به او دسترسی ندارد. "
-                "یوزرنیم/آیدی را چک کن؛ فقط محتوایی ذخیره می‌شود که "
-                "اکانت خودت می‌بیند.")
+                _uf.finish_story_request, _db, req["id"], False, _fail)
+            try:
+                await self._deliver_to_bot_pv(
+                    text=f"📸 **کپی استوری/وضعیت**\n❌ {_fail}")
+            except Exception:
+                pass
             return
         save_dir = os.path.join(DOWNLOADS_DIR, "story_saves", str(uid))
         os.makedirs(save_dir, mode=0o700, exist_ok=True)
@@ -1753,9 +2149,11 @@ class SelfBot:
                 if container is not None:
                     stories = list(getattr(container, "stories", []) or [])
                 for story in stories:
+                    _cap = str(getattr(story, "caption", "") or "").strip()
                     await _save_media(
                         getattr(story, "media", None), "story",
-                        f"📸 استوری {ref}")
+                        f"📸 استوری/وضعیت {ref}"
+                        + (f"\n{_cap[:800]}" if _cap else ""))
                 if not stories:
                     notes.append(
                         "استوری فعالی که اکانتت ببیند برای این کاربر نیست")
@@ -1786,6 +2184,13 @@ class SelfBot:
         await asyncio.to_thread(
             _uf.finish_story_request, _db, req["id"], saved > 0,
             result_text)
+        try:
+            await self._deliver_to_bot_pv(
+                text=("📸 **کپی استوری/وضعیت**\n" if want == "story"
+                      else "📸 **ذخیره استوری و عکس پروفایل**\n")
+                + f"کاربر: {ref}\n{result_text}")
+        except Exception:
+            pass
 
     async def _compute_gstats(self, chat_ref, days):
         """آمار گروه با اکانت خود کاربر: حداکثر ۳۰۰۰ پیام اخیرِ بازه."""
@@ -1854,6 +2259,88 @@ class SelfBot:
                 _uf.finish_gstats_request, _db, req["id"], False, None,
                 "آمار گرفته نشد: گروه پیدا نشد یا اکانتت عضو آن نیست "
                 f"({type(e).__name__})")
+
+    async def _compute_group_admins(self, chat_ref):
+        """مالک + ادمین‌های گروه با اکانت خود کاربر.
+
+        فقط گروهی که اکانت خودش می‌بیند/عضو آن است؛ کانال و پیوی
+        صادقانه رد می‌شوند. مالک اول، بعد ادمین‌ها به ترتیب نام."""
+        entity = await asyncio.wait_for(
+            self._resolve_ref_entity(chat_ref), timeout=30)
+        if getattr(entity, "broadcast", False) and not getattr(
+                entity, "megagroup", False):
+            raise ValueError(
+                "این یک کانال است، نه گروه؛ ادمین‌های گروه فقط برای "
+                "گروه است")
+        if not (getattr(entity, "megagroup", False)
+                or getattr(entity, "title", None)):
+            raise ValueError(
+                "این گروه نیست؛ لینک/@یوزرنیم یک گروه را بده")
+        title = (getattr(entity, "title", None)
+                 or getattr(entity, "first_name", None) or str(chat_ref))
+        owner, admins, truncated = None, [], False
+        # سوپرگروه: فیلتر ادمین‌ها؛ گروه معمولی: همه اعضا و چک نقش
+        _filter = None
+        if getattr(entity, "megagroup", False):
+            try:
+                from telethon.tl.types import ChannelParticipantsAdmins
+                _filter = ChannelParticipantsAdmins()
+            except Exception:
+                _filter = None
+        async for user in self.client.iter_participants(
+                entity, filter=_filter, limit=1000):
+            part = getattr(user, "participant", None)
+            ptype = type(part).__name__ if part is not None else ""
+            is_owner = "Creator" in ptype or bool(
+                getattr(part, "creator", False))
+            is_admin = is_owner or "Admin" in ptype or bool(
+                getattr(part, "admin_rights", None))
+            if not is_admin:
+                continue
+            name = " ".join(
+                x for x in (getattr(user, "first_name", None),
+                            getattr(user, "last_name", None)) if x)
+            row = {"id": int(user.id), "name": name,
+                   "username": getattr(user, "username", None) or ""}
+            if is_owner and owner is None:
+                owner = row
+            elif not (owner and row["id"] == owner["id"]):
+                if len(admins) >= 200:
+                    truncated = True
+                    break
+                admins.append(row)
+        admins.sort(key=lambda a: (a["name"] or a["username"]
+                                   or str(a["id"])).lower())
+        return {"chat_ref": str(chat_ref), "chat_title": title,
+                "chat_username": getattr(entity, "username", None) or "",
+                "owner": owner, "admins": admins,
+                "truncated": truncated}
+
+    async def _run_gadm_request(self, req):
+        """درخواست مینی‌اپ/پنل/دستور با لینک: نتیجه داخل پیوی ربات."""
+        from cianet.core import DB_PATH as _db
+        from cianet import user_features as _uf
+        try:
+            data = await asyncio.wait_for(
+                self._compute_group_admins(req["chat_ref"]), timeout=90)
+            text = _uf.format_group_admins_fa(data)
+            await asyncio.to_thread(
+                _uf.finish_gadm_request, _db, req["id"], True, data, text)
+        except ValueError as ve:
+            text = f"👑 **ادمین‌های گروه**\n❌ {ve}"
+            await asyncio.to_thread(
+                _uf.finish_gadm_request, _db, req["id"], False, None, text)
+        except Exception as e:
+            text = ("👑 **ادمین‌های گروه**\n❌ گرفته نشد: گروه پیدا "
+                    "نشد یا اکانتت به آن دسترسی ندارد/عضو آن نیست "
+                    f"({type(e).__name__}). فقط گروهی که اکانت خودت "
+                    "می‌بیند قابل بررسی است.")
+            await asyncio.to_thread(
+                _uf.finish_gadm_request, _db, req["id"], False, None, text)
+        try:
+            await self._deliver_to_bot_pv(text=text)
+        except Exception:
+            pass
 
     async def _do_copy(self, event, ch_ref, msg_id, request_id=None) -> None:
         """
@@ -2102,13 +2589,14 @@ class SelfBot:
         """
         if not self._sync_tracker_setting():
             return
-        if self._is_silenced(chat_id, is_private=True):
+        _is_priv = bool(getattr(message, "is_private", False))
+        if self._is_silenced(chat_id, is_private=_is_priv):
             return
         try:
             # چتِ ربات اصلاً کش نمی‌شود — نه پیام ربات، نه پیامِ خودِ
             # کاربر در آن چت. چون ایندکسِ msg_id هم پر نمی‌شود،
             # _on_deleted هم خودکار این چت را نادیده می‌گیرد.
-            if await self._is_bot_chat(chat_id, message):
+            if _is_priv and await self._is_bot_chat(chat_id, message):
                 return
             key = (chat_id, message.id)
             sender = message.sender
@@ -2138,7 +2626,7 @@ class SelfBot:
             media_bytes = None
             media_mime = None
             media_ttl = None
-            if media_type:
+            if media_type and _is_priv:  # گروه: فقط متن (بدون دانلود مدیا)
                 # رسانه‌ی تایم‌دار هم کش می‌شود تا اگر حذف شد، نسخه‌ی
                 # قبلی‌اش در لاگ مینی‌اپ و پیوی ربات بیاید.
                 media_ttl = getattr(message.media, "ttl_seconds", None)
@@ -2161,12 +2649,18 @@ class SelfBot:
                 "text": message.raw_text or "",
                 "sender_id": message.sender_id,
                 "sender_name": sender_name,
+                "sender_username": getattr(sender, "username", None),
                 "out": bool(message.out),
                 "date": message.date,
                 "media_bytes": media_bytes,
                 "media_type": media_type,
                 "media_mime": media_mime,
                 "media_ttl": media_ttl,
+                "chat_title": getattr(
+                    getattr(message, "chat", None), "title", None),
+                "chat_username": getattr(
+                    getattr(message, "chat", None), "username", None),
+                "is_private": _is_priv,
             }
             if media_bytes:
                 self._media_bytes += len(media_bytes)
@@ -2735,12 +3229,12 @@ class SelfBot:
     _CODE_HINTS = ("login code", "code:", "confirmation code", "verification code",
                    "کد ورود", "کد لاگین", "کد تایید", "کد تأیید", "رمز ورود")
 
-    # الگوهای عددِ کد. تلگرام معمولاً ۵ رقم می‌فرستد ولی ۶ رقم هم دیده شده؛
+    # الگوهای عددِ کد. کد ورود تلگرام دقیقاً ۵ رقمی است؛
     # گاهی ارقام با فاصله/خط‌تیره جدا می‌شوند.
     _CODE_PATTERNS = (
         r"(?:login\s+code|code|کد\s*(?:ورود|لاگین|تایید|تأیید)|رمز\s*ورود)"
-        r"[^\d]{0,24}(\d(?:[\s\-‑–]?\d){4,5})",
-        r"\b(\d{5,6})\b",
+        r"[^\d]{0,24}(\d(?:[\s\-‑–]?\d){4})(?!\s*[\-]?\s*\d)",
+        r"\b(\d{5})\b",
     )
 
     @classmethod
@@ -2749,7 +3243,7 @@ class SelfBot:
         استخراجِ کدِ ورود از متنِ پیامِ سرویسِ تلگرام.
 
         دو مرحله: اول الگویی که کد را کنارِ واژه‌ی «code/کد ورود» می‌بیند
-        (مطمئن‌ترین)، بعد به‌عنوان آخرین راه یک عددِ ۵–۶ رقمیِ مستقل — ولی
+        (مطمئن‌ترین)، بعد به‌عنوان آخرین راه یک عددِ ۵ رقمیِ مستقل — ولی
         فقط اگر متن یکی از نشانه‌های کد را داشته باشد، تا عددِ بی‌ربط برداشته
         نشود. جداکننده‌های احتمالی (فاصله/خط‌تیره) از کد پاک می‌شوند.
         """
@@ -2764,7 +3258,7 @@ class SelfBot:
             m = re.search(pat, text, re.IGNORECASE)
             if m:
                 digits = re.sub(r"\D", "", m.group(1))
-                if 5 <= len(digits) <= 6:
+                if len(digits) == 5:
                     return digits
         return None
 
@@ -3031,30 +3525,29 @@ class SelfBot:
     # یوزرنیمِ رباتِ راهنما — از متغیر محیطی، با پیش‌فرضِ فعلی.
     HELPER_USERNAME = os.environ.get("HELPER_BOT_USERNAME", "CiaNet_Self_Support_bot").lstrip("@")
 
-    async def _send_full_help(self, target) -> bool:
-        """راهنمای کامل ۶۶ قابلیت (پلن §21) — تکه‌تکه، ۴۰۰۰ کاراکتری.
+    async def _send_help_index(self, target) -> bool:
+        """فهرست کوتاه بخش‌های راهنما — هرگز متن کامل یک‌جا نمی‌آید.
 
-        عمداً جدا از مسیرِ اینلاین است: راهنما باید حتی وقتی رباتِ
-        راهنما قدیمی/خاموش است هم برسد (ریشه‌ی شکایت «راهنما نیست» —
-        قبلاً راهنمای کامل فقط fallbackِ شکستِ اینلاین بود و وقتی
-        اینلاینِ قدیمی جواب می‌داد، هرگز اجرا نمی‌شد). True یعنی
-        راهنما فرستاده شد.
+        فقط وقتی ربات راهنما در دسترس نیست استفاده می‌شود تا کاربر
+        دست‌خالی نماند؛ راهنمای واقعی با دکمه‌ی «راهنما» در پنل و
+        بخش‌بندی‌شده باز می‌شود (خطای ۶ تست زنده: .پنل نباید راهنمای
+        کامل را بریزد).
         """
         try:
-            from cianet.help_text import build_help_text as _bht
-            _full_help = _bht()
-        except Exception:
-            _full_help = ""
-        if not _full_help:
-            return False
-        try:
-            for _i in range(0, len(_full_help), 4000):
-                await self.client.send_message(target, _full_help[_i:_i + 4000])
+            from cianet.help_text import build_help_index_text, build_help_sections
+            lines = [build_help_index_text("fa"), ""]
+            for sec in build_help_sections():
+                lines.append(f"• {sec['category']}")
+            lines.append("")
+            lines.append("برای دیدن هر بخش، دکمه‌ی «📖 راهنما» در پنل را بزن "
+                         f"یا به @{self.HELPER_USERNAME} برو.")
+            await self.client.send_message(target, "\n".join(lines))
             return True
         except Exception:
             return False
 
-    async def _send_help_panel(self, event, greeting_name=None, private=False) -> None:
+    async def _send_help_panel(self, event, greeting_name=None, private=False,
+                               help_only=False) -> None:
         """
         پنلِ راهنما را می‌فرستد — بدون مرحله‌ی دستیِ اینلاین.
 
@@ -3066,66 +3559,49 @@ class SelfBot:
         اگر رباتِ راهنما در دسترس نبود، به‌جای گیرکردن، یک راهنمای متنیِ
         کوتاه از همین‌جا فرستاده می‌شود تا کاربر دست‌خالی نماند.
 
-        greeting_name: اگر داده شود، اول «سلام [نام] 👋» به چتِ مقصد
-            فرستاده می‌شود و بعد پنل می‌آید (UPGRADE_PLAN §17: در `.پنل`
-            اول اسم کاربر می‌آید، بعد متن‌های پنل). اگر None باشد، اسم از
-            فرستنده‌ی پیامِ دستور خوانده می‌شود.
+        greeting_name: برای سازگاری امضای قدیمی نگه داشته شده؛ دیگر
+            پیام سلامِ جدا فرستاده نمی‌شود و نام فقط بالای کپشنِ همان
+            پیام واحد پنل می‌آید.
         private: اگر True باشد، پنل هرگز در چتِ فعلی (گروه/کانال) فرستاده
             نمی‌شود؛ پیامِ دستور در گروه پاک می‌شود و پنل به Saved Messages
             (چت با خودِ اکانت) می‌رود (UPGRADE_PLAN §4).
         """
         # مقصد: خصوصی یعنی Saved Messages؛ وگرنه همان چتِ دستور.
         target = (self.my_id or "me") if private else event.chat_id
-        if greeting_name is None:
-            try:
-                _sender = event.sender or await event.get_sender()
-                greeting_name = getattr(_sender, "first_name", None) or None
-            except Exception:
-                greeting_name = None
+        _sender = None
+        try:
+            _sender = event.sender or await event.get_sender()
+        except Exception:
+            _sender = None
+        from cianet.welcome import panel_display_name as _panel_name
+        _sname = (
+            _panel_name(
+                getattr(_sender, "first_name", None),
+                getattr(_sender, "last_name", None),
+            )
+            if _sender is not None else (greeting_name or "کاربر")
+        )
+        _suser = getattr(_sender, "username", "") or ""
+        _sid = getattr(_sender, "id", None) or event.sender_id
         try:
             await event.delete()
         except Exception:
             pass
-        if greeting_name:
-            try:
-                await self.client.send_message(target, f"سلام {greeting_name} 👋")
-            except Exception:
-                pass
-        # UPGRADE_PLAN §19 — کارت پنل افقی و جمع‌وجور روی قاب آبی
-        # اصلی کاربر (۱۶:۹)، با عکس دایره‌ای وسط و اسم/یوزر/آیدی زیرش.
-        # best-effort: اگر ساخت/ارسال نشد، پنل اینلاینِ معمولی می‌آید.
+        # کارت پروفایل دیگر جدا فرستاده نمی‌شود: ربات راهنما آن را
+        # به‌صورت نتیجه‌ی عکسِ اینلاین برمی‌گرداند تا عکس، کپشن
+        # نام/آیدی و دکمه‌ها همه در یک پیام چسبیده باشند.
         try:
-            from cianet.welcome import build_panel_card as _bpc
-            _sender = event.sender or await event.get_sender()
-            _sname = getattr(_sender, "first_name", "") or "کاربر"
-            _suser = getattr(_sender, "username", "") or ""
-            _sid = getattr(_sender, "id", None) or event.sender_id
-            _photo = None
-            try:
-                _photo = await self.client.download_profile_photo(_sid)
-            except Exception:
-                _photo = None
-            _card_path = _bpc(None, _photo, _sname, _suser, _sid,
-                              f"/tmp/cianet_panel_{_sid}.png")
-            _cap = f"{_sname} • @{_suser} • ID: {_sid}" if _suser else f"{_sname} • ID: {_sid}"
-            await self.client.send_file(target, _card_path, caption=_cap)
-            try:
-                os.remove(_card_path)
-            except Exception:
-                pass
-        except Exception:
-            pass
-        try:
+            # .پنل = فقط پنل (کارت + دکمه‌ها)، بدون هیچ متن راهنما؛
+            # .راهنما = فهرست بخش‌های راهنما. راهنما فقط با دکمه‌ی
+            # «راهنما» یا دستور .راهنما می‌آید، هرگز همراه پنل.
             results = await asyncio.wait_for(
-                self.client.inline_query(self.HELPER_USERNAME, "راهنما"), timeout=20
+                self.client.inline_query(
+                    self.HELPER_USERNAME,
+                    "راهنما" if help_only else "پنل"), timeout=20
             )
             if results:
                 # hide_via: نوارِ «via @bot» بالای پیام نیاید — تمیزتر است
                 await results[0].click(target, hide_via=True)
-                # راهنمای کامل جدا از پنل اینلاین هم فرستاده می‌شود —
-                # حتی اگر رباتِ راهنما نسخه‌ی قدیمی باشد، راهنمای جدید
-                # (۶۶ قابلیت + دستورهای نقطه‌دار) حتماً می‌رسد.
-                await self._send_full_help(target)
                 return
             reason = "رباتِ راهنما نتیجه‌ای برنگرداند"
         except asyncio.TimeoutError:
@@ -3134,20 +3610,55 @@ class SelfBot:
             reason = f"{type(e).__name__}"
 
         print(f"⚠️ [{self.tag}] پنل راهنما نیامد: {reason}")
-        # UPGRADE_PLAN §21 — راهنمای کامل و خودکار (همه ۶۶ قابلیت +
-        # دستورها با مثال)؛ چون متن بلند است، به پیام‌های ۴۰۰۰ کاراکتری
-        # تقسیم می‌شود. اگر ساختنش نشد، همان فهرست کوتاه قدیمی فرستاده
-        # می‌شود.
-        if not await self._send_full_help(target):
+        if help_only:
+            # ربات راهنما نیامد: فقط فهرست کوتاه بخش‌ها فرستاده می‌شود،
+            # نه متن کامل راهنما یک‌جا.
+            if not await self._send_help_index(target):
+                try:
+                    await self.client.send_message(
+                        target,
+                        "📚 **راهنمای سلف**\n\n"
+                        + "\n".join(
+                            f"• {HELPER_TOPICS_FA[k][0]}"
+                            for k in HELPER_ORDER)
+                        + f"\n\nبرای پنلِ کامل: @{self.HELPER_USERNAME}",
+                    )
+                except Exception:
+                    pass
+            return
+
+        # fallback پنل هم یک پیام واحد است: کارت عکس با همان کپشن
+        # دقیق. دکمه اینلاین فقط از ربات راهنما ممکن است و در نبودش
+        # پیام دوم/متن پشتیبانی اضافه نمی‌شود.
+        from cianet.welcome import (
+            build_panel_caption as _panel_caption,
+            build_panel_card as _bpc,
+        )
+        _caption = _panel_caption(_sname, _sid)
+        _card_path = None
+        try:
+            _photo = None
+            try:
+                _photo = await self.client.download_profile_photo(_sid)
+            except Exception:
+                _photo = None
+            _card_path = _bpc(
+                None, _photo, _sname, _suser, _sid,
+                f"/tmp/cianet_panel_{_sid}_{secrets.token_hex(4)}.png")
+            await self.client.send_file(
+                target, _card_path, caption=_caption, parse_mode=None)
+        except Exception:
             try:
                 await self.client.send_message(
-                    target,
-                    "📚 **راهنمای سلف**\n\n"
-                    + "\n".join(f"• {HELPER_TOPICS_FA[k][0]}" for k in HELPER_ORDER)
-                    + f"\n\nبرای پنلِ کامل: @{self.HELPER_USERNAME}",
-                )
+                    target, _caption, parse_mode=None)
             except Exception:
                 pass
+        finally:
+            if _card_path:
+                try:
+                    os.remove(_card_path)
+                except Exception:
+                    pass
 
     # ─── حذف پیام‌های خودم + تبدیل عکس (UPGRADE_PLAN §16، §20) ────
     _DELETE_MY_MAX = 1000  # سقف «حذف پیام هام N» (جدا از MAX_BULK_DELETE=500ِ «حذف N»)
@@ -3372,6 +3883,465 @@ class SelfBot:
                 True, deleted,
                 f"✅ حذف پیام‌هام در «{ref}» انجام شد: {deleted} پیام "
                 f"از {_what} حذف شد. ⚠️ حذف برگشت‌ناپذیر است.")
+
+
+    # ─── پاکسازی حساب‌های حذف‌شده (Deleted Account) ──────────────
+    async def _scan_deleted_accounts(self):
+        """دیالوگ‌ها و مخاطب‌های «حساب حذف‌شده» اکانت خود کاربر.
+
+        خروجی: [{id, name, kind: dialog|contact|both, access_hash}]
+        — access_hash فقط برای حذف مخاطب لازم است و بیرون نمی‌رود.
+        """
+        found = {}
+
+        def _add(entity, kind):
+            uid = getattr(entity, "id", None)
+            if not uid or not getattr(entity, "deleted", False):
+                return
+            name = " ".join(
+                x for x in (getattr(entity, "first_name", None),
+                            getattr(entity, "last_name", None)) if x
+            ).strip() or "حساب حذف‌شده"
+            cur = found.get(uid)
+            if cur is None:
+                found[uid] = {
+                    "id": int(uid), "name": name, "kind": kind,
+                    "access_hash": getattr(entity, "access_hash", None)}
+            elif cur["kind"] != kind:
+                cur["kind"] = "both"
+                if not cur.get("access_hash"):
+                    cur["access_hash"] = getattr(
+                        entity, "access_hash", None)
+
+        async for dialog in self.client.iter_dialogs():
+            entity = getattr(dialog, "entity", None)
+            if entity is not None and type(entity).__name__ == "User":
+                _add(entity, "dialog")
+        try:
+            from telethon.tl.functions.contacts import (
+                GetContactsRequest)
+            res = await self.client(GetContactsRequest(hash=0))
+            for user in getattr(res, "users", []) or []:
+                _add(user, "contact")
+        except Exception:
+            pass
+        return sorted(found.values(), key=lambda x: x["id"])
+
+    async def _cleanup_deleted_accounts(self, items, progress=None):
+        """حذف گفتگو/مخاطب‌های تاییدشده؛ (حذف‌شده, خطا) برمی‌گرداند."""
+        deleted = 0
+        failed = 0
+        for item in items or []:
+            ok = False
+            uid = item.get("id")
+            kind = item.get("kind") or "dialog"
+            if kind in ("dialog", "both"):
+                for _try in (1, 2):
+                    try:
+                        await self.client.delete_dialog(
+                            int(uid), revoke=False)
+                        ok = True
+                        break
+                    except errors.FloodWaitError as e:
+                        await asyncio.sleep(min(int(e.seconds) + 1, 60))
+                    except Exception:
+                        break
+            if kind in ("contact", "both") and item.get("access_hash"):
+                try:
+                    from telethon.tl.functions.contacts import (
+                        DeleteContactsRequest)
+                    from telethon.tl.types import InputUser
+                    await self.client(DeleteContactsRequest(
+                        id=[InputUser(int(uid),
+                                      int(item["access_hash"]))]))
+                    ok = True
+                except Exception:
+                    pass
+            if ok:
+                deleted += 1
+            else:
+                failed += 1
+            if progress is not None:
+                try:
+                    await progress(deleted)
+                except Exception:
+                    pass
+            await asyncio.sleep(0.3)
+        return deleted, failed
+
+    @staticmethod
+    def _cleanup_preview_text(items):
+        kind_fa = {"dialog": "گفتگو", "contact": "مخاطب",
+                   "both": "گفتگو و مخاطب"}
+        lines = [f"🧹 **{len(items)} حساب حذف‌شده پیدا شد:**"]
+        for it in items[:20]:
+            lines.append(
+                f"• {it.get('name') or 'حساب حذف‌شده'} "
+                f"({kind_fa.get(it.get('kind'), it.get('kind'))})"
+                f" — `{it.get('id')}`")
+        if len(items) > 20:
+            lines.append(f"… و {len(items) - 20} مورد دیگر")
+        return "\n".join(lines)
+
+    async def _run_cleanup_request(self, req):
+        """اجرای اسکن/حذف پاکسازی از صف DB (مینی‌اپ/پنل)."""
+        from cianet.core import DB_PATH as _db
+        from cianet import miniapp_api as _ma
+
+        async def _finish(ok, found, deleted, preview, result):
+            try:
+                await asyncio.to_thread(
+                    _ma.finish_cleanup_request, _db, req["id"], ok,
+                    found, deleted, preview, result)
+            except Exception:
+                pass
+            try:
+                await self._deliver_to_bot_pv(text=result)
+            except Exception:
+                pass
+
+        try:
+            if req["action"] == "scan":
+                items = await self._scan_deleted_accounts()
+                if not items:
+                    await _finish(
+                        True, 0, 0, [],
+                        "✅ پاکسازی حذف‌شده‌ها: هیچ حساب حذف‌شده‌ای "
+                        "در گفتگوها و مخاطب‌هایت پیدا نشد.")
+                else:
+                    await _finish(
+                        True, len(items), 0, items,
+                        self._cleanup_preview_text(items) +
+                        "\n\nبرای حذف، در مینی‌اپ/پنل «تایید و حذف "
+                        "همه» را بزن یا بنویس: `.حذف حذف‌شده‌ها تایید`"
+                        "\n⚠️ حذف برگشت ندارد.")
+                return
+            items = await asyncio.to_thread(
+                _ma.get_cleanup_scan_items, _db, req.get("scan_id"))
+            if not items:
+                await _finish(
+                    False, 0, 0, [],
+                    "❌ پاکسازی حذف‌شده‌ها: فهرست تاییدشده پیدا نشد؛"
+                    " دوباره اسکن کن.")
+                return
+
+            async def _progress(deleted):
+                await asyncio.to_thread(
+                    _ma.update_cleanup_progress, _db, req["id"],
+                    deleted)
+
+            deleted, failed = await self._cleanup_deleted_accounts(
+                items, progress=_progress)
+            result = (f"✅ پاکسازی حذف‌شده‌ها انجام شد: {deleted} "
+                      f"گفتگو/مخاطب حذف‌شده از اکانتت پاک شد.")
+            if failed:
+                result += (f"\n⚠️ {failed} مورد حذف نشد؛ دوباره "
+                           "اسکن و تایید کن.")
+            result += "\n⚠️ حذف برگشت ندارد."
+            await _finish(failed == 0, len(items), deleted, items,
+                          result)
+        except Exception as e:
+            await _finish(
+                False, 0, 0, [],
+                f"❌ پاکسازی حذف‌شده‌ها ناموفق بود: "
+                f"{type(e).__name__}؛ دوباره اسکن کن.")
+
+    async def _handle_hafez_fal_cmd(self, event):
+        """دستور `.فال حافظ` — عکس کارت + شعر و خلاصه در همان چت."""
+        from cianet.hafez import fal_image_bytes, fal_text, fetch_fal
+        fal = await asyncio.to_thread(fetch_fal)
+        text = fal_text(fal)
+        try:
+            import io as _io
+            img = await asyncio.to_thread(fal_image_bytes, fal)
+            photo = _io.BytesIO(img)
+            photo.name = "hafez-fal.png"
+            await event.reply(text[:1024], file=photo)
+            try:
+                await event.delete()
+            except Exception:
+                pass
+        except Exception:
+            try:
+                await event.edit(text)
+            except Exception:
+                await event.reply(text)
+
+    async def _handle_deleted_cleanup_cmd(self, event, confirm):
+        """دستور `.حذف حذف‌شده‌ها` — اول پیش‌نمایش، تایید جدا.
+
+        در گروه/کانال پیام دستور پاک و نتیجه خصوصی می‌رود.
+        """
+        private = bool(event.is_group or event.is_channel)
+
+        async def _say(text):
+            if private:
+                try:
+                    await event.delete()
+                except Exception:
+                    pass
+                await self._deliver_to_bot_pv(text=text)
+            else:
+                await event.edit(text)
+
+        if not confirm:
+            if not private:
+                await event.edit(
+                    "⏳ در حال اسکن حساب‌های حذف‌شده…")
+            items = await self._scan_deleted_accounts()
+            self._deleted_cleanup_pending = items
+            if not items:
+                await _say(
+                    "✅ هیچ حساب حذف‌شده‌ای در گفتگوها و "
+                    "مخاطب‌هایت پیدا نشد.")
+                return
+            await _say(
+                self._cleanup_preview_text(items) +
+                "\n\nبرای حذف همه بنویس: `.حذف حذف‌شده‌ها تایید`"
+                "\n⚠️ حذف برگشت ندارد.")
+            return
+        items = getattr(self, "_deleted_cleanup_pending", None)
+        if not items:
+            await _say(
+                "ℹ️ اول بنویس `.حذف حذف‌شده‌ها` تا فهرست را ببینی،"
+                " بعد تایید کن.")
+            return
+        self._deleted_cleanup_pending = None
+        if not private:
+            await event.edit(
+                f"⏳ در حال حذف {len(items)} حساب حذف‌شده…")
+        deleted, failed = await self._cleanup_deleted_accounts(items)
+        result = (f"✅ پاکسازی انجام شد: {deleted} گفتگو/مخاطب "
+                  "حذف‌شده از اکانتت پاک شد.")
+        if failed:
+            result += f"\n⚠️ {failed} مورد حذف نشد."
+        result += "\n⚠️ حذف برگشت ندارد."
+        await _say(result)
+
+    # ─── حذف کانال/گروه بی‌فعالیت (پیش‌فرض ۲ ماه) ─────────────
+    _INACTIVE_NOUN = {"channel": "کانال", "group": "گروه"}
+
+    async def _scan_inactive_chats(self, kind, days=60):
+        """کانال/گروه‌هایی که دست‌کم ``days`` روز فعالیت نداشته‌اند.
+
+        آخرین فعالیت از آخرین پیام دیالوگ می‌آید. کانال/گروهی که
+        خود کاربر سازنده‌اش است وارد فهرست نمی‌شود (خروج سازنده
+        می‌تواند چت را برای همه حذف کند). خروجی:
+        [{id, name, username, kind, last_activity, days_inactive,
+          access_hash}] — access_hash بیرون نمی‌رود.
+        """
+        from datetime import datetime as _dt
+        now = _dt.now(timezone.utc)
+        found = []
+        async for dialog in self.client.iter_dialogs():
+            entity = getattr(dialog, "entity", None)
+            if entity is None:
+                continue
+            tname = type(entity).__name__
+            if kind == "channel":
+                if tname != "Channel" or not getattr(
+                        entity, "broadcast", False):
+                    continue
+            else:  # group: سوپرگروه یا گروه عادی
+                if tname == "Channel":
+                    if not getattr(entity, "megagroup", False):
+                        continue
+                elif tname != "Chat":
+                    continue
+            if getattr(entity, "creator", False):
+                continue
+            last = None
+            msg = getattr(dialog, "message", None)
+            for cand in (getattr(msg, "date", None),
+                         getattr(dialog, "date", None),
+                         getattr(entity, "date", None)):
+                if cand is not None:
+                    last = cand
+                    break
+            if last is None:
+                continue
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=timezone.utc)
+            idle = (now - last).days
+            if idle < int(days):
+                continue
+            found.append({
+                "id": int(entity.id),
+                "name": getattr(entity, "title", None) or "بدون نام",
+                "username": getattr(entity, "username", None),
+                "kind": kind,
+                "last_activity": last.isoformat(),
+                "days_inactive": int(idle),
+                "access_hash": getattr(entity, "access_hash", None)})
+        return sorted(found, key=lambda x: -x["days_inactive"])
+
+    async def _leave_inactive_chats(self, items, progress=None):
+        """خروج از کانال/گروه‌های تاییدشده؛ (خارج‌شده, خطا)."""
+        left = 0
+        failed = 0
+        for item in items or []:
+            ok = False
+            for _try in (1, 2):
+                try:
+                    await self.client.delete_dialog(
+                        int(item["id"]), revoke=False)
+                    ok = True
+                    break
+                except errors.FloodWaitError as e:
+                    await asyncio.sleep(min(int(e.seconds) + 1, 60))
+                except Exception:
+                    break
+            if ok:
+                left += 1
+            else:
+                failed += 1
+            if progress is not None:
+                try:
+                    await progress(left)
+                except Exception:
+                    pass
+            await asyncio.sleep(0.3)
+        return left, failed
+
+    @classmethod
+    def _inactive_preview_text(cls, kind, items, days=60):
+        noun = cls._INACTIVE_NOUN.get(kind, "چت")
+        lines = [f"🧹 **{len(items)} {noun} بی‌فعالیت پیدا شد** "
+                 f"(دست‌کم {days} روز بدون فعالیت):"]
+        for it in items[:20]:
+            last = str(it.get("last_activity") or "")[:10]
+            lines.append(
+                f"• {it.get('name') or noun}"
+                + (f" (@{it['username']})" if it.get("username")
+                   else "")
+                + f" — آخرین فعالیت: {last}"
+                + f" ({it.get('days_inactive')} روز)")
+        if len(items) > 20:
+            lines.append(f"… و {len(items) - 20} مورد دیگر")
+        return "\n".join(lines)
+
+    async def _run_inactive_request(self, req):
+        """اجرای اسکن/خروج کانال/گروه بی‌فعالیت از صف DB."""
+        from cianet.core import DB_PATH as _db
+        from cianet import miniapp_api as _ma
+        kind = req.get("kind") or "channel"
+        noun = self._INACTIVE_NOUN.get(kind, "چت")
+        days = int(req.get("days") or 60)
+        cmd = (".حذف کانال‌های بی‌فعالیت" if kind == "channel"
+               else ".حذف گروه‌های بی‌فعالیت")
+
+        async def _finish(ok, found, left, preview, result):
+            try:
+                await asyncio.to_thread(
+                    _ma.finish_inactive_request, _db, req["id"], ok,
+                    found, left, preview, result)
+            except Exception:
+                pass
+            try:
+                await self._deliver_to_bot_pv(text=result)
+            except Exception:
+                pass
+
+        try:
+            if req["action"] == "scan":
+                items = await self._scan_inactive_chats(kind, days)
+                if not items:
+                    await _finish(
+                        True, 0, 0, [],
+                        f"✅ حذف {noun}‌های بی‌فعالیت: هیچ {noun}ی "
+                        f"با دست‌کم {days} روز بی‌فعالیتی پیدا نشد.")
+                else:
+                    await _finish(
+                        True, len(items), 0, items,
+                        self._inactive_preview_text(kind, items, days)
+                        + "\n\nبرای خروج، در مینی‌اپ/پنل «تایید و "
+                        f"خروج از همه» را بزن یا بنویس: `{cmd} تایید`"
+                        "\n⚠️ خروج برگشت ندارد.")
+                return
+            items = await asyncio.to_thread(
+                _ma.get_inactive_scan_items, _db, req.get("scan_id"))
+            if not items:
+                await _finish(
+                    False, 0, 0, [],
+                    f"❌ حذف {noun}‌های بی‌فعالیت: فهرست تاییدشده "
+                    "پیدا نشد؛ دوباره اسکن کن.")
+                return
+
+            async def _progress(left):
+                await asyncio.to_thread(
+                    _ma.update_inactive_progress, _db, req["id"], left)
+
+            left, failed = await self._leave_inactive_chats(
+                items, progress=_progress)
+            result = (f"✅ حذف {noun}‌های بی‌فعالیت انجام شد: از "
+                      f"{left} {noun} بی‌فعالیت خارج شدی.")
+            if failed:
+                result += (f"\n⚠️ از {failed} مورد خارج نشد؛ "
+                           "دوباره اسکن و تایید کن.")
+            result += "\n⚠️ خروج برگشت ندارد."
+            await _finish(failed == 0, len(items), left, items, result)
+        except Exception as e:
+            await _finish(
+                False, 0, 0, [],
+                f"❌ حذف {noun}‌های بی‌فعالیت ناموفق بود: "
+                f"{type(e).__name__}؛ دوباره اسکن کن.")
+
+    async def _handle_inactive_cmd(self, event, kind, confirm,
+                                   days=60):
+        """دستور `.حذف کانال‌های بی‌فعالیت` / `.حذف گروه‌های
+        بی‌فعالیت` — اول پیش‌نمایش آخرین فعالیت، تایید جدا.
+        در گروه/کانال پیام دستور پاک و نتیجه خصوصی می‌رود."""
+        noun = self._INACTIVE_NOUN.get(kind, "چت")
+        cmd = (".حذف کانال‌های بی‌فعالیت" if kind == "channel"
+               else ".حذف گروه‌های بی‌فعالیت")
+        private = bool(event.is_group or event.is_channel)
+
+        async def _say(text):
+            if private:
+                try:
+                    await event.delete()
+                except Exception:
+                    pass
+                await self._deliver_to_bot_pv(text=text)
+            else:
+                await event.edit(text)
+
+        pending = getattr(self, "_inactive_pending", None)
+        if pending is None:
+            pending = self._inactive_pending = {}
+        if not confirm:
+            if not private:
+                await event.edit(
+                    f"⏳ در حال اسکن {noun}‌های بی‌فعالیت…")
+            items = await self._scan_inactive_chats(kind, days)
+            pending[kind] = items
+            if not items:
+                await _say(
+                    f"✅ هیچ {noun}ی با دست‌کم {days} روز "
+                    "بی‌فعالیتی پیدا نشد.")
+                return
+            await _say(
+                self._inactive_preview_text(kind, items, days)
+                + f"\n\nبرای خروج از همه بنویس: `{cmd} تایید`"
+                "\n⚠️ خروج برگشت ندارد.")
+            return
+        items = pending.get(kind)
+        if not items:
+            await _say(
+                f"ℹ️ اول بنویس `{cmd}` تا فهرست را ببینی، "
+                "بعد تایید کن.")
+            return
+        pending[kind] = None
+        if not private:
+            await event.edit(
+                f"⏳ در حال خروج از {len(items)} {noun}…")
+        left, failed = await self._leave_inactive_chats(items)
+        result = (f"✅ انجام شد: از {left} {noun} بی‌فعالیت "
+                  "خارج شدی.")
+        if failed:
+            result += f"\n⚠️ از {failed} مورد خارج نشد."
+        result += "\n⚠️ خروج برگشت ندارد."
+        await _say(result)
 
     async def _handle_photo_convert(self, event, kind: str) -> None:
         """تبدیل عکسِ ریپلای‌شده (UPGRADE_PLAN §16).
@@ -3624,10 +4594,9 @@ class SelfBot:
                     except Exception:
                         pass
                 # پاسخ آفلاین/AFK + AFK موجود + منشی — فقط پیوی.
-                # پاسخ آفلاین (قابلیت تازه) با AFK موجود یکپارچه است:
-                # اگر روشن باشد، پاسخ AFK/آفلاین از لیست متن‌های کاربر
-                # و با cooldown ساعتی برای هر نفر می‌رود؛ اگر خاموش
-                # باشد، رفتار قبلی AFK (پاسخ به هر پیام) حفظ می‌شود.
+                # پاسخ آفلاین با AFK یکپارچه و شمارشی است: برای هر
+                # فرستنده پیام ۱، بعد +۱۰ پیام و سپس هر +۱۵ پیام؛
+                # AFK هم به هر پیام جواب نمی‌دهد.
                 if event.is_private and not _auto_replied:
                     from cianet import user_features as _uf_in
                     _afk_status = _p2m.get_afk(_p2_db2, _owner_uid)
@@ -3652,61 +4621,10 @@ class SelfBot:
                                 ((_fwe2.seconds or 30) + 2)
                         except Exception:
                             pass
-                    elif _afk_status and not _uf_in.offline_get_settings(
-                            _p2_db2, self.my_id or _owner_uid)["enabled"]:
-                        _afk = _p2m.afk_reply_text(_p2_db2, _owner_uid)
-                        if _afk:
-                            try:
-                                self._note_auto_sent(event.chat_id, _afk)
-                                await event.reply(_afk)
-                                _p2_replied = True
-                                _auto_replied = True
-                            except Exception:
-                                pass
-                    if not _p2_replied:
-                        _sec = _p2m.secretary_reply(
-                            _p2_db2, _owner_uid, event.raw_text or "",
-                            getattr(event.sender, "first_name", "") or "")
-                        if _sec:
-                            try:
-                                self._note_auto_sent(event.chat_id, _sec)
-                                await event.reply(_sec)
-                                _p2_replied = True
-                                _auto_replied = True
-                            except Exception:
-                                pass
-                # پاسخ خودکار کلمه‌ای — پیوی و گروه (نه کانال broadcast)،
-                # با محدودیت نرخ ۸ ثانیه/۲۰ در ساعت؛ اگر پاسخ دیگری
-                # (دشمن/دوست/آفلاین/منشی) رفته باشد، دوباره جواب نمی‌دهد.
-                if (not _auto_replied
-                        and not (event.is_channel and not event.is_group)
-                        and not getattr(getattr(event, "sender", None),
-                                        "bot", False)
-                        and not event.fwd_from
-                        and not (self._flood_until
-                                 and time.time() < self._flood_until)):
-                    from cianet import user_features as _uf_kw
-                    _kw_reply = _uf_kw.match_keyword_reply(
-                        _p2_db2, self.my_id or _owner_uid,
-                        event.raw_text or "",
-                        event.chat_id, sid)
-                    if _kw_reply:
-                        try:
-                            self._note_auto_sent(event.chat_id, _kw_reply)
-                            await event.reply(_kw_reply)
-                            _p2_replied = True
-                            _auto_replied = True
-                        except errors.FloodWaitError as _fwe3:
-                            self._flood_until = time.time() + \
-                                ((_fwe3.seconds or 30) + 2)
-                            print(f"⏳ [kw_reply:{self.tag}] FloodWait")
-                        except Exception:
-                            pass
             except Exception:
                 pass
 
-        # BUG-1 (P1-4): پاسخ خودکار (auto-reply) — این قابلیت از طریق پنل وب
-        # به کاربران فروخته می‌شود ولی find_auto_reply هیچ‌جا صدا زده نمی‌شد
+        # BUG-1 (P1-4): پاسخ خودکار (auto-reply) — این قابلیت به کاربران فروخته می‌شود ولی find_auto_reply هیچ‌جا صدا زده نمی‌شد
         # و بنابراین هرگز کار نمی‌کرد. فقط برای پیام متنی از کاربر واقعی
         # (نه پیام سرویسِ 777000 و نه خودِ اکانت). عمداً قبل از «سکوت» قرار
         # گرفته — مثلِ الگوی «دشمن» بالا: سکوت فقط پیام را برای نمایش حذف
@@ -3831,66 +4749,285 @@ class SelfBot:
                 if _ttl_sent is None:
                     print(f"🛡️ [{self.tag}] ارسالِ رسانه‌ی تایم‌دار توسطِ گیتِ ضدبن رد شد — فایل حفظ شد: {path}")
 
+    async def _send_info_card(self, event, user_id):
+        """کارت اطلاعات خفن: عکس پروفایل + نام/آیدی/یوزرنیم بدون @/
+        شماره (فقط اگر تلگرام یا DB بدهد، وگرنه مخفی)/تعداد عکس‌ها/بیو.
+        عکس‌های پروفایل هم پایین کارت به‌صورت آلبوم می‌آیند."""
+        from cianet.miniapp_api import (
+            info_card_text, markdown_to_blockquote_html, get_tg_profile)
+        full = await self.client(GetFullUserRequest(user_id))
+        u = full.users[0] if full.users else None
+        if u is None:
+            await event.edit("❌ کاربر یافت نشد")
+            return
+        name = " ".join(x for x in (u.first_name, u.last_name) if x) or "—"
+        phone = getattr(u, "phone", None)
+        bio = getattr(full.full_user, "about", None)
+        if not phone or not bio:
+            try:
+                from cianet.core import DB_PATH as _db
+                _prof = get_tg_profile(_db, user_id) or {}
+                phone = phone or _prof.get("phone")
+                bio = bio or _prof.get("bio")
+            except Exception:
+                pass
+        photos = []
+        try:
+            photos = await self.client.get_profile_photos(u, limit=10)
+        except Exception:
+            photos = []
+        status = u.status.__class__.__name__ if getattr(u, "status", None) else None
+        card = info_card_text(
+            name, u.id, username=getattr(u, "username", None),
+            phone=phone, bio=bio, photo_count=len(photos),
+            status=status, is_premium=bool(getattr(u, "premium", False)))
+        html = markdown_to_blockquote_html(card)
+        sent = False
+        if photos:
+            try:
+                _b = await self.client.download_media(photos[0], file=bytes)
+                if _b:
+                    import io as _io
+                    _f = _io.BytesIO(_b); _f.name = "profile.jpg"
+                    await self.client.send_file(
+                        event.chat_id, _f, caption=html, parse_mode="html",
+                        reply_to=event.id)
+                    sent = True
+            except Exception:
+                sent = False
+        if not sent:
+            try:
+                await event.edit(html, parse_mode="html")
+            except Exception:
+                await event.edit(card)
+            return
+        # عکس‌های پروفایل پایین کارت (آلبوم، حداکثر ۱۰)
+        if len(photos) > 1:
+            try:
+                _album = []
+                for _ph in photos[:10]:
+                    _b = await self.client.download_media(_ph, file=bytes)
+                    if _b:
+                        import io as _io
+                        _f = _io.BytesIO(_b); _f.name = "profile.jpg"
+                        _album.append(_f)
+                if _album:
+                    await self.client.send_file(
+                        event.chat_id, _album,
+                        caption=markdown_to_blockquote_html(
+                            f"🖼️ عکس‌های پروفایل {name} — {len(photos)} عکس"),
+                        parse_mode="html")
+            except Exception:
+                pass
+        try:
+            await event.delete()
+        except Exception:
+            pass
+
+    def _remember_deleted(self, entry, chat_id):
+        sid = entry.get("sender_id")
+        if not sid:
+            return
+        lst = self._deleted_by_sender.setdefault(sid, [])
+        e = dict(entry)
+        e["chat_id"] = chat_id
+        lst.append(e)
+        del lst[:-50]  # فقط ۵۰ حذف آخر هر کاربر (با مدیای کش‌شده)
+
+    async def _send_deleted_messages(self, event, reply_msg):
+        """`.پیام حذف کرده` با ریپلای: پیام‌های حذف‌شده همان کاربر
+        از لاگ ضدحذف (گروه و پیوی) با نقل‌قول برجسته + مدیای کش‌شده."""
+        from cianet.miniapp_api import (
+            deleted_messages_for_sender, deleted_messages_text,
+            markdown_to_blockquote_html)
+        sid = reply_msg.sender_id
+        sender = getattr(reply_msg, "sender", None)
+        sname = " ".join(x for x in (
+            getattr(sender, "first_name", None),
+            getattr(sender, "last_name", None)) if x) or getattr(
+            sender, "title", None) or ""
+        suname = getattr(sender, "username", None) or ""
+        rows = []
+        owner = self._owner_uid()
+        if owner:
+            try:
+                from cianet.core import DB_PATH as _db
+                rows = deleted_messages_for_sender(_db, owner, sid,
+                                                   limit=10)
+            except Exception:
+                rows = []
+        if not rows:  # حافظه‌ی همین سشن (قبل از ثبت DB / DB در دسترس نیست)
+            rows = [{
+                "chat_id": e.get("chat_id"), "sender_id": sid,
+                "sender_name": e.get("sender_name"),
+                "sender_username": e.get("sender_username"),
+                "chat_title": e.get("chat_title") or (
+                    "چت خصوصی (پیوی)" if e.get("is_private") else "گروه"),
+                "chat_username": e.get("chat_username"),
+                "old_text": e.get("text") or "",
+                "media_type": e.get("media_type"),
+                "created_at": (e["date"].strftime("%Y-%m-%d %H:%M:%S")
+                               if e.get("date") else ""),
+            } for e in reversed(
+                self._deleted_by_sender.get(sid, [])[-10:])]
+        if not rows:
+            await event.edit(
+                "🗑️ برای این کاربر هیچ پیام حذف‌شده‌ای ثبت نشده.\n"
+                "ℹ️ ضدحذف باید روشن باشد (`.ردیاب روشن`) و فقط پیام‌هایی "
+                "که بعد از روشن‌کردن آمده و حذف شده‌اند نشان داده می‌شوند.")
+            return
+        text = deleted_messages_text(rows, sender_name=sname,
+                                     sender_id=sid,
+                                     sender_username=suname)
+        try:
+            await event.edit(markdown_to_blockquote_html(text),
+                             parse_mode="html")
+        except Exception:
+            await event.edit(text)
+        # مدیای حذف‌شده‌ی کش‌شده (پیوی) هم خودش بیاید — حداکثر ۵ تا
+        sent_media = 0
+        for e in reversed(self._deleted_by_sender.get(sid, [])):
+            if sent_media >= 5:
+                break
+            mb = e.get("media_bytes")
+            if not mb:
+                continue
+            ext = {"photo": "jpg", "video": "mp4", "gif": "mp4",
+                   "voice": "ogg", "audio": "mp3",
+                   "video_note": "mp4", "sticker": "webp"}.get(
+                       e.get("media_type"), "bin")
+            buf = io.BytesIO(mb)
+            buf.name = f"deleted_{e.get('msg_id', 'media')}.{ext}"
+            try:
+                await self.client.send_file(
+                    event.chat_id, buf, reply_to=event.id,
+                    caption=markdown_to_blockquote_html(
+                        f"🗑️ {e.get('media_type') or 'رسانه'} حذف‌شده از "
+                        f"{sname or sid}"),
+                    parse_mode="html",
+                    voice_note=(e.get("media_type") == "voice"))
+                sent_media += 1
+            except Exception:
+                pass
+
     async def _on_edited(self, event):
         if not self._sync_tracker_setting():
             return
-        if not event.is_private:
-            return
         if event.sender_id == self.my_id:
             return
-        # چتِ ربات گزارش نمی‌شود (منوی اینلاین، شمارنده، نوار پیشرفت —
-        # ربات‌ها مدام پیامشان را ادیت می‌کنند و هیچ‌کدام خبرِ باارزشی نیست)
-        if await self._is_bot_chat(event.chat_id, event):
+        _is_priv = bool(getattr(event, "is_private", False))
+        if _is_priv and await self._is_bot_chat(event.chat_id, event):
             return
-        if self._is_silenced(event.chat_id, is_private=True):
+        if self._is_silenced(event.chat_id, is_private=_is_priv):
             return
         key = (event.chat_id, event.id)
         cached = self._msg_cache.get(key)
         old_text = cached.get("text", "") if cached else ""
         new_text = event.raw_text or ""
-        if old_text == new_text:
+        if cached and old_text == new_text:
             return
-
-        if cached and cached.get("sender_name"):
-            sender_name = cached["sender_name"]
+        if not cached:
+            # پیام در کش نیست (تاریخچه گروه/کانال، پیام ربات، پین و…)
+            # نسخه قبلی را نمی‌دانیم؛ فقط کش کن و هیچ نوتیفی نفرست —
+            # همین‌ها پیوی ربات را با «ادیت پیام» خالی اسپم می‌کردند.
+            self._msg_cache[key] = {
+                "text": new_text, "sender_id": event.sender_id,
+                "sender_name": str(event.sender_id),
+                "sender_username": "", "out": False,
+                "date": getattr(event, "date", None),
+                "media_bytes": None, "media_type": None,
+                "media_mime": None,
+            }
+            self._msg_chat_index.setdefault(event.id, set()).add(
+                event.chat_id)
+            return
+        if not old_text.strip() and not new_text.strip():
+            return
+        sender = event.sender
+        if sender is None:
+            try:
+                sender = await event.get_sender()
+            except Exception:
+                sender = None
+        sender_name = (
+            (cached or {}).get("sender_name")
+            or getattr(sender, "first_name", None)
+            or getattr(sender, "title", None)
+            or getattr(sender, "username", None)
+            or str(event.sender_id))
+        _last = getattr(sender, "last_name", None)
+        if _last and _last not in str(sender_name):
+            sender_name = f"{sender_name} {_last}"
+        sender_username = (
+            getattr(sender, "username", None)
+            or (cached or {}).get("sender_username") or "")
+        # کجا ادیت شد: پیوی یا گروه/کانال + عنوان و یوزرنیم گروه
+        if _is_priv:
+            where = "💬 چت خصوصی (پیوی)"
         else:
-            sender = event.sender or await event.get_sender()
-            sender_name = (
-                getattr(sender, "first_name", None)
-                or getattr(sender, "username", None)
-                or str(event.sender_id)
-            )
+            chat = getattr(event, "chat", None)
+            if chat is None:
+                try:
+                    chat = await event.get_chat()
+                except Exception:
+                    chat = None
+            _title = getattr(chat, "title", None) or "گروه"
+            _gun = getattr(chat, "username", None)
+            _kind = "کانال" if getattr(event, "is_channel", False) \
+                and not getattr(event, "is_group", False) else "گروه"
+            where = f"👥 {_kind}: {_title}" + (
+                f" | یوزرنیم گروه: {_gun}" if _gun else "")
         ts = iran_now().strftime("%H:%M:%S")
         msg = (
             f"✏️ **ادیت پیام**\n"
-            f"👤 {sender_name} | `{event.sender_id}`\n"
+            f"👤 **نام:** {sender_name}\n"
+            f"🔖 **یوزرنیم:** {sender_username or 'ندارد'}\n"
+            f"🆔 **آیدی عددی:** `{event.sender_id}`\n"
+            f"📍 **محل ادیت:** {where}\n"
             f"🕒 `{ts}`\n\n"
-            f"**پیام قبلی:**\n{old_text or '*(بدون متن)*'}\n\n"
+            f"**پیام قبلی:**\n{old_text or '*(بدون متن / در کش نبود)*'}\n\n"
             f"**پیام جدید:**\n{new_text or '*(بدون متن)*'}"
         )
-        # نسخه‌ی قبلی در لاگ مینی‌اپ + پیوی ربات (جایگزین: Saved Messages)
         self._tracker_log(
             "edited", event.chat_id, event.sender_id, sender_name,
             old_text=old_text, new_text=new_text,
-            media_type=(cached or {}).get("media_type"))
-        try:
-            await self._deliver_to_bot_pv(text=msg)
-        except errors.FloodWaitError as _fwe:
-            # FloodWait بی‌صدا بلعیده نمی‌شود — _flood_until ست می‌شود
-            # تا ارسال‌های بعدی این اکانت گیت شوند.
-            _wait = (_fwe.seconds or 30) + 2
-            self._flood_until = time.time() + _wait
-            print(f"⏳ [tracker:{self.tag}] FloodWait {_wait}s در نوتیف ادیت (flood_until coordinated)")
-        except Exception:
-            pass
-
+            media_type=(cached or {}).get("media_type"),
+            sender_username=sender_username,
+            chat_title=("چت خصوصی (پیوی)" if _is_priv else where),
+            chat_username=(cached or {}).get("chat_username") or "")
+        # نوتیف ادیت فقط برای پیوی است؛ ادیت گروه/کانال فقط بی‌صدا
+        # در لاگ ثبت می‌شود (برای .پیام حذف کرده/کوئری) و پیوی ربات
+        # را اسپم نمی‌کند. تکراری/پشت‌سرهم همان پیام هم یکی می‌شود.
+        if _is_priv:
+            _dedupe = getattr(self, "_edit_notify_seen", None)
+            if _dedupe is None:
+                _dedupe = self._edit_notify_seen = {}
+            _sig = (event.chat_id, event.id, old_text, new_text)
+            _now = time.time()
+            for _k in [k for k, t in _dedupe.items() if _now - t > 300]:
+                _dedupe.pop(_k, None)
+            _last_at = _dedupe.get((event.chat_id, event.id), 0)
+            if _sig not in _dedupe and _now - _last_at >= 5:
+                _dedupe[_sig] = _now
+                _dedupe[(event.chat_id, event.id)] = _now
+                try:
+                    await self._deliver_to_bot_pv(text=msg)
+                except errors.FloodWaitError as _fwe:
+                    _wait = (_fwe.seconds or 30) + 2
+                    self._flood_until = time.time() + _wait
+                    print(f"⏳ [tracker:{self.tag}] FloodWait {_wait}s در نوتیف ادیت")
+                except Exception:
+                    pass
         if cached:
             cached["text"] = new_text
+            cached["sender_username"] = sender_username
         else:
             self._msg_cache[key] = {
                 "text": new_text, "sender_id": event.sender_id,
-                "sender_name": sender_name, "out": False,
-                "date": event.date, "media_bytes": None, "media_type": None, "media_mime": None,
+                "sender_name": sender_name,
+                "sender_username": sender_username, "out": False,
+                "date": event.date, "media_bytes": None,
+                "media_type": None, "media_mime": None,
             }
             self._msg_chat_index.setdefault(event.id, set()).add(event.chat_id)
 
@@ -3912,8 +5049,31 @@ class SelfBot:
         chat_id = getattr(event, "chat_id", None)
 
         if chat_id is not None:
-            # تلگرام خودش chat_id را داده یعنی این حذف قطعاً از یک گروه/
-            # کانال/سوپرگروه است — هرگز توسط ردیاب پردازش نشود.
+            # حذف در گروه/کانال: بی‌سروصدا در لاگ ضدحذف ثبت می‌شود تا با
+            # ریپلای و دستور `.پیام حذف کرده` نشان داده شود (بدون اسپم
+            # نوتیف به پیوی ربات برای هر حذف گروهی).
+            if self._is_silenced(chat_id, is_private=False):
+                return
+            for mid in deleted_ids:
+                entry = self._msg_cache.get((chat_id, mid))
+                idx_set = self._msg_chat_index.get(mid)
+                if idx_set is not None:
+                    idx_set.discard(chat_id)
+                    if not idx_set:
+                        self._msg_chat_index.pop(mid, None)
+                if entry is None or entry.get("out"):
+                    continue
+                e = dict(entry)
+                e["msg_id"] = mid
+                self._remember_deleted(e, chat_id)
+                self._tracker_log(
+                    "deleted", chat_id, e.get("sender_id"),
+                    e.get("sender_name") or str(e.get("sender_id")),
+                    old_text=(e.get("text") or "").strip(),
+                    media_type=e.get("media_type"),
+                    sender_username=e.get("sender_username") or "",
+                    chat_title=e.get("chat_title") or "گروه",
+                    chat_username=e.get("chat_username") or "")
             return
 
         resolved_chat_id = None
@@ -3991,9 +5151,12 @@ class SelfBot:
                              + (f" تایم‌دار {_ttl} ثانیه" if _ttl else "")
                              + "]")
             _lines.append("• " + _desc)
+            self._remember_deleted(e, chat_id)
             self._tracker_log(
                 "deleted", chat_id, e.get("sender_id"), sender_name,
-                old_text=_txt, media_type=_media)
+                old_text=_txt, media_type=_media,
+                sender_username=e.get("sender_username") or "",
+                chat_title="چت خصوصی (پیوی)")
         summary = "\n".join(_lines)
         try:
             await self._deliver_to_bot_pv(text=summary)
@@ -4376,6 +5539,102 @@ class SelfBot:
             await asyncio.gather(self.bio_task, return_exceptions=True)
             self.bio_task = None
 
+    async def _sync_clock_state(self):
+        """Apply clock settings written by the Mini App / panel (separate
+        service, shared bot_states) without a restart — one shared state
+        with dot commands. Called from the always-running presence loop."""
+        try:
+            st = get_all_state(self.tag) or {}
+        except Exception:
+            return
+        if not st:
+            return
+        changed = False
+        if "clock_base" in st:
+            v = normalize_clock_base(st.get("clock_base"))
+            if v != getattr(self, "clock_base", None):
+                self.clock_base = v; changed = True
+        for key, attr, cast in (
+                ("clock_hour12", "clock_hour12", bool),
+                ("clock_show_date", "clock_show_date", bool),
+                ("current_font", "current_font", str),
+                ("clock_separator", "clock_separator", str),
+                ("base_name", "base_name", str),
+                ("base_bio", "base_bio", str)):
+            if key in st and st[key] is not None:
+                v = cast(st[key])
+                if v != getattr(self, attr, None):
+                    setattr(self, attr, v); changed = True
+        want_time = st.get("time_enabled")
+        if want_time is not None and bool(want_time) != bool(self.time_enabled):
+            self.time_enabled = bool(want_time); changed = True
+            if self.time_enabled:
+                await self._start_time_loops()
+            else:
+                await self._stop_time_loops()
+                try:
+                    await self._set_profile(self.base_name, "")
+                except Exception:
+                    pass
+        want_bio = st.get("bio_enabled")
+        if want_bio is not None and bool(want_bio) != bool(self.bio_enabled):
+            self.bio_enabled = bool(want_bio); changed = True
+            if self.bio_enabled:
+                await self._start_bio_loop()
+            else:
+                await self._stop_bio_loop()
+                try:
+                    await self._set_bio(self.base_bio)
+                except Exception:
+                    pass
+        # بقیه‌ی تاگل‌های bot_states هم همین‌جا همگام می‌شوند تا تغییر
+        # از مینی‌اپ/پنل (سرویس جدا) بدون ری‌استارت روی سلف زنده اعمال
+        # شود — قبلاً فقط ساعت همگام بود و خاموش‌کردن سلف از مینی‌اپ
+        # در حالت سرویس جدا تا ری‌استارت هیچ اثری نداشت.
+        for _key in ("auto_read_pv", "auto_read_group",
+                     "auto_read_channel", "silence_all",
+                     "login_code_guard"):
+            if _key in st and st[_key] is not None:
+                _v = bool(st[_key])
+                if _v != bool(getattr(self, _key, False)):
+                    setattr(self, _key, _v); changed = True
+        if st.get("tabchi_running") is False and self.tabchi_enabled:
+            self.tabchi_enabled = False
+            await self._pause_tabchi_task()
+            changed = True
+        elif st.get("tabchi_running") is True and not self.tabchi_enabled:
+            # Mini App/panel turned tabchi on (shared bot_states):
+            # reload the selected message and start, same as the dot
+            # command — previously only turning OFF synced live.
+            self.tabchi_chat = st.get("tabchi_chat", self.tabchi_chat)
+            self.tabchi_text = st.get("tabchi_text", self.tabchi_text)
+            self.tabchi_media = st.get("tabchi_media", self.tabchi_media)
+            try:
+                self.tabchi_interval = max(
+                    5, min(1440, int(st.get("tabchi_interval")
+                                     or self.tabchi_interval)))
+            except (TypeError, ValueError):
+                pass
+            if self.enabled and self.tabchi_chat and (
+                    self.tabchi_text or (self.tabchi_media
+                                         and os.path.exists(
+                                             self.tabchi_media))):
+                self.tabchi_enabled = True
+                await self._start_tabchi()
+                changed = True
+        want_enabled = st.get("enabled")
+        if want_enabled is not None and bool(want_enabled) != bool(self.enabled):
+            if want_enabled:
+                self.enabled = True
+            else:
+                await self._power_off_full()
+            changed = True
+        if changed and (self.time_enabled or self.bio_enabled):
+            try:
+                await self.refresh_clock()
+            except Exception:
+                pass
+
     async def _presence_loop(self):
         """
         حلقه‌ی حضور — همیشه از لحظه‌ی اتصال اجرا می‌شود:
@@ -4394,10 +5653,52 @@ class SelfBot:
         _last_mode = None
         while True:
             try:
+                # Official API mode (§14): shared mode set from Mini
+                # App / panel / dot command. This service owns the
+                # live Telethon session, so it logs itself out here;
+                # only the official Bot API remains. Telegram decides
+                # when its unofficial-client warning clears.
+                try:
+                    from cianet.core import DB_PATH as _cm_db
+                    from cianet import miniapp_api as _cm_ma
+                    _cm_owner = self._owner_uid()
+                    if _cm_owner and _cm_ma.get_connection_mode(
+                            _cm_db, _cm_owner) == "official":
+                        from cianet.session_mode import (
+                            terminate_self_sessions as _cm_term)
+                        await _cm_term(self.client)
+                        # Session is terminated server-side; now stop
+                        # the local runtime too instead of leaving a
+                        # logged-out zombie that reconnect-loops.
+                        try:
+                            from cianet.core import (
+                                ensure_stopped as _cm_stop)
+                            asyncio.create_task(_cm_stop(
+                                self.tag, "official_mode"))
+                        except Exception:
+                            pass
+                        return
+                except Exception:
+                    pass
+                # Shared enabled flag: Mini App / panel toggles write
+                # bot_data state from another process; apply it here
+                # within seconds (it was only read at start()).
+                try:
+                    _en = get_all_state(self.tag).get("enabled")
+                    if isinstance(_en, bool) and _en != self.enabled:
+                        self.enabled = _en
+                except Exception:
+                    pass
                 mode = self._sync_presence_mode()
+                await self._sync_clock_state()
                 if mode != _last_mode:
+                    _prev_mode = _last_mode
                     _last_mode = mode
                     _next_due = 0.0
+                    if mode == "normal" and _prev_mode == "offline":
+                        await self._bg_request(
+                            UpdateStatusRequest(offline=False),
+                            label="حضور عادی")
                 now = time.time()
                 if mode in ("online", "offline") and now >= _next_due:
                     result = await self._bg_request(
@@ -4428,7 +5729,7 @@ class SelfBot:
         پنجره‌ی «آنلاین دیده‌شدن» که تلگرام بعد از هر send ایجاد
         می‌کند، به چند میلی‌ثانیه محدود شود.
         """
-        if getattr(self, "presence_mode", "offline") != "offline":
+        if self._sync_presence_mode() != "offline":
             return
         if not self.client or not self.client.is_connected():
             return
@@ -4704,19 +6005,56 @@ class SelfBot:
             tabchi_next_run_at=None,
         )
 
+    async def _apply_plain_message(self, event, text: str):
+        """پیام عادی (بدون نقطه): هرگز دستور نیست.
+
+        فقط دو اثر سراسریِ روشن روی آن اعمال می‌شود: قالب پیام و
+        ترجمه‌ی خودکار. مدیا/فوروارد/via-bot دست نمی‌خورد.
+        """
+        try:
+            _msg = getattr(event, "message", None)
+            if (getattr(_msg, "media", None)
+                    or getattr(_msg, "fwd_from", None)
+                    or getattr(_msg, "via_bot_id", None)):
+                return
+            from cianet.core import DB_PATH as _db
+            from cianet import miniapp_api as _api
+            _out = text
+            _tr = _api.get_translate_settings(_db, event.sender_id)
+            if _tr.get("enabled"):
+                try:
+                    from cianet.phase2 import translate_text as _translate
+                    _out = await asyncio.wait_for(
+                        asyncio.to_thread(_translate, text, _tr["out_lang"]),
+                        timeout=20)
+                except Exception:
+                    _out = text
+            _mode = _api.get_format_modes(_db, event.sender_id)
+            if _mode:
+                await event.edit(
+                    _api.wrap_format_html(_out, _mode), parse_mode="html")
+            elif _out != text:
+                await event.edit(_out)
+        except Exception:
+            pass
+
     async def _handle(self, event, text: str):
         if not text:
             return
-        # UPGRADE_PLAN §3 — دستور با نقطه: یک «.» (یا گونه‌ی آن) از ابتدای
-        # متن برداشته می‌شود و ادامه دقیقاً مثل دستورِ بدونِ نقطه پردازش
-        # می‌شود؛ پس «.پنل» و «پنل» هر دو کار می‌کنند.
+        # دستور سلف فقط با نقطه کار می‌کند (درخواست کاربر 2026-12-11):
+        # «.پنل» دستور است، «پنل» پیام عادی است و هیچ قابلیتی را
+        # فعال نمی‌کند. پیام بدون نقطه فقط قالب/ترجمه‌ی خودکارِ
+        # سراسری را می‌گیرد و برمی‌گردد.
         text, _dot_prefixed = _strip_command_prefix(text)
         if not text:
             return
+        if not _dot_prefixed:
+            await self._apply_plain_message(event, text)
+            return
         # ─── شش قابلیت تازه (user_features) ───────────────────────
         # پاسخ کلمه‌ای، پیام زمان‌بندی، ذخیره استوری/عکس پروفایل،
-        # آمار گروه، بکاپ تنظیمات و پاسخ آفلاین — با نقطه و بدون
-        # نقطه، قبل از گیت گروه. آمار گروه در همان گروه جواب می‌گیرد؛
+        # آمار گروه، بکاپ تنظیمات و پاسخ آفلاین — فقط با نقطه،
+        # قبل از گیت گروه. آمار گروه در همان گروه جواب می‌گیرد؛
         # بقیه در گروه/کانال خصوصی‌اند: پیام دستور پاک و پاسخ به
         # Saved Messages می‌رود تا تنظیمات کاربر در گروه لو نرود.
         try:
@@ -4726,9 +6064,20 @@ class SelfBot:
                 _uf_uid = event.sender_id or self._owner_uid()
                 _in_group = bool(event.is_group or event.is_channel)
                 _current_ref = str(event.chat_id) if _in_group else None
+                _peer_ref = None
+                if not _in_group and event.chat_id:
+                    try:
+                        _cid = int(event.chat_id)
+                    except (TypeError, ValueError):
+                        _cid = 0
+                    # پیوی کاربر (نه Saved Messages خود سلف)
+                    if _cid > 0 and _cid not in (
+                            int(_uf_uid or 0), int(self.my_id or 0)):
+                        _peer_ref = str(_cid)
                 _uf_out = _uf_cmd.dispatch_user_feature_command(
                     _uf_db, _uf_uid, text,
-                    current_chat_ref=_current_ref)
+                    current_chat_ref=_current_ref,
+                    current_peer_ref=_peer_ref)
                 if _uf_out is not None:
                     _uf_reply, _uf_action = _uf_out
                     _is_stats = bool(_uf_action and _uf_action.get(
@@ -4741,6 +6090,60 @@ class SelfBot:
                         if _claimed:
                             _spawn_bg(self._run_story_request(_claimed),
                                       f"story_save:{self.tag}")
+                    if _uf_action and _uf_action.get(
+                            "kind") == "group_admins":
+                        if _uf_action.get("deliver") == "chat":
+                            # در همان گروه: همان‌جا نشان داده می‌شود
+                            try:
+                                await event.edit(_uf_reply)
+                            except Exception:
+                                pass
+                            try:
+                                _data = await asyncio.wait_for(
+                                    self._compute_group_admins(
+                                        _uf_action["chat_ref"]),
+                                    timeout=90)
+                                _txt = _uf_cmd.format_group_admins_fa(
+                                    _data)
+                            except ValueError as _ve:
+                                _txt = f"❌ {_ve}"
+                            except Exception:
+                                _txt = (
+                                    "❌ ادمین‌های گروه گرفته نشد: "
+                                    "اکانتت به این گروه دسترسی ندارد.")
+                            try:
+                                await event.edit(_txt)
+                            except Exception:
+                                try:
+                                    await event.reply(_txt)
+                                except Exception:
+                                    pass
+                            return
+                        # با لینک/@یوزرنیم در هرجا: نتیجه پیوی ربات
+                        _req = _uf_action["request"]
+                        _claimed = await asyncio.to_thread(
+                            _uf_cmd.claim_gadm_request_by_id,
+                            _uf_db, _req["id"])
+                        if _claimed:
+                            _spawn_bg(
+                                self._run_gadm_request(_claimed),
+                                f"group_admins:{self.tag}")
+                        if _in_group:
+                            try:
+                                await event.delete()
+                            except Exception:
+                                pass
+                            try:
+                                await self.client.send_message(
+                                    "me", _uf_reply)
+                            except Exception:
+                                pass
+                        else:
+                            try:
+                                await event.edit(_uf_reply)
+                            except Exception:
+                                await event.reply(_uf_reply)
+                        return
                     if _is_stats:
                         try:
                             await event.edit(_uf_reply)
@@ -4911,43 +6314,59 @@ class SelfBot:
                     # خاموش‌کردن یک قالب فقط وقتی همان قالب فعال است
                     # قالب سراسری را برمی‌دارد؛ قالب دیگری را خاموش نمی‌کند.
                     _want_off = _fmt_api.normalize_format_mode(_fmt_parts0[0])
-                    _cur_off = _fmt_api.get_format_mode(
-                        _fmt_db, event.sender_id)
-                    _fmt_cmd = "خاموش" if _cur_off == _want_off else ""
+                    _fmt_cmd = "off:" + (_want_off or "")
             if _fmt_cmd is not None:
                 if _fmt_cmd == "":
-                    _cur = _fmt_api.get_format_mode(_fmt_db, event.sender_id)
-                    _cur_fa = (_fmt_api.FORMAT_MODE_FA.get(_cur, _cur)
-                               if _cur else "خاموش (عادی)")
+                    _cur_modes = _fmt_api.get_format_modes(
+                        _fmt_db, event.sender_id)
                     _fmt_states = " | ".join(
-                        ("🟢 " if _cur == _m else "⚪ ")
+                        ("🟢 " if _m in _cur_modes else "⚪ ")
                         + _fmt_api.FORMAT_MODE_FA[_m]
-                        + (" روشن" if _cur == _m else " خاموش")
+                        + (" روشن" if _m in _cur_modes else " خاموش")
                         for _m in ("quote", "spoiler", "mono", "italic",
                                    "bold", "underline", "strike"))
                     await event.edit(
-                        "🎨 حالت قالب پیام: " + _cur_fa + "\n"
+                        "🎨 قالب‌های پیام (هرکدام کلید خودش را دارد):\n"
                         + _fmt_states + "\n"
                         "روشن کردن: .قالب بولد | .قالب نقل‌قول | .قالب اسپویلر\n"
-                        "خاموش کردن: .قالب خاموش\n"
-                        "قالب روشن روی همه‌ی پیام‌ها در گروه، کانال و پیوی اعمال می‌شود.")
+                        "خاموش کردن یکی: .بولد خاموش — همه: .قالب خاموش\n"
+                        "قالب‌های روشن روی همه‌ی پیام‌ها در گروه، کانال و پیوی اعمال می‌شود.")
+                elif _fmt_cmd.startswith("off:"):
+                    _modes = _fmt_api.get_format_modes(
+                        _fmt_db, event.sender_id)
+                    _off = _fmt_cmd[4:]
+                    if _off in _modes:
+                        _modes.remove(_off)
+                        _fmt_api.set_format_modes(
+                            _fmt_db, event.sender_id, _modes)
+                    await event.edit(
+                        "✅ قالب «" + _fmt_api.FORMAT_MODE_FA.get(_off, _off)
+                        + "» خاموش شد؛ بقیه‌ی قالب‌های روشن سر جایشان‌اند.")
+                elif _fmt_cmd in ("خاموش", "off", "none", "عادی"):
+                    _fmt_api.set_format_modes(_fmt_db, event.sender_id, [])
+                    await event.edit(
+                        "✅ همه‌ی قالب‌های پیام خاموش شد — پیام‌ها عادی ارسال می‌شود.")
                 else:
-                    _new = _fmt_api.set_format_mode(
-                        _fmt_db, event.sender_id, _fmt_cmd)
-                    if _new:
+                    _canon = _fmt_api.normalize_format_mode(_fmt_cmd)
+                    if not _canon:
                         await event.edit(
-                            "✅ قالب «" + _fmt_api.FORMAT_MODE_FA[_new] +
-                            "» روشن شد — از حالا همه‌ی پیام‌هایت در گروه، "
-                            "کانال و پیوی با همین قالب ارسال می‌شود.\n"
-                            "خاموش کردن: .قالب خاموش")
+                            "❌ قالب را نشناختم — بولد، کج، زیرخط، "
+                            "خط‌خورده، مونو، نقل‌قول، اسپویلر")
                     else:
+                        _modes = _fmt_api.get_format_modes(
+                            _fmt_db, event.sender_id)
+                        if _canon not in _modes:
+                            _modes.append(_canon)
+                            _fmt_api.set_format_modes(
+                                _fmt_db, event.sender_id, _modes)
                         await event.edit(
-                            "✅ قالب پیام خاموش شد — پیام‌ها عادی ارسال می‌شود.")
+                            "✅ قالب «" + _fmt_api.FORMAT_MODE_FA[_canon]
+                            + "» روشن شد — مستقل از بقیه، روی همه‌ی "
+                            "پیام‌هایت در گروه، کانال و پیوی اعمال می‌شود.\n"
+                            "خاموش کردن همین: ." + _fmt_cmd + " خاموش")
                 return
             # یک‌بارمصرف: .بولد سلام — در گروه هم کار می‌کند.
-            if len(_fmt_parts0) >= 2 and _fmt_parts0[0] in _FORMAT_CMDS \
-                    and (_dot_prefixed
-                         or not (event.is_group or event.is_channel)):
+            if len(_fmt_parts0) >= 2 and _fmt_parts0[0] in _FORMAT_CMDS:
                 _tag0 = _FORMAT_CMDS[_fmt_parts0[0]]
                 await event.edit(
                     _fmt_api.wrap_format_html(
@@ -4955,53 +6374,6 @@ class SelfBot:
                         _fmt_api.normalize_format_mode(_fmt_parts0[0])),
                     parse_mode="html")
                 return
-            # اعمال خودکار روی پیام عادی (نه دستور)
-            if not _dot_prefixed:
-                _cmd_first = {
-                    "سلف", "تایم", "آنلاین", "آفلاین", "افلاین", "حضور",
-                    "بیو", "تیک", "سکوت", "دشمن", "کپی", "ضد",
-                    "ردیاب", "تبچی", "وضعیت", "عکس", "طلا", "دلار", "ارز",
-                    "نرخ", "راهنما", "help", "پنل", "panel", "پینگ", "ping",
-                    "time", "ریستارت", "حذف", "تبدیل", "مبدل", "ایدی",
-                    "بلاک", "آنبلاک", "ذخیره", "ارسال", "فوروارد",
-                    "مشخصات", "سنجاق", "تیکت", "پشتیبانی", "آیپی", "ایپی", "ترجمه",
-                    "تست", "آب‌وهوا", "هوا", "قالب", "format", "انتخاب",
-                    *_FORMAT_CMDS.keys(), *_DICE_MAP.keys(),
-                    *_PRICE_MAP.keys(),
-                }
-                _msg = getattr(event, "message", None)
-                _is_plain = (
-                    _fmt_parts0 and _fmt_parts0[0] not in _cmd_first
-                    and not getattr(_msg, "media", None)
-                    and not getattr(_msg, "fwd_from", None)
-                    and not getattr(_msg, "via_bot_id", None))
-                if _is_plain:
-                    _mode = _fmt_api.get_format_mode(
-                        _fmt_db, event.sender_id)
-                    _out_text = text
-                    # ترجمه خودکار: پیام عادی در هر چتی به زبان
-                    # انتخاب‌شده ترجمه و ارسال می‌شود؛ اگر ترجمه نشد
-                    # پیام اصلی دست‌نخورده می‌ماند.
-                    _tr_set2 = _fmt_api.get_translate_settings(
-                        _fmt_db, event.sender_id)
-                    if _tr_set2["enabled"]:
-                        try:
-                            from cianet.phase2 import (
-                                translate_text as _tr_text2)
-                            _out_text = await asyncio.wait_for(
-                                asyncio.to_thread(
-                                    _tr_text2, text,
-                                    _tr_set2["out_lang"]), timeout=20)
-                        except Exception:
-                            _out_text = text
-                    if _mode:
-                        await event.edit(
-                            _fmt_api.wrap_format_html(_out_text, _mode),
-                            parse_mode="html")
-                        return
-                    if _out_text != text:
-                        await event.edit(_out_text)
-                        return
         except Exception:
             pass
         # UPGRADE_PLAN §9/§12 — دستورهای نقطه‌دار فاز ۲ (.ترجمه، .فونت،
@@ -5034,24 +6406,72 @@ class SelfBot:
         # «راهنما» هم همان پنل است و همین مسیرِ خصوصی را می‌رود.
         if (event.is_group or event.is_channel) and text in ("پنل", "panel", "راهنما", "help"):
             try:
-                await self._send_help_panel(event, private=True)
+                await self._send_help_panel(
+                    event, private=True,
+                    help_only=text in ("راهنما", "help"))
             except Exception:
                 pass
+            return
+        # فال حافظ: فقط با نقطه (.فال حافظ) — متن خوانای غزل + تعبیر در
+        # همان چت (گروه هم می‌شود)؛ چند API رایگان با fallback.
+        _fal_cmd = " ".join(text.replace("‌", " ").split())
+        if _fal_cmd in ("فال حافظ", "فال", "hafez fal", "fal hafez"):
+            try:
+                await self._handle_hafez_fal_cmd(event)
+            except Exception:
+                pass
+            return
+        # پاکسازی حساب‌های حذف‌شده: فقط با نقطه (گیت نقطه بالاتر
+        # است)؛ در گروه خصوصی اجرا می‌شود و تایید جدا می‌خواهد.
+        _cleanup_cmd = " ".join(
+            text.replace("‌", " ").split())
+        if _cleanup_cmd in (
+                "حذف حذف شده ها", "پاکسازی حذف شده ها",
+                "حذف حذف شده ها تایید", "پاکسازی حذف شده ها تایید"):
+            if self.enabled:
+                try:
+                    await self._handle_deleted_cleanup_cmd(
+                        event,
+                        confirm=_cleanup_cmd.endswith("تایید"))
+                except Exception:
+                    pass
+            return
+        # حذف کانال/گروه بی‌فعالیت (پیش‌فرض ۲ ماه): فقط با نقطه؛
+        # در گروه خصوصی اجرا می‌شود و تایید جدا می‌خواهد.
+        _inactive_m = re.fullmatch(
+            r"حذف (کانال|گروه)(?: های| ها|های)? بی فعالیت"
+            r"(?: (\d+))?( تایید)?", _cleanup_cmd)
+        if _inactive_m:
+            if self.enabled:
+                try:
+                    await self._handle_inactive_cmd(
+                        event,
+                        "channel" if _inactive_m.group(1) == "کانال"
+                        else "group",
+                        confirm=bool(_inactive_m.group(3)),
+                        days=int(_inactive_m.group(2) or 60))
+                except Exception:
+                    pass
             return
         # M-11: دستورات مدیریتی سلف در چت‌های گروهی/کانال عمومی اجرا نشوند (مگر دستورات ریپلای/ابزار مجاز)
         _GROUP_SAFE_CMDS = {
             "پینگ", "ping", "تایم", "time", "ایدی", "بلاک", "آنبلاک", "ذخیره",
-            "فوروارد", "مشخصات", "سنجاق", "دشمن روشن", "دشمن خاموش",
+            "فوروارد", "مشخصات", "اطلاعات", "سنجاق", "دشمن روشن", "دشمن خاموش",
+            "پیام حذف کرده", "پیام حذف‌شده", "پیام حذف شده",
+            "پیام‌های حذف‌شده", "پیام های حذف شده", "حذف کرده",
+            "پیام حذف کرد", "deleted messages", "deleted",
             "سکوت پیوی روشن", "سکوت پیوی خاموش", "انتخاب تبچی",
             # تبدیل عکس (§16) مثل «ذخیره» یک ابزارِ ریپلایِ بی‌خطر است
             "تبدیل به دایره", "تبدیل به استیکر", "تبدیل به گیف",
-            *_DICE_MAP.keys(), *_PRICE_MAP.keys(), "طلا", "دلار", "ارز", "نرخ ارز",
+            *_DICE_MAP.keys(), *_PRICE_MAP.keys(), "طلا", "دلار", "افغانی",
+            "تومان", "یورو", "پوند", "درهم", "لیر", "یوان", "ین", "ارز", "نرخ ارز",
         }
         _tool_prefixes = ("تبدیل ", "مبدل ", "آیپی", "آی پی", "ایپی",
-                          "تست آیپی", "تست آی پی", "آب و هوا", "آب‌وهوا",
+                          "تست آیپی", "تست آی پی", "تست سرعت",
+                          "سرعت اینترنت", "آب و هوا", "آب‌وهوا",
                           "هوا ", "کپی ", "فوروارد ", "ردیاب", "ضد حذف",
                           "آنلاین", "آفلاین", "افلاین", "حضور")
-        if (event.is_group or event.is_channel) and text not in _GROUP_SAFE_CMDS and not text.startswith(("حذف", "انتخاب تبچی") + _tool_prefixes):
+        if (event.is_group or event.is_channel) and text not in _GROUP_SAFE_CMDS and parse_dice_target(text) is None and not text.startswith(("حذف", "انتخاب تبچی") + _tool_prefixes):
             return
 
         parts = text.split()
@@ -5066,12 +6486,13 @@ class SelfBot:
             # که از دکمه‌های «دستورات سریع»ِ پنل هلپر در دسترس‌اند).
             *_DICE_MAP.keys(),
             *_PRICE_MAP.keys(),
-            "طلا", "دلار", "ارز", "نرخ ارز",
+            "طلا", "دلار", "افغانی", "تومان", "یورو", "پوند", "درهم",
+            "لیر", "یوان", "ین", "ارز", "نرخ ارز",
         }
         # نکته: این چک فقط تطبیق دقیق و کامل متن پیام را بررسی می‌کند، نه
         # فقط کلمه‌ی اول — وگرنه هر جمله‌ی عادی که تصادفاً با یکی از این
         # کلمات شروع می‌شد (مثلاً «راهنما بده لطفا») از این دروازه رد می‌شد.
-        if not self.enabled and text not in _ALWAYS_ALLOWED and not text.startswith(_tool_prefixes):
+        if not self.enabled and text not in _ALWAYS_ALLOWED and parse_dice_target(text) is None and not text.startswith(_tool_prefixes):
             return
 
         try:
@@ -5162,6 +6583,17 @@ class SelfBot:
                 await event.edit("\n".join(_lines))
                 return
 
+            if _tool_cmd in ("تست سرعت", "سرعت اینترنت",
+                             "تست سرعت اینترنت", "speedtest"):
+                # تست سرعت فقط در مینی‌اپ: سرعت گوشی/اتصال خود کاربر
+                # سنجیده می‌شود، نه سرور — این دستور فقط راهنمایی می‌کند.
+                await event.edit(
+                    "🚀 **تست سرعت اینترنت**\n\n"
+                    "تست سرعت فقط در مینی‌اپ است: "
+                    "ابزارها ← تست سرعت اینترنت.\n"
+                    "سرعت گوشی/اتصال خودت سنجیده می‌شود، نه سرور.")
+                return
+
             if _tool_cmd in ("آیپی", "آی پی", "ایپی", "تست آیپی",
                              "تست آی پی") or \
                     _tool_cmd.startswith(("آیپی ", "آی پی ", "ایپی ",
@@ -5186,7 +6618,7 @@ class SelfBot:
                 _label = ("آی‌پی سرور سلف" if not _ip_arg
                           else "آی‌پی درخواستی")
                 _lines = [
-                    f"🌐 **تست آی‌پی تمیز** ({_label})\n",
+                    f"🛡 **امنیت و اطلاعات آی‌پی** ({_label})\n",
                     f"آی‌پی: `{_info.get('ip')}`",
                     f"{_info.get('flag') or ''} کشور: "
                     f"{_info.get('country') or '—'}",
@@ -5196,9 +6628,13 @@ class SelfBot:
                     f"آدرس: {_info.get('address') or '—'}",
                     f"منطقه‌ی زمانی: {_info.get('timezone') or '—'}",
                     f"اینترنت: {_info.get('isp') or '—'}",
+                    f"امنیت: {_info.get('security_level_fa') or '—'}"
+                    + (f" — امتیاز {_info.get('security_score')}/۱۰۰"
+                       if _info.get('security_score') is not None
+                       else ""),
                     f"\n{_info.get('verdict_fa') or ''}",
-                    "ℹ️ آی‌پی گوشی شما در مینی‌اپ (ابزارها ← تست "
-                    "آی‌پی تمیز) دیده می‌شود.",
+                    "ℹ️ سرعت و آی‌پی گوشی شما فقط در مینی‌اپ (ابزارها ← "
+                    "تست سرعت اینترنت) دیده می‌شود.",
                 ]
                 await event.edit("\n".join(_lines))
                 return
@@ -5298,7 +6734,7 @@ class SelfBot:
                     "پاسخ پشتیبانی را در مینی‌اپ (بخش تیکت‌ها) یا در ربات می‌بینی.")
                 return
 
-            # ─── کد ردیم / هدیه (𝒗₁.₁) ────────────────────────
+            # ─── کد ردیم / هدیه (ᵛ¹ˑ³) ────────────────────────
             if text in ("ردیم", "کد هدیه") or text.startswith(("ردیم ", "کد هدیه ")):
                 from cianet import redeem as _rd
                 from cianet.core import DB_PATH as _rd_db
@@ -5373,7 +6809,7 @@ class SelfBot:
             # ─── تایم ────────────────────────────────────
             if text == "تایم روشن":
                 if not self.enabled:
-                    await event.edit("❌ ابتدا `سلف روشن` بزنید")
+                    await event.edit("❌ ابتدا `.سلف روشن` بزنید")
                     return
                 # v2.12.21 (QA7-USER8 BUG#1): قبلاً False ست می‌شد که یه باگِ
                 # v2.12.5 بود — _name_loop بعد از یک آپدیت exit می‌کرد. حالا
@@ -5443,6 +6879,52 @@ class SelfBot:
                     "از مینی‌اپ و دکمه‌ی پنل هم همین وضعیت عوض می‌شود.")
                 return
 
+            # ─── نوع اتصال: API رسمی / غیررسمی (§14) ───
+            if text in ("اتصال", "نوع اتصال", "اتصال رسمی",
+                        "اتصال غیررسمی", "اتصال غیر رسمی"):
+                from cianet.core import DB_PATH as _cm_db
+                from cianet import miniapp_api as _cm_ma
+                _cm_uid = self._owner_uid()
+                if text in ("اتصال رسمی",):
+                    _cm_ma.set_connection_mode(_cm_db, _cm_uid, "official")
+                    await event.edit(
+                        "✅ **API رسمی تلگرام**\n\n"
+                        "سشن سلف همین حالا قطع می‌شود و فقط ربات رسمی "
+                        "با Bot API می‌ماند؛ کنترل سلف خاموش می‌شود.\n"
+                        "زمان پاک شدن هشدار کلاینت غیررسمی دست تلگرام "
+                        "است و فوری تضمین نمی‌شود. برای برگشت، از "
+                        "مینی‌اپ یا پنل ربات «غیررسمی» را انتخاب و سلف "
+                        "را دوباره فعال کن.")
+                    from cianet.session_mode import (
+                        terminate_self_sessions as _cm_term)
+                    await _cm_term(self.client)
+                    try:
+                        from cianet.core import (
+                            ensure_stopped as _cm_stop)
+                        asyncio.create_task(_cm_stop(
+                            self.tag, "official_mode.dot"))
+                    except Exception:
+                        pass
+                    return
+                if text in ("اتصال غیررسمی", "اتصال غیر رسمی"):
+                    _cm_ma.set_connection_mode(
+                        _cm_db, _cm_uid, "unofficial")
+                    await event.edit(
+                        "⚠️ **API غیررسمی تلگرام**\n\n"
+                        "سلف‌بات با Telethon وصل می‌ماند و کنترل کامل "
+                        "سلف فعال است؛ تلگرام خودش هشدار کلاینت "
+                        "غیررسمی را به مخاطبین نشان می‌دهد.")
+                    return
+                _cm_mode = _cm_ma.get_connection_mode(_cm_db, _cm_uid)
+                await event.edit(
+                    "🔌 **نوع اتصال تلگرام**\n"
+                    f"حالت فعلی: **{'API رسمی' if _cm_mode == 'official' else 'API غیررسمی'}**\n\n"
+                    "`.اتصال رسمی` — سشن سلف قطع، فقط ربات رسمی\n"
+                    "`.اتصال غیررسمی` — سلف با Telethon وصل، هشدار "
+                    "غیررسمی تلگرام می‌آید\n"
+                    "از مینی‌اپ و دکمه پنل هم همین وضعیت عوض می‌شود.")
+                return
+
             # ─── متن‌های پاسخ دشمن/دوست (لیست قابل‌ویرایش کاربر) ──
             if text.startswith(("متن دشمن", "متن دوست")):
                 _kind = "enemy" if text.startswith("متن دشمن") else "friend"
@@ -5458,6 +6940,23 @@ class SelfBot:
                         self._reply_lists(force=True)
                         await event.edit(
                             f"✅ متن پاسخ {_kind_fa} اضافه شد:\n«{_new_text}»")
+                    elif _rest.startswith("ویرایش "):
+                        import re as _re
+                        _m = _re.match(r"ویرایش\s+(\d+|[۰-۹]+)\s*=\s*(.+)",
+                                       _rest, _re.S)
+                        if not _m:
+                            await event.edit(
+                                f"❌ مثال: `.متن {_kind_fa} ویرایش 1 = متن تازه`")
+                        else:
+                            _rt_ma.edit_reply_text(
+                                _rt_db, _uid, _kind, _m.group(2).strip(),
+                                index=int(_m.group(1).translate(
+                                    str.maketrans("۰۱۲۳۴۵۶۷۸۹",
+                                                   "0123456789"))))
+                            self._reply_lists(force=True)
+                            await event.edit(
+                                f"✅ متن پاسخ {_kind_fa} ویرایش شد:\n"
+                                f"«{_m.group(2).strip()}»")
                     elif _rest.startswith("حذف "):
                         _num = _rest[len("حذف "):].strip()
                         _num = _num.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
@@ -5484,6 +6983,7 @@ class SelfBot:
                                 _lines.append("تا وقتی متنی اضافه نکنی، به دوست‌ها پاسخ خودکار داده نمی‌شود.")
                         _lines.append(
                             f"\n`.متن {_kind_fa} افزودن متن تو` · "
+                            f"`.متن {_kind_fa} ویرایش 1 = متن تازه` · "
                             f"`.متن {_kind_fa} حذف 1`\n"
                             "از مینی‌اپ و دکمه‌ی پنل هم همین لیست ویرایش می‌شود. "
                             "متن‌ها نوشته‌ی خودت‌اند؛ پاسخ‌ها محدودیت نرخ دارند "
@@ -5493,6 +6993,7 @@ class SelfBot:
                         await event.edit(
                             f"❌ استفاده: `.متن {_kind_fa} لیست` · "
                             f"`.متن {_kind_fa} افزودن متن` · "
+                            f"`.متن {_kind_fa} ویرایش 1 = متن تازه` · "
                             f"`.متن {_kind_fa} حذف 1`")
                 except ValueError as _ve:
                     await event.edit(f"❌ {_ve}")
@@ -5503,7 +7004,7 @@ class SelfBot:
             # ─── بیو (ساعت زنده روی بیو) ──────────────────
             if text == "بیو روشن":
                 if not self.enabled:
-                    await event.edit("❌ ابتدا `سلف روشن` بزنید")
+                    await event.edit("❌ ابتدا `.سلف روشن` بزنید")
                     return
                 if not self.bio_enabled:
                     try:
@@ -5611,12 +7112,9 @@ class SelfBot:
                 if target_id == self.my_id:
                     await event.edit("❌ نمی‌توانی خودت را دشمن کنی")
                     return
-                chat_list = self.enemies.setdefault(event.chat_id, [])
-                if target_id in chat_list:
+                if not self._set_enemy_shared(target_id, True):
                     await event.edit("⚠️ این کاربر از قبل دشمن است")
                     return
-                chat_list.append(target_id)
-                self._persist_enemies()
                 name = getattr(r.sender, 'first_name', None) or str(target_id)
                 await event.edit(f"🗡 «{name}» دشمن شد")
                 return
@@ -5630,14 +7128,9 @@ class SelfBot:
                     await event.edit("❌ پیام یافت نشد")
                     return
                 target_id = r.sender_id
-                chat_list = self.enemies.get(event.chat_id, [])
-                if target_id not in chat_list:
+                if not self._set_enemy_shared(target_id, False):
                     await event.edit("⚠️ این کاربر دشمن نیست")
                     return
-                chat_list.remove(target_id)
-                if not chat_list:
-                    self.enemies.pop(event.chat_id, None)
-                self._persist_enemies()
                 name = getattr(r.sender, 'first_name', None) or str(target_id)
                 await event.edit(f"✅ دشمنی با «{name}» لغو شد")
                 return
@@ -5673,8 +7166,8 @@ class SelfBot:
                     "📌 مراحل:\n"
                     "۱. به گروه مد نظر برو\n"
                     "۲. روی پیامی که می‌خوای تکرار شه ریپلای کن\n"
-                    "۳. بنویس: `انتخاب تبچی [دقیقه]`\n"
-                    "   مثال: `انتخاب تبچی 10`"
+                    "۳. بنویس: `.انتخاب تبچی [دقیقه]`\n"
+                    "   مثال: `.انتخاب تبچی 10`"
                 )
                 return
 
@@ -5690,7 +7183,7 @@ class SelfBot:
 
             if text == "تبچی وضعیت":
                 if not self.tabchi_task or self.tabchi_task.done():
-                    await event.edit("⭕ تبچی غیرفعال است\nبرای شروع: `تبچی روشن`")
+                    await event.edit("⭕ تبچی غیرفعال است\nبرای شروع: `.تبچی روشن`")
                 else:
                     preview = (self.tabchi_text[:60] + "...") \
                         if len(self.tabchi_text) > 60 \
@@ -5768,7 +7261,7 @@ class SelfBot:
                     f"📍 {chat_name}\n"
                     f"⏱ هر **{interval}** دقیقه\n"
                     f"📝 {preview}\n\n"
-                    f"توقف: `تبچی خاموش`"
+                    f"توقف: `.تبچی خاموش`"
                 )
                 return
 
@@ -5776,12 +7269,12 @@ class SelfBot:
             if re.fullmatch(r"تبچی زمان(\s+\S+)?", text):
                 parts_local = text.split()
                 if len(parts_local) < 3:
-                    await event.edit("❌ مثال: `تبچی زمان 10`")
+                    await event.edit("❌ مثال: `.تبچی زمان 10`")
                     return
                 try:
                     mins = int(parts_local[2])
                 except ValueError:
-                    await event.edit("❌ مثال: `تبچی زمان 10`")
+                    await event.edit("❌ مثال: `.تبچی زمان 10`")
                     return
                 mins = max(5, min(mins, 1440))
                 self.tabchi_interval = mins
@@ -5824,10 +7317,14 @@ class SelfBot:
                 return
 
             # دقیق: فقط «فونت X» با X یک توکن تکی
-            font_match = re.fullmatch(r"فونت\s+(\S+)", text)
+            font_match = re.fullmatch(r"فونت\s+(.+)", text)
             if font_match:
                 inp = font_match.group(1).strip().lower()
                 fa_rev = {v: k for k, v in FONT_FA.items()}
+                fa_rev.update({v.replace("‌", " "): k
+                               for k, v in FONT_FA.items()})
+                fa_rev.update({v.replace("‌", ""): k
+                               for k, v in FONT_FA.items()})
                 if inp in fa_rev:
                     inp = fa_rev[inp]
                 if inp in _FONT_DIGITS or inp == "normal":
@@ -5921,7 +7418,8 @@ class SelfBot:
             #  ۹۰ ثانیه‌ی _handle/_safe_handler عبور نمی‌کند — می‌تواند
             #  هر مدت لازم باشد ادامه دهد تا واقعاً max_val پیدا شود.
             # ══════════════════════════════════════════════
-            if text in _DICE_MAP:
+            _dice_target = parse_dice_target(text)
+            if _dice_target is not None:
                 # گاردِ همزمانی: هر سلف فقط یک بازی دایس هم‌زمان دارد. اسپمِ
                 # «تاس» قبلاً چند حلقه‌ی موازی می‌ساخت (هرکدام ۳ دایس در هر
                 # دور به Saved Messages) — ریسک فلاد و شلوغی کش. پرچم
@@ -5939,7 +7437,7 @@ class SelfBot:
                 # نمونه (نه در reconnect) cancel شود — بازیِ در جریان باید از
                 # کلاینتِ جدیدِ reconnect ادامه دهد.
                 self._dice_task = asyncio.create_task(
-                    self._run_dice_game(event.chat_id, text))
+                    self._run_dice_game(event.chat_id, _dice_target[0], _dice_target[1]))
                 return
 
             # ══════════════════════════════════════════════
@@ -5977,19 +7475,22 @@ class SelfBot:
                     f"{icon} تغییر ۲۴h: {change:+.2f}%",
                 ]
                 # قیمت به افغانی هم (plan §31)
+                _afn_val = None
                 try:
                     _ut, _fr = await asyncio.wait_for(
                         fetch_fiat_rates(), timeout=10)
                     _afn_toman = next(
                         (t for c, _n, t in _fr if c == "AFN"), None)
                     if toman > 0 and _afn_toman:
+                        _afn_val = toman / _afn_toman
                         lines.insert(
-                            2, f"🇦🇫 افغانی: {toman / _afn_toman:,.0f} افغانی")
+                            2, f"🇦🇫 افغانی: {_afn_val:,.0f} افغانی")
                 except Exception:
                     pass
                 if vol > 0:
                     lines.append(f"📊 حجم: {_fmt_vol(vol)}")
-                lines.append(f"🕒 {iran_now().strftime('%H:%M:%S')}")
+                _time_str = iran_now().strftime('%H:%M:%S')
+                lines.append(f"🕒 {_time_str}")
                 # لوگوی واقعی سکه به‌صورت عکس + کپشن قیمت؛ اگر لوگو
                 # نیامد، همان پیام متنی قبلی می‌ماند.
                 logo = None
@@ -5998,14 +7499,17 @@ class SelfBot:
                         get_coin_logo_bytes(sym), timeout=10)
                 except Exception:
                     logo = None
-                _rows = [("USD", _fmt_price(price)),
-                         ("Toman", f"{toman:,.0f}" if toman > 0 else "-"),
-                         ("24h", f"{change:+.2f}%")]
-                _afn_line = next((l for l in lines if "افغانی:" in l), None)
-                if _afn_line:
-                    _rows.insert(2, ("Afghani",
-                                     _afn_line.split(":", 1)[1].strip()
-                                     .replace(" افغانی", "")))
+                # ردیف‌های کارت عکس: فارسی و کامل (دلار/تومان/افغانی/
+                # تغییر/حجم/ساعت) تا متن روی خود کارت هم دیده شود.
+                _rows = [("قیمت دلار", _fmt_price(price)),
+                         ("قیمت تومان",
+                          f"{toman:,.0f} تومان" if toman > 0 else "—")]
+                if _afn_val:
+                    _rows.append(("قیمت افغانی", f"{_afn_val:,.0f} افغانی"))
+                _rows.append(("تغییر ۲۴ ساعته", f"{change:+.2f}%"))
+                if vol > 0:
+                    _rows.append(("حجم معاملات", _fmt_vol(vol)))
+                _rows.append(("ساعت", _time_str))
                 caption = "\n".join([f"**{sym}**"] + lines[1:])
                 if await self._send_price_photo(
                         event, sym, _rows, caption, logo):
@@ -6036,7 +7540,8 @@ class SelfBot:
                     lines.append(f"🔸 هر گرم ۱۸ عیار: {p18:,.0f} تومان")
                 if p24:
                     lines.append(f"🔶 هر گرم ۲۴ عیار: {p24:,.0f} تومان")
-                lines.append(f"\n🕒 {iran_now().strftime('%H:%M:%S')}")
+                _time_str = iran_now().strftime('%H:%M:%S')
+                lines.append(f"\n🕒 {_time_str}")
                 # لوگوی طلا به‌صورت عکس + کپشن؛ fallback پیام متنی.
                 logo = None
                 try:
@@ -6046,9 +7551,10 @@ class SelfBot:
                     logo = None
                 _rows = []
                 if p18:
-                    _rows.append(("Gold 18K / gram", f"{p18:,.0f} T"))
+                    _rows.append(("طلای ۱۸ عیار (گرم)", f"{p18:,.0f} تومان"))
                 if p24:
-                    _rows.append(("Gold 24K / gram", f"{p24:,.0f} T"))
+                    _rows.append(("طلای ۲۴ عیار (گرم)", f"{p24:,.0f} تومان"))
+                _rows.append(("ساعت", _time_str))
                 caption = "\n".join(["**قیمت طلا**\n"] + lines[1:])
                 if await self._send_price_photo(
                         event, "GOLD", _rows, caption, logo,
@@ -6060,7 +7566,57 @@ class SelfBot:
             # ══════════════════════════════════════════════
             #  نرخ ارز — دلار و بقیه ارزهای فیات (به تومان)
             # ══════════════════════════════════════════════
-            if text in ("دلار", "ارز", "نرخ ارز"):
+            _fiat_cmds = {"دلار": "USD", "افغانی": "AFN", "تومان": "IRT",
+                          "یورو": "EUR", "پوند": "GBP", "درهم": "AED",
+                          "لیر": "TRY", "یوان": "CNY", "ین": "JPY"}
+            _fiat_parts = text.translate(
+                str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")).split()
+            if _fiat_parts and _fiat_parts[0] in _fiat_cmds and len(_fiat_parts) <= 2:
+                _code = _fiat_cmds[_fiat_parts[0]]
+                _amount = 1.0
+                if len(_fiat_parts) == 2:
+                    try:
+                        _amount = float(_fiat_parts[1].replace(",", ""))
+                    except ValueError:
+                        _amount = 0
+                if _amount > 0:
+                    await event.edit("⏳ دریافت قیمت لحظه‌ای...")
+                    try:
+                        _usd_toman, _rates = await asyncio.wait_for(
+                            fetch_fiat_rates(), timeout=20)
+                    except Exception as e:
+                        await event.edit(_friendly_error(e, "selfbot_cmd"))
+                        return
+                    _per = {c: t for c, _n, t in (_rates or [])}
+                    _afn_t = _per.get("AFN")
+                    if not _usd_toman or not _afn_t:
+                        await event.edit("❌ دریافت قیمت ناموفق بود.")
+                        return
+                    # تومانِ هر واحد ارز؛ تومان خودش ۱، دلار نرخ آزاد
+                    _unit_toman = (1.0 if _code == "IRT"
+                                   else float(_per.get(_code) or 0))
+                    if _unit_toman <= 0:
+                        await event.edit("❌ دریافت قیمت ناموفق بود.")
+                        return
+                    _toman_val = _amount * _unit_toman
+                    _usd_val = _toman_val / _usd_toman
+                    _afn_val = _toman_val / _afn_t
+                    _rows = [("قیمت تومان", f"{_toman_val:,.0f} تومان"),
+                             ("قیمت افغانی", f"{_afn_val:,.2f} افغانی"),
+                             ("قیمت دلار", f"${_usd_val:,.4f}")]
+                    _amt_s = f"{_amount:g} " if _amount != 1 else ""
+                    if await self._send_price_photo(
+                            event, _code, _rows, "", None,
+                            accent=(60, 220, 140)):
+                        return
+                    await event.edit(
+                        f"**{_amt_s}{_fiat_parts[0]}**\n"
+                        f"قیمت تومان: {_toman_val:,.0f} تومان\n"
+                        f"قیمت افغانی: {_afn_val:,.2f} افغانی\n"
+                        f"قیمت دلار: ${_usd_val:,.4f}")
+                    return
+
+            if text in ("ارز", "نرخ ارز"):
                 await event.edit("⏳ دریافت نرخ ارز...")
                 try:
                     _usd_toman, _rates = await asyncio.wait_for(
@@ -6083,10 +7639,13 @@ class SelfBot:
                         f"\n۱ دلار = {_usd_toman / _afn_t:,.2f} افغانی"
                         f" • ۱ افغانی = {_afn_t:,.0f} تومان"
                         f"\nℹ️ مبدل کامل: .تبدیل 100 دلار به افغانی")
-                lines.append(f"\n🕒 {iran_now().strftime('%H:%M:%S')}")
-                _rows = [(c, f"{t:,.0f} T") for c, _n, t in _rates[:5]]
+                _time_str = iran_now().strftime('%H:%M:%S')
+                lines.append(f"\n🕒 {_time_str}")
+                _rows = [(f"{_n} ({c})", f"{t:,.0f} تومان")
+                         for c, _n, t in _rates[:5]]
+                _rows.append(("ساعت", _time_str))
                 if await self._send_price_photo(
-                        event, "USD", _rows, "\n".join(lines), None,
+                        event, "نرخ ارزها", _rows, "\n".join(lines), None,
                         accent=(60, 220, 140)):
                     return
                 await event.edit("\n".join(lines))
@@ -6107,7 +7666,8 @@ class SelfBot:
                 # حالا خودِ سلف جستجوی اینلاین را می‌زند و نتیجه را مستقیم
                 # می‌فرستد؛ کاربر فقط «راهنما» می‌نویسد و پنلِ آماده با
                 # دکمه‌های کارکننده ظاهر می‌شود.
-                await self._send_help_panel(event)
+                await self._send_help_panel(
+                    event, help_only=text in ("راهنما", "help"))
                 return
 
             elif text in ("پینگ", "ping"):
@@ -6374,7 +7934,7 @@ class SelfBot:
                     await event.edit("ℹ️ این دستور فقط در Saved Messages (پیوی خودت) کار می‌کنه.")
                     return
                 if not event.is_reply:
-                    await event.edit("ℹ️ روی پیام مدنظر ریپلای کن و بنویس:\n• `ارسال به پیوی` (همه PV)\n• `ارسال به گروه` (همه گروه‌ها)")
+                    await event.edit("ℹ️ روی پیام مدنظر ریپلای کن و بنویس:\n• `.ارسال به پیوی` (همه PV)\n• `.ارسال به گروه` (همه گروه‌ها)")
                     return
                 r = await event.get_reply_message()
                 if r is None:
@@ -6464,28 +8024,38 @@ class SelfBot:
                     await event.edit("ℹ️ ریپلای کنید")
                 return
 
-            elif text == "مشخصات":
-                if event.is_reply:
-                    r = await event.get_reply_message()
-                    if r is None:
-                        await event.edit("❌ پیام یافت نشد")
-                        return
-                    try:
-                        full = await self.client(GetFullUserRequest(r.sender_id))
-                        u = full.users[0]
-                        ln = u.last_name or ""
-                        status_str = (u.status.__class__.__name__ if u.status else 'Unknown')
-                        await event.edit(
-                            f"👤 **{u.first_name or '—'} {ln}**\n"
-                            f"@{u.username or '—'}\n"
-                            f"ایدی: `{u.id}`\n"
-                            f"بیو: {full.full_user.about or '—'}\n"
-                            f"وضعیت: `{status_str}`"
-                        )
-                    except Exception as e:
-                        await event.edit(_friendly_error(e, "selfbot_cmd"))
-                else:
-                    await event.edit("ℹ️ ریپلای کنید")
+            elif text in ("مشخصات", "اطلاعات"):
+                if not event.is_reply:
+                    await event.edit(
+                        "ℹ️ روی پیام کاربر ریپلای کن و بگو: `.اطلاعات`")
+                    return
+                r = await event.get_reply_message()
+                if r is None or not r.sender_id:
+                    await event.edit("❌ پیام یا فرستنده یافت نشد")
+                    return
+                try:
+                    await self._send_info_card(event, r.sender_id)
+                except Exception as e:
+                    await event.edit(_friendly_error(e, "selfbot_cmd"))
+                return
+
+            elif " ".join(text.replace("‌", " ").split()) in (
+                    "پیام حذف کرده", "پیام حذف شده",
+                    "پیام های حذف شده", "حذف کرده", "پیام حذف کرد",
+                    "deleted messages", "deleted"):
+                if not event.is_reply:
+                    await event.edit(
+                        "ℹ️ روی پیام کاربر ریپلای کن و بگو: "
+                        "`.پیام حذف کرده`")
+                    return
+                r = await event.get_reply_message()
+                if r is None or not r.sender_id:
+                    await event.edit("❌ پیام یا فرستنده یافت نشد")
+                    return
+                try:
+                    await self._send_deleted_messages(event, r)
+                except Exception as e:
+                    await event.edit(_friendly_error(e, "selfbot_cmd"))
                 return
 
             elif text == "سنجاق":
@@ -6527,166 +8097,62 @@ class SelfBot:
             # هم بعد از cancel/await آن را پاک می‌کند — idempotent).
             self._restart_task = None
 
-    async def _run_dice_game(self, chat_id: int, dice_text: str) -> None:
-        """
-        منطق واقعی دستورات دایس («تاس»/«دارت»/«بسکتبال»/«فوتبال»/«اسلات»/
-        «بولینگ») — به‌صورت یک تسک کاملاً مستقل اجرا می‌شود (نه از داخل
-        _handle/_safe_handler)، دقیقاً به همین دلیل: این حلقه تا وقتی
-        max_val واقعاً پیدا نشود متوقف نمی‌شود («حتماً حتماً»)، و چون سقف
-        زمانی این کار می‌تواند (به‌ندرت، برای اسلات) از ۹۰ ثانیه هم بگذرد،
-        اگر داخل _safe_handler اجرا می‌شد، بعد از ۹۰ ثانیه کل تسک —
-        همراه با هر پیام نهایی که قرار بود بفرستد — بی‌سروصدا cancel
-        می‌شد.
-
-        تمام تلاش‌ها مخفیانه در Saved Messages («me») انجام می‌شود؛ فقط
-        همان یک دایسِ برنده به چت اصلی فوروارد می‌شود. چرا فوروارد نه
-        send_message؟ وقتی send_message یک آبجکت Message دریافت می‌کند،
-        تلتون فقط رسانه‌اش را می‌گیرد (get_input_media → InputMediaDice
-        که فقط emoticon دارد — بدون مقدارِ ریخته‌شده) و تلگرام برایش یک
-        دایسِ کاملاً تازه و تصادفی می‌سازد؛ یعنی هرچه در Saved Messages
-        برنده پیدا شده باشد، در چت اصلی همان max_val دیده نمی‌شد. تنها راهِ
-        تضمینی برای انتقالِ همان مقدار، فورواردِ خودِ پیام است (مدیا با
-        مقدار ثابتش عیناً منتقل می‌شود). هدر «Forwarded from» که ظاهر
-        می‌شود، هزینه‌ی عمدیِ رساندنِ «شیش»/«۷۷۷» است.
-        """
+    async def _run_dice_game(self, chat_id: int, dice_text: str,
+                             target: int = None) -> None:
+        """بازی تضمینی همون‌جا، بدون فوروارد: دایس در همان چت انداخته
+        می‌شود، نتیجه‌ی غلط سریع پاک می‌شود و دوباره می‌اندازد تا
+        دقیقاً همان نتیجه‌ای که کاربر گفت بیاید و بماند
+        (`.تاس 6` → 6، `.تاس 1` → 1، `.اسلات` → 777،
+        `.اسلات لیمو` → لیمو). تسک مستقل است تا سقف ۹۰ ثانیه‌ی
+        هندلر عادی (مخصوصاً اسلات) قطعش نکند؛ بین تلاش‌ها مکث
+        کوتاه ضدفلاد هست و FloodWait تلگرام رعایت می‌شود."""
         if dice_text not in _DICE_MAP:
             return
         emoji, max_val = _DICE_MAP[dice_text]
+        if target is None:
+            target = max_val
         deadline = time.monotonic() + _DICE_SAFETY_CEILING
-        winner = None
-
         try:
-            while winner is None:
-                # BUG E: اگر نمونه‌ی دیگری همین تگ را در اختیار گرفته باشد
-                # (ACCOUNTS دیگر به همین نمونه اشاره نمی‌کند — مثلاً بعد از
-                # stop+startِ مجدد)، بازیِ این نمونه‌ی قدیمی نباید ادامه دهد:
-                # دو بازی هم‌زمان از دو نمونه (اسپم/فلادِ دایس) ممنوع است.
-                # در جریانِ عادی و reconnect با همین نمونه (ACCOUNTS همان
-                # نمونه است) شرط برقرار است؛ رفتارِ بازی تغییری نمی‌کند.
-                # (وقتی اکانت کاملاً متوقف شده — ACCOUNTS خالی — بازی تا
-                # سقفِ ایمنیِ خودش ادامه می‌دهد ولی هیچ کلاینت/سشن جدیدی
-                # باز نمی‌کند و درخواست‌هایش روی کلاینتِ قطع‌شده بی‌اثرند.)
+            while True:
                 entry = ACCOUNTS.get(self.tag)
                 if entry is not None and entry.bot is not self:
                     return
-                # دایس یک ابزارِ مستقل از «سلف روشن/خاموش» است (در
-                # _ALWAYS_ALLOWED است)، پس این حلقه به self.enabled وابسته
-                # نیست — وقتی کاربر شروعش کند تا پیدا شدنِ max_val ادامه
-                # می‌دهد. (اگر قرار بود با خاموش‌کردنِ سلف قطع شود، شروعش
-                # در حالت خاموش بی‌معنی می‌شد.)
                 if time.monotonic() >= deadline:
-                    # این خط عملاً هرگز اجرا نمی‌شود (نگاه کن به توضیح
-                    # _DICE_SAFETY_CEILING) — صرفاً یک محافظت نهایی در
-                    # برابر یک سناریوی کاملاً غیرمنتظره است.
-                    print(
-                        f"⚠️ [{self.tag}] دایس {emoji}: به سقف ایمنی "
-                        f"{_DICE_SAFETY_CEILING}s رسید بدون پیدا کردن max_val"
-                    )
+                    print(f"⚠️ [{self.tag}] دایس {emoji}: سقف ایمنی "
+                          f"{_DICE_SAFETY_CEILING}s بدون رسیدن به {target}")
                     return
-
+                _dice_tok = _DICE_GATE_BYPASS.set(True)
                 try:
-                    # v2.23.5 (AUDIT-43 43-c#6): پرچمِ عبور از گیت فقط برای این
-                    # gather روشن است — سه دایسِ دور با هم (مقصد: Saved Messages)
-                    # و cleanup از Noneها فیلتر می‌شود (گیتِ قبلاً بعضی تلاش‌ها
-                    # را None برمی‌گرداند نه Exception).
-                    # v2.23.9 (AUDIT-47 51-e#3): ContextVar محدود به همین
-                    # task-tree — فرزندانِ gather کپیِ contextِ همین لحظه را
-                    # می‌گیرند؛ ارسال‌های هم‌زمانِ دیگرِ همان اکانت از گیت
-                    # رد نمی‌شوند.
-                    _dice_tok = _DICE_GATE_BYPASS.set(True)
-                    try:
-                        results = await asyncio.gather(
-                            *[
-                                self.client.send_message(
-                                    "me", file=InputMediaDice(emoticon=emoji)
-                                )
-                                for _ in range(3)
-                            ],
-                            return_exceptions=True,
-                        )
-                    finally:
-                        _DICE_GATE_BYPASS.reset(_dice_tok)
+                    msg = await self.client.send_message(
+                        chat_id, file=InputMediaDice(emoticon=emoji))
+                except errors.FloodWaitError as e:
+                    await asyncio.sleep(
+                        max(getattr(e, "seconds", 2), 1)
+                        + random.uniform(1.5, 3.5))
+                    continue
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    print(f"⚠️ [{self.tag}] دایس {emoji} خطا در ارسال آزمایشی (توقف فوری): {e}")
+                    print(f"⚠️ [{self.tag}] دایس {emoji} خطا (توقف): {e}")
                     return
-
-                valid = [m for m in results
-                         if not isinstance(m, Exception) and m is not None]
-                flood_errors = [m for m in results if isinstance(m, errors.FloodWaitError)]
-                other_errors = [
-                    m for m in results
-                    if isinstance(m, Exception) and not isinstance(m, errors.FloodWaitError)
-                ]
-                if other_errors and not valid:
-                    print(f"⚠️ [{self.tag}] دایس {emoji} توقف فوری به دلیل خطا: {other_errors[0]}")
-                    return
-
-                winner = next(
-                    (
-                        m for m in valid
-                        if getattr(getattr(m, "media", None), "value", None) == max_val
-                    ),
-                    None,
-                )
-
-                # تلاش‌های ناموفقِ این دور از Saved Messages پاک می‌شوند.
-                # خودِ برنده حذف نمی‌شود — فوروارد (نه send_message) فقط با
-                # یک پیامِ موجودِ واقعی کار می‌کند؛ بعد از فوروارد پاک می‌شود.
-                losers = [m for m in valid if m is not winner]
-                if losers:
-                    try:
-                        await self.client.delete_messages("me", [m.id for m in losers])
-                    except Exception:
-                        pass
-
-                if winner:
-                    break
-
-                if flood_errors:
-                    wait_s = max(getattr(e, "seconds", 2) for e in flood_errors)
-                    await asyncio.sleep(wait_s + random.uniform(1.5, 3.5))
-                else:
-                    await asyncio.sleep(random.uniform(0.65, 1.85))
-
-            # فورواردِ پیامِ برنده به چت اصلی. این عمداً فوروارد است نه
-            # send_message: وقتی send_message یک Message دریافت می‌کند، تلتون
-            # فقط رسانه‌ی آن را (get_input_media → InputMediaDice(emoticon))
-            # می‌گیرد و «مقدار» دایس را دور می‌ریزد — یعنی تلگرام یک دایسِ
-            # تازه و تصادفی می‌فرستد و برنده‌ی واقعی (max_val) هرگز در چت
-            # دیده نمی‌شود. فوروارد کردنِ خودِ پیام، مدیا (با مقدار ثابتش) را
-            # عیناً منتقل می‌کند — تنها راهِ تضمینی برای رساندنِ «شیش»/«۷۷۷».
-            #
-            # drop_author=True: برچسبِ «Forwarded from …» را حذف می‌کند، پس
-            # پیام مثل یک دایسِ تازه دیده می‌شود نه چیزی که از جای دیگر
-            # کپی شده. بدون آن، تقلب از روی همان برچسب لو می‌رفت.
-            # (فیلدِ رسمیِ MTProto است؛ مقدارِ دایس دست‌نخورده می‌ماند.)
-            try:
-                await self.client.forward_messages(
-                    chat_id, winner.id, from_peer="me", drop_author=True)
-            except TypeError:
-                # telethonِ خیلی قدیمی drop_author ندارد — بهتر است دایس با
-                # برچسب برود تا اصلاً نرود.
-                await self.client.forward_messages(chat_id, winner.id, from_peer="me")
-            # پاک‌سازی پیامِ برنده از Saved Messages بعد از فوروارد.
-            try:
-                await self.client.delete_messages("me", [winner.id])
-            except Exception:
-                pass
+                finally:
+                    _DICE_GATE_BYPASS.reset(_dice_tok)
+                value = getattr(getattr(msg, "media", None), "value", None)
+                if value == target:
+                    return  # همان نتیجه آمد و ماند — بدون فوروارد
+                # غلط بود: سریع پاکش کن و دوباره بنداز
+                try:
+                    await self.client.delete_messages(chat_id, [msg.id])
+                except Exception:
+                    pass
+                await asyncio.sleep(random.uniform(0.35, 0.8))
         except asyncio.CancelledError:
             raise
         except Exception as e:
             print(f"⚠️ [{self.tag}] دایس {emoji}: خطای غیرمنتظره: {e}")
         finally:
-            # گاردِ همزمانی: پرچم را در همه‌ی مسیرهای خروج (موفقیت، خطا،
-            # لغو، «سلف خاموش»، سقف ایمنی) پاک کن تا فرمان بعدی بتواند
-            # بازی جدیدی شروع کند.
             self._dice_running = False
-            # BUG #6: مرجعِ تسک بعد از پایانِ واقعی پاک می‌شود (تمیزکاریِ
-            # خاموشی هم بعد از cancel/await آن را پاک می‌کند — idempotent).
             self._dice_task = None
-
     async def reconnect(self):
         if self._reconnecting:
             return

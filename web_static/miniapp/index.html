@@ -1,888 +1,161 @@
 <!DOCTYPE html>
-<html lang="fa" dir="rtl">
+<html lang="fa" dir="rtl" data-theme="glass">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>CiaNet Self — مینی‌اپ</title>
+<script>/* ظاهر و زبان ذخیره‌شده قبل از اولین نقاشی (بدون فلش) */
+try{var _l=localStorage.getItem('cianet_lang')==='en'?'en':'fa';
+var _t=localStorage.getItem('cianet_theme')==='light'?'light':'glass';
+window.__ciaLang=_l;window.__ciaTheme=_t;
+document.documentElement.lang=_l;
+document.documentElement.dir=_l==='en'?'ltr':'rtl';
+document.documentElement.setAttribute('data-theme',_t);
+document.documentElement.style.background=_t==='light'?'#eef0f4':'#000000';}catch(e){}</script>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="./styles.css">
-<link rel="stylesheet" href="./phase2.css">
+<style>
+*{box-sizing:border-box}html,body{margin:0;padding:0;max-width:100%;overflow-x:hidden}
+body{font-family:system-ui,Tahoma,sans-serif;background:#000000;color:#ffffff}
+img{max-width:100%;height:auto}svg{max-width:100%}
+#hdr{display:flex;align-items:center;gap:10px;padding:10px 14px}
+#hdr .logo{width:42px;height:42px;border-radius:13px;object-fit:cover;flex:none}
+#hdr .who{flex:1;min-width:0}
+#bell{width:42px;height:42px;border-radius:50%;flex:none;position:relative}
+#bell svg{width:21px;height:21px}
+#view{max-width:640px;margin:0 auto;padding:6px 14px 110px}
+#nav{position:fixed;bottom:0;right:0;left:0;display:flex;z-index:50;padding:8px 6px calc(8px + env(safe-area-inset-bottom))}
+#nav button{flex:1;background:none;border:none;color:inherit;font:inherit;font-size:11.5px}
+#nav svg{width:23px;height:23px;display:block;margin:0 auto 2px}
+.panel-card{position:relative;width:min(100%,520px);aspect-ratio:16/9;margin:0 auto;overflow:hidden;border-radius:18px}
+.hidden{display:none!important}
+#ctlWrap{max-width:640px;margin:2px auto 4px;padding:0 14px}
+#appearBtn{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:8px 14px;border-radius:16px;font:inherit;font-weight:800;cursor:pointer}
+#appearBtn .ctl-label{flex:1;text-align:start;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#appearState{flex:none;padding:3px 10px;border-radius:99px;font-size:11.5px;font-weight:800}
+#appearBar{display:flex;gap:7px;margin-top:7px;padding:7px;border-radius:18px}
+#appearBar .appear-seg{flex:1;display:flex;min-width:0}
+#appearBar .appear-seg button{flex:1;min-height:44px;font:inherit;font-weight:800;cursor:pointer}
+</style>
+<link rel="stylesheet" href="/miniapp/styles.css?v=71">
 </head>
 <body>
-<div id="demoBanner">حالت نمایشی (دمو) — خارج از تلگرام باز شده‌اید؛ داده‌ها واقعی نیستند و ورود با تلگرام انجام نشده است.</div>
-
-<header class="app-header">
-  <div class="brand"><div class="logo"><img src="./assets/cianet-logo.png" alt="CiaNet Self"></div><div>CiaNet Self<small>مینی‌اپ سلف • 𝒗₁.₁</small></div></div>
-  <button class="bell-btn" id="btnBell" type="button" aria-label="اعلان‌ها و کدهای هدیه">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
-    <span class="bell-badge hidden" id="bellBadge">۰</span>
+<header id="hdr">
+  <!-- پروفایل واقعی اول هدر: در RTL بالا-راست (عکس کوچک + نام) -->
+  <div id="hdrAvatar" aria-hidden="true">؟</div>
+  <div class="who"><b id="hdrName">CiaNet Self</b><small id="hdrSub">مینی‌اپ سلف • ᵛ¹ˑ³</small></div>
+  <button id="bell" type="button" aria-label="اعلان‌ها و کدهای هدیه">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
+    <span id="bellBadge" class="hidden">۰</span>
   </button>
-  <div class="profile-chip" id="profileChip" role="button" tabindex="0" aria-label="پروفایل من">
-    <div class="who"><b><span id="chipName">کاربر</span><span class="status-dot off" id="hdrDot" title="وضعیت سلف"></span></b><span id="chipSub">—</span></div>
-    <span id="chipAvatarWrap"><span class="avatar-fallback" id="chipAvatarFallback">؟</span></span>
-  </div>
+  <img class="logo" src="/miniapp/assets/cianet-logo.png" alt="CiaNet Self" width="42" height="42">
 </header>
-
-<main id="app">
-
-  <!-- ===== سلف من ===== -->
-  <section class="page" id="page-self" data-title="سلف من">
-    <div class="page-head"><h1>سلام <span id="selfHelloName">کاربر</span></h1></div>
-
-    <!-- ساعت خانه: فقط یک نوار بسیار باریک؛ جزئیات و تنظیمات در صفحه ساعت است -->
-    <button class="home-clock-strip" type="button" data-goto="clock" aria-label="ساعت کابل و تهران؛ باز کردن تنظیمات ساعت">
-      <span class="home-clock-item"><span>کابل</span><b id="clockKabulHome">--:--</b></span>
-      <span class="home-clock-sep" aria-hidden="true"></span>
-      <span class="home-clock-item"><span>تهران</span><b id="clockTehranHome">--:--</b></span>
-      <span class="home-clock-format" id="clockFormatHome">۲۴ ساعته</span>
-    </button>
-
-    <!-- کارت .پنل: افقی و جمع‌وجور، دقیقاً با نسبت قاب آبی اصلی (۱۶:۹) -->
-    <div class="panel-card" aria-label="کارت پنل">
-      <div class="panel-card-avatar" id="panelCardAvatar"><span class="avatar-fallback">؟</span></div>
-      <div class="panel-card-plate">
-        <b id="panelCardName">کاربر</b>
-        <span class="panel-card-chip" id="panelCardUser">@—</span>
-        <span class="panel-card-chip" id="panelCardId">آیدی: —</span>
-      </div>
-      <button class="panel-card-btn" id="btnOpenPanelCard" type="button">باز کردن پنل</button>
+<div id="ctlWrap" data-no-i18n>
+ <div id="ctlRow">
+  <button id="appearBtn" type="button" aria-label="روشن / تاریک · فارسی / English" aria-expanded="false" aria-controls="appearBar">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>
+    <span class="ctl-label" id="appearLabel">روشن / تاریک · فارسی / English</span>
+    <span id="appearState">تاریک · فارسی</span>
+    <svg class="ctl-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+  </button>
+  <span id="adminCtlSlot"></span>
+ </div>
+  <div id="appearBar" class="hidden" role="group" aria-label="روشن / تاریک · فارسی / English">
+    <div class="seg appear-seg" id="modeSeg">
+      <button type="button" data-mode="light">روشن</button>
+      <button type="button" data-mode="glass">تاریک</button>
     </div>
-
-    <div class="card">
-      <div class="row between">
-        <div><h2 style="margin:0">وضعیت سلف</h2><p style="margin:2px 0 0" id="selfStatusText">در حال بررسی…</p></div>
-        <label class="switch" title="روشن / خاموش کردن سلف"><input type="checkbox" id="selfToggle"><span class="slider"></span></label>
-      </div>
-      <div class="row" style="margin-top:12px">
-        <span class="status-dot off" id="selfDot"></span><span class="muted small" id="selfSessionText">سشن سلف بررسی نشده است.</span>
-      </div>
-      <div class="row" style="margin-top:12px">
-        <button class="btn btn-blue btn-sm" id="btnGoProfile" type="button">پروفایل سلف</button>
-        <button class="btn btn-dark btn-sm" id="btnGoMarket" type="button">بازار</button>
-        <button class="btn btn-dark btn-sm" id="btnGoHelp" type="button">راهنما</button>
-        <button class="btn btn-yellow btn-sm hidden" id="btnGoTheme" type="button">استودیو تم</button>
-      </div>
-    </div>
-
-    <div class="warn-banner hidden" id="unofficialBanner">
-      ⚠️ <b id="unofficialName">شما</b> از یک کلاینت غیررسمی تلگرام استفاده می‌کند — پیام‌ها به این کاربر ممکن است امنیت پایین‌تری داشته باشند.
-      <div class="small" style="margin-top:4px">این هشدار را خود تلگرام هم وقتی اکانت با کلاینت غیررسمی (Telethon) لاگین باشد نشان می‌دهد؛ CiaNet آن را جعل یا حذف نمی‌کند.</div>
-    </div>
-
-    <div class="card">
-      <h2>نوع اتصال</h2>
-      <p>غیررسمی یعنی سلف‌بات با Telethon وصل است و کنترل کامل سلف فعال است. رسمی یعنی سشن سلف قطع می‌شود و فقط ربات رسمی با Bot API می‌ماند.</p>
-      <div class="role-switch" id="connSwitch">
-        <button type="button" data-conn="unofficial" class="active">API غیررسمی</button>
-        <button type="button" data-conn="official">API رسمی</button>
-      </div>
-      <p class="small" id="connNote">تغییر اتصال نیاز به تایید دارد و پاک شدن هشدار تلگرام فوری تضمین نمی‌شود — تصمیم با تلگرام است.</p>
-    </div>
-
-    <!-- منوی اصلی به سبک نمونه PewPew (§19): دکمه‌های ستاره‌دار، همه بخش‌ها -->
-    <div class="menu-grid" id="selfMenuGrid">
-      <button class="menu-btn" type="button" data-goto="wallet"><span class="ic-tile ic-gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg></span>☆ موجودی من ☆</button>
-      <button class="menu-btn" type="button" data-goto="profile"><span class="ic-tile ic-pink"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg></span>☆ سلف ☆</button>
-      <button class="menu-btn" type="button" data-p2page="page-p2-secretary"><span class="ic-tile ic-purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></span>☆ سیستم خودکار ☆</button>
-      <button class="menu-btn" type="button" data-goto="clock"><span class="ic-tile ic-white"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></span>☆ ساعت و ترجمه ☆</button>
-      <button class="menu-btn" type="button" data-goto="chats"><span class="ic-tile ic-pink"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5z"/></svg></span>☆ ذخیره و پیام ☆</button>
-      <button class="menu-btn" type="button" data-p2page="page-p2-friends"><span class="ic-tile ic-green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M17.5 14.5a6.5 6.5 0 0 1 4 5.5"/></svg></span>☆ دوست و دشمن ☆</button>
-      <button class="menu-btn" type="button" data-p2page="page-p2-stats"><span class="ic-tile ic-purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20v-6M11 20V6M17 20v-9M3 20h18"/></svg></span>☆ آمار و تگ ☆</button>
-      <button class="menu-btn" type="button" data-p2page="page-tools"><span class="ic-tile ic-white"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="12" rx="2"/><path d="M9 8V6a3 3 0 0 1 6 0v2M3 13h18"/></svg></span>☆ ابزارها ☆</button>
-      <button class="menu-btn" type="button" data-goto="market"><span class="ic-tile ic-green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg></span>☆ بازار و قیمت ☆</button>
-      <button class="menu-btn" type="button" data-goto="help"><span class="ic-tile ic-pink"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg></span>☆ راهنما و دستورها ☆</button>
-      <button class="menu-btn" type="button" data-goto="tickets"><span class="ic-tile ic-gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4z"/><path d="M13 6v2M13 11v2M13 16v2"/></svg></span>☆ تیکت‌ها ☆</button>
-      <button class="menu-btn" type="button" data-goto="support"><span class="ic-tile ic-purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13a8 8 0 0 1 16 0"/><rect x="3" y="13" width="4" height="6" rx="2"/><rect x="17" y="13" width="4" height="6" rx="2"/><path d="M19 19a3 3 0 0 1-3 3h-3"/></svg></span>☆ پشتیبانی ☆</button>
-    </div>
-
-    <div class="card">
-      <h2>دسترسی سریع</h2>
-      <div class="row">
-        <button class="btn btn-blue" type="button" data-cmd=".پنل">.پنل</button>
-        <button class="btn btn-dark" type="button" data-cmd=".تایم">.تایم</button>
-        <button class="btn btn-dark" type="button" data-cmd=".مشخصات">.مشخصات</button>
-        <button class="btn btn-dark" type="button" data-cmd=".تتر">.تتر</button>
-        <button class="btn btn-dark" type="button" data-cmd=".راهنما">.راهنما</button>
-      </div>
-      <p class="small">دستورها با نقطه شروع می‌شوند؛ برای دیدن همه دستورها به بخش راهنما بروید.</p>
-    </div>
-  </section>
-
-  <!-- ===== ساعت ===== -->
-  <section class="page" id="page-clock" data-title="ساعت">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>ساعت</h1></div>
-    <div class="card clock-hero">
-      <div class="analog-clock" aria-hidden="true">
-        <span class="analog-hand analog-hour" id="analogHour"></span>
-        <span class="analog-hand analog-minute" id="analogMinute"></span>
-        <span class="analog-hand analog-second" id="analogSecond"></span>
-        <span class="analog-dot"></span>
-      </div>
-      <div class="clock-hero-main">
-        <div class="city" id="clockBaseLabel">مبنای ساعت: ایران — تهران</div>
-        <div class="time clock-hero-time" id="clockBaseBig">--:--:--</div>
-        <div class="date" id="dateBaseBig">—</div>
-        <div class="clock-preview-chip">پیش‌نمایش روی نام: <b id="clockNamePreview">—</b></div>
-      </div>
-    </div>
-    <div class="clock-bar">
-      <div class="clock-card" data-clock-card="kabul"><div class="city">🇦🇫 افغانستان — کابل</div><div class="time" id="clockKabulBig">--:--:--</div><div class="date" id="dateKabulBig">—</div></div>
-      <div class="clock-card" data-clock-card="tehran"><div class="city">🇮🇷 ایران — تهران</div><div class="time" id="clockTehranBig">--:--:--</div><div class="date" id="dateTehranBig">—</div></div>
-    </div>
-    <div class="card">
-      <h2>مبنای ساعت</h2>
-      <p class="small">یکی را انتخاب کنید؛ ساعت روی نام و بیوی سلف با همان مبنا کار می‌کند.</p>
-      <div class="choice-grid" role="radiogroup" aria-label="مبنای ساعت">
-        <button class="choice-btn" type="button" role="radio" aria-checked="false" data-clock-base="kabul"><b>🇦🇫 افغانستان</b><span>کابل · UTC+4:30</span></button>
-        <button class="choice-btn" type="button" role="radio" aria-checked="true" data-clock-base="tehran"><b>🇮🇷 ایران</b><span>تهران · UTC+3:30</span></button>
-      </div>
-      <h3 style="margin-top:16px">قالب ساعت</h3>
-      <div class="choice-grid" role="radiogroup" aria-label="قالب ساعت">
-        <button class="choice-btn" type="button" role="radio" aria-checked="false" data-clock-hour12="1"><b>۱۲ ساعته</b><span>01:30</span></button>
-        <button class="choice-btn" type="button" role="radio" aria-checked="true" data-clock-hour12="0"><b>۲۴ ساعته</b><span>13:30</span></button>
-      </div>
-      <div class="row" style="margin-top:14px">
-        <button class="btn btn-pink btn-sm" type="button" data-goto="settings">ویرایش همه تنظیمات ساعت</button>
-        <button class="btn btn-dark btn-sm" type="button" data-p2page="page-p2-translate">ترجمه</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- ===== تنظیمات ===== -->
-  <section class="page" id="page-settings" data-title="تنظیمات">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>تنظیمات</h1></div>
-    <div class="card">
-      <h2>ساعت سلف</h2>
-      <p class="small">همه‌چیز از همین‌جا قابل ویرایش است و با دستورهای نقطه‌دار یکی می‌ماند: <code>.تایم افغانستان</code>، <code>.تایم ایران</code>، <code>.تایم ۱۲ ساعته</code>، <code>.فونت دایره‌ای</code>.</p>
-      <div class="clock-bar">
-        <div class="clock-card" data-clock-card="kabul"><div class="city">🇦🇫 افغانستان — کابل</div><div class="time" id="clockKabul">--:--:--</div><div class="date" id="dateKabul">—</div></div>
-        <div class="clock-card" data-clock-card="tehran"><div class="city">🇮🇷 ایران — تهران</div><div class="time" id="clockTehran">--:--:--</div><div class="date" id="dateTehran">—</div></div>
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-text"><h3>ساعت روی نام سلف</h3><p id="clockSelfStatus">در حال بررسی…</p></div>
-        <label class="switch" title="روشن / خاموش کردن ساعت روی نام"><input type="checkbox" id="clockSelfSwitch" role="switch" aria-label="ساعت روی نام سلف"><span class="slider"></span></label>
-      </div>
-      <div class="setting-row">
-        <div class="setting-text"><h3>ساعت روی بیوی سلف</h3><p id="clockBioStatus">در حال بررسی…</p></div>
-        <label class="switch" title="روشن / خاموش کردن ساعت روی بیو"><input type="checkbox" id="clockBioSwitch" role="switch" aria-label="ساعت روی بیوی سلف"><span class="slider"></span></label>
-      </div>
-      <div class="setting-row">
-        <div class="setting-text"><h3>تاریخ شمسی کنار ساعت بیو</h3><p id="clockDateStatus">خاموش</p></div>
-        <label class="switch" title="نمایش تاریخ شمسی کنار ساعت بیو"><input type="checkbox" id="clockDateSwitch" role="switch" aria-label="تاریخ شمسی کنار ساعت بیو"><span class="slider"></span></label>
-      </div>
-
-      <h3 class="setting-title">مبنای ساعت</h3>
-      <div class="choice-grid" role="radiogroup" aria-label="مبنای ساعت">
-        <button class="choice-btn" type="button" role="radio" aria-checked="false" data-clock-base="kabul"><b>🇦🇫 افغانستان</b><span>کابل · UTC+4:30</span></button>
-        <button class="choice-btn" type="button" role="radio" aria-checked="true" data-clock-base="tehran"><b>🇮🇷 ایران</b><span>تهران · UTC+3:30</span></button>
-      </div>
-
-      <h3 class="setting-title">قالب ساعت</h3>
-      <div class="choice-grid" role="radiogroup" aria-label="قالب ساعت">
-        <button class="choice-btn" type="button" role="radio" aria-checked="false" data-clock-hour12="1"><b>۱۲ ساعته</b><span>01:30</span></button>
-        <button class="choice-btn" type="button" role="radio" aria-checked="true" data-clock-hour12="0"><b>۲۴ ساعته</b><span>13:30</span></button>
-      </div>
-
-      <h3 class="setting-title">فونت رقم‌های ساعت</h3>
-      <div class="font-grid" id="clockFontGrid"></div>
-
-      <h3 class="setting-title">جداکننده ساعت و دقیقه</h3>
-      <div class="separator-row" id="clockSeparatorRow"></div>
-
-      <div class="clock-live-preview">
-        <span>پیش‌نمایش زنده</span>
-        <b id="clockSettingsPreview">—</b>
-        <small id="clockSettingsPreviewBio">—</small>
-      </div>
-
-      <div class="field"><label for="clockBaseName">نام پایه سلف</label><input class="input" id="clockBaseName" maxlength="64" placeholder="نام شما"></div>
-      <div class="field"><label for="clockBaseBio">بیوی پایه سلف</label><textarea class="input" id="clockBaseBio" maxlength="70" rows="2" placeholder="متن بیو"></textarea></div>
-      <div class="row">
-        <button class="btn btn-pink" type="button" id="clockSaveProfile">ذخیره نام و بیو</button>
-        <button class="btn btn-dark" type="button" id="clockResetBtn">بازنشانی ساعت</button>
-      </div>
-      <p class="small hidden" id="clockLocked">سلف لاگین نشده است — پیش‌نمایش کار می‌کند، ولی ذخیره‌ی ساعت بعد از ورود سلف فعال می‌شود.</p>
-    </div>
-
-    <div class="card">
-      <h2>ویرایش سریع</h2>
-      <div class="quick-edit-grid">
-        <button class="quick-edit-btn" type="button" data-goto="profile">پروفایل سلف</button>
-        <button class="quick-edit-btn" type="button" data-goto="chats">قالب پیام‌ها</button>
-        <button class="quick-edit-btn" type="button" data-goto="tickets">تیکت‌ها</button>
-        <button class="quick-edit-btn" type="button" data-goto="market">بازار و هشدار قیمت</button>
-        <button class="quick-edit-btn" type="button" data-goto="help">راهنمای کامل</button>
-        <button class="quick-edit-btn hidden" type="button" id="settingsThemeBtn" data-goto="theme">رنگ و متن دکمه‌ها</button>
-      </div>
-      <p class="small">رنگ و متن دکمه‌های ربات فقط برای ادمین باز است.</p>
-    </div>
-  </section>
-
-  <!-- ===== پروفایل سلف ===== -->
-  <section class="page" id="page-profile" data-title="پروفایل سلف">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>پروفایل سلف</h1></div>
-    <div class="card profile-big">
-      <div id="profileBigAvatar"><span class="avatar-fallback">؟</span></div>
-      <h2 id="profileBigName" style="margin:10px 0 2px">—</h2>
-      <div class="muted small" id="profileBigUser">—</div>
-      <div style="margin-top:8px"><span class="badge-sub" id="profileBigSub">—</span></div>
-    </div>
-    <div class="grid3">
-      <button class="btn btn-blue" id="btnSetPhoto" type="button">تنظیم عکس</button>
-      <button class="btn btn-yellow" id="btnEditInfo" type="button">ویرایش اطلاعات</button>
-      <button class="btn btn-dark" id="btnProfileSettings" type="button">تنظیمات</button>
-    </div>
-    <div class="warn-banner hidden" id="unofficialBanner2">
-      ⚠️ <b id="unofficialName2">شما</b> از یک کلاینت غیررسمی تلگرام استفاده می‌کند — پیام‌ها به این کاربر ممکن است امنیت پایین‌تری داشته باشند.
-    </div>
-    <div class="card" id="profileCardBody">
-      <div class="kv"><span>آیدی عددی</span><span><b id="pfId">—</b> <button class="copy-btn" type="button" data-copy="pfId">کپی</button></span></div>
-      <div class="kv"><span>نام کاربری</span><b id="pfUsername">—</b></div>
-      <div class="kv"><span>نام</span><b id="pfFirstName">—</b></div>
-      <div class="kv"><span>اشتراک</span><b id="pfSub">—</b></div>
-      <div class="kv"><span>موجودی کیف پول</span><b id="pfWallet">—</b></div>
-      <div class="kv"><span>بیو</span><b id="pfBio" style="font-weight:500">—</b></div>
-    </div>
-    <div class="card hidden" id="profileEditCard">
-      <h2>ویرایش اطلاعات</h2>
-      <div class="field"><label>نام نمایشی</label><input class="input" id="editFirstName" placeholder="نام"></div>
-      <div class="field"><label>بیو</label><textarea class="input" id="editBio" placeholder="بیو…"></textarea></div>
-      <div class="row"><button class="btn btn-blue" id="btnSaveProfile" type="button">ذخیره</button>
-      <button class="btn btn-dark" id="btnCancelEdit" type="button">لغو</button></div>
-    </div>
-  </section>
-
-  <!-- ===== چت‌ها ===== -->
-  <section class="page" id="page-chats" data-title="چت‌ها">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>چت‌ها</h1></div>
-    <div class="search-box"><span class="s-ic"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/></svg></span><input class="input" id="chatSearch" placeholder="جستجو در چت‌ها…"></div>
-    <div class="card" id="formatModeCard">
-      <div class="row between"><h2 style="margin:0">قالب پیام</h2><span class="fmt-mode-status" id="fmtModeStatus">همه خاموش</span></div>
-      <p class="small">هر قالب کلید روشن/خاموش خودش را دارد. هرکدام را روشن کنی، پیام‌هایت در <b>همه‌ی چت‌ها</b> — گروه، کانال و پیوی — با همان قالب ارسال می‌شود تا وقتی خاموشش کنی. فقط یک قالب در هر لحظه فعال است؛ روشن‌کردن قالب تازه، قبلی را خاموش می‌کند.</p>
-      <div class="fmt-toggle-list" id="fmtToolbar">
-        <div class="fmt-toggle-row" data-fmt-row="quote"><div class="fmt-toggle-text"><b>❝ نقل‌قول</b><span class="fmt-state" data-fmt-state="quote">خاموش</span></div><label class="switch fmt-switch"><input type="checkbox" role="switch" aria-checked="false" aria-label="روشن یا خاموش کردن قالب ❝ نقل‌قول" data-fmt-toggle="quote"><span class="slider"></span></label></div>
-        <div class="fmt-toggle-row" data-fmt-row="spoiler"><div class="fmt-toggle-text"><b>اسپویلر</b><span class="fmt-state" data-fmt-state="spoiler">خاموش</span></div><label class="switch fmt-switch"><input type="checkbox" role="switch" aria-checked="false" aria-label="روشن یا خاموش کردن قالب اسپویلر" data-fmt-toggle="spoiler"><span class="slider"></span></label></div>
-        <div class="fmt-toggle-row" data-fmt-row="mono"><div class="fmt-toggle-text"><b>مونواسپیس</b><span class="fmt-state" data-fmt-state="mono">خاموش</span></div><label class="switch fmt-switch"><input type="checkbox" role="switch" aria-checked="false" aria-label="روشن یا خاموش کردن قالب مونواسپیس" data-fmt-toggle="mono"><span class="slider"></span></label></div>
-        <div class="fmt-toggle-row" data-fmt-row="italic"><div class="fmt-toggle-text"><b><i>ایتالیک</i></b><span class="fmt-state" data-fmt-state="italic">خاموش</span></div><label class="switch fmt-switch"><input type="checkbox" role="switch" aria-checked="false" aria-label="روشن یا خاموش کردن قالب ایتالیک" data-fmt-toggle="italic"><span class="slider"></span></label></div>
-        <div class="fmt-toggle-row" data-fmt-row="bold"><div class="fmt-toggle-text"><b><b>بولد</b></b><span class="fmt-state" data-fmt-state="bold">خاموش</span></div><label class="switch fmt-switch"><input type="checkbox" role="switch" aria-checked="false" aria-label="روشن یا خاموش کردن قالب بولد" data-fmt-toggle="bold"><span class="slider"></span></label></div>
-        <div class="fmt-toggle-row" data-fmt-row="underline"><div class="fmt-toggle-text"><b><u>زیرخط</u></b><span class="fmt-state" data-fmt-state="underline">خاموش</span></div><label class="switch fmt-switch"><input type="checkbox" role="switch" aria-checked="false" aria-label="روشن یا خاموش کردن قالب زیرخط" data-fmt-toggle="underline"><span class="slider"></span></label></div>
-        <div class="fmt-toggle-row" data-fmt-row="strike"><div class="fmt-toggle-text"><b><s>خط‌خورده</s></b><span class="fmt-state" data-fmt-state="strike">خاموش</span></div><label class="switch fmt-switch"><input type="checkbox" role="switch" aria-checked="false" aria-label="روشن یا خاموش کردن قالب خط‌خورده" data-fmt-toggle="strike"><span class="slider"></span></label></div>
-      </div>
-      <div class="row" style="margin-top:10px">
-        <button class="btn btn-dark" id="btnClearFmt" type="button">همه قالب‌ها خاموش</button>
-      </div>
-      <p class="small">همین وضعیت بین مینی‌اپ، دکمه‌ی پنل و دستور مشترک و ماندگار است: <code>.قالب بولد</code> ، <code>.قالب نقل‌قول</code> ، <code>.بولد روشن</code> ، <code>.بولد خاموش</code> ، <code>.قالب خاموش</code> — برای یک پیام تنها: <code>.بولد سلام</code></p>
-    </div>
-    <div class="card" id="presenceCard">
-      <h2>حالت حضور</h2>
-      <p class="small">همیشه آنلاین یعنی حتی وقتی آفلاینی آنلاین دیده می‌شوی؛ همیشه آفلاین یعنی حتی وقتی آنلاینی آفلاین دیده می‌شوی. دو حالت هم‌زمان روشن نمی‌شوند.</p>
-      <div class="fmt-toggle-row"><div class="fmt-toggle-text"><b>🟢 همیشه آنلاین</b><span class="fmt-state" id="presenceOnlineState">خاموش</span></div><label class="switch fmt-switch"><input type="checkbox" role="switch" id="presenceOnlineToggle"><span class="slider"></span></label></div>
-      <div class="fmt-toggle-row"><div class="fmt-toggle-text"><b>⚪ همیشه آفلاین</b><span class="fmt-state" id="presenceOfflineState">خاموش</span></div><label class="switch fmt-switch"><input type="checkbox" role="switch" id="presenceOfflineToggle"><span class="slider"></span></label></div>
-      <p class="small muted">دستور: <code>.آنلاین همیشه روشن</code> · <code>.آفلاین همیشه روشن</code> · <code>.حضور عادی</code> — از دکمه پنل هم همین وضعیت عوض می‌شود.</p>
-    </div>
-    <div class="card" id="copyCard">
-      <h2>📥 کپی محتوا از لینک</h2>
-      <p class="small">لینک پست کانال خصوصی یا عکس/ویدیو/ویس تایم‌دار را وارد و تایید کن؛ کپی به پیوی رباتت می‌آید. فقط محتوایی که اکانت سلف خودت از قبل به آن دسترسی دارد (عضو کانال باشی).</p>
-      <div class="field"><input class="input ltr" id="copyLink" dir="ltr" placeholder="https://t.me/c/123456/78"></div>
-      <div class="row"><button class="btn btn-blue" id="btnCopyConfirm" type="button">تایید و کپی</button><button class="btn btn-dark btn-sm" id="btnCopyRefresh" type="button">وضعیت‌ها</button></div>
-      <div id="copyList" style="margin-top:10px"></div>
-      <p class="small muted">دستور: <code>.کپی لینک</code> یا <code>.فوروارد لینک</code></p>
-    </div>
-    <div class="card" id="deleteMyCard">
-      <h2>🗑 حذف پیام‌هام</h2>
-      <p class="small">آیدی عددی یا یوزرنیم <b>گروه یا چت خصوصی</b> را وارد کن و انتخاب کن چند تا از پیام‌های <b>خودت</b> در آن چت حذف شود. پیش‌فرض: <b>همه‌ی پیام‌هام</b> در همان چت. فقط پیام‌های خودت حذف می‌شود، نه دیگران؛ حذف <b>برگشت ندارد</b>.</p>
-      <div class="field"><label>آیدی عددی یا یوزرنیم چت</label><input class="input ltr" id="deleteMyChat" dir="ltr" placeholder="@group یا -1001234567890"></div>
-      <div class="field"><label>چند پیامم حذف شود؟</label>
-        <select class="input" id="deleteMyCount">
-          <option value="all" selected>همه‌ی پیام‌هام در این چت (پیش‌فرض)</option>
-          <option value="10">آخرین ۱۰ پیامم</option>
-          <option value="50">آخرین ۵۰ پیامم</option>
-          <option value="100">آخرین ۱۰۰ پیامم</option>
-          <option value="500">آخرین ۵۰۰ پیامم</option>
-          <option value="1000">آخرین ۱۰۰۰ پیامم</option>
-          <option value="custom">عدد دلخواه…</option>
-        </select></div>
-      <div class="field hidden" id="deleteMyCustomWrap"><label>عدد دلخواه (۱ تا ۱۰۰۰)</label><input class="input" id="deleteMyCustom" type="number" inputmode="numeric" min="1" max="1000" placeholder="مثلاً 25"></div>
-      <div class="row"><button class="btn btn-blue" id="btnDeleteMy" type="button">🗑 حذف پیام‌هام</button><button class="btn btn-dark btn-sm" id="btnDeleteMyRefresh" type="button">وضعیت‌ها</button></div>
-      <div id="deleteMyList" style="margin-top:10px"></div>
-      <p class="small muted">دستور در همان گروه: <code>.حذف پیام هام</code> همه را حذف می‌کند؛ <code>.حذف پیام هام 10</code> فقط آخرین ۱۰ تا را. از دکمه پنل ربات هم همین بخش هست.</p>
-    </div>
-    <div class="card" id="trackerCard">
-      <div class="row between"><h2 style="margin:0">🕵️ ضد حذف و ادیت پیوی</h2><label class="switch fmt-switch"><input type="checkbox" role="switch" id="trackerToggle"><span class="slider"></span></label></div>
-      <p class="small">وقتی طرف مقابل در پیوی پیامش را حذف یا ادیت کند، نسخه قبلی اینجا در لاگ و در پیوی ربات می‌آید. فقط پیام‌های بعد از روشن‌کردن ذخیره می‌شوند؛ چت‌های سایلنت مستثنا هستند. وضعیت: <b id="trackerState">خاموش</b></p>
-      <div class="row"><button class="btn btn-dark btn-sm" id="btnTrackerRefresh" type="button">به‌روزرسانی لاگ</button><button class="btn btn-dark btn-sm" id="btnTrackerClear" type="button">پاک کردن لاگ</button></div>
-      <div id="trackerLog" style="margin-top:10px"><div class="empty">لاگی نیست.</div></div>
-      <p class="small muted">دستور: <code>.ردیاب روشن</code> · <code>.ردیاب خاموش</code></p>
-    </div>
-    <div class="card" id="replyTextsCard">
-      <h2>📝 متن‌های پاسخ دشمن و دوست</h2>
-      <p class="small">متن‌ها را خودت می‌نویسی و اضافه/حذف می‌کنی؛ هیچ متن آماده‌ای در ربات نیست. وقتی دشمن یا دوست پیام بفرستد، یکی از متن‌های لیستش برایش می‌رود. پاسخ‌ها محدودیت نرخ دارند (۸ ثانیه فاصله، حداکثر ۲۰ در ساعت) تا اکانتت بن نشود. اگر لیست دشمن خالی باشد پاسخ خنثی پیش‌فرض می‌رود؛ دوست فقط با متن خودت جواب می‌گیرد.</p>
-      <div class="row"><button class="btn btn-blue btn-sm" id="rtTabEnemy" type="button">متن‌های دشمن</button><button class="btn btn-dark btn-sm" id="rtTabFriend" type="button">متن‌های دوست</button></div>
-      <div id="replyTextsList" style="margin-top:10px"></div>
-      <div class="field" style="margin-top:10px"><input class="input" id="replyTextInput" placeholder="متن پاسخ تازه را بنویس…" maxlength="500"></div>
-      <button class="btn btn-blue" id="btnReplyTextAdd" type="button">افزودن متن</button>
-      <p class="small muted">دستور: <code>.متن دشمن افزودن متن</code> · <code>.متن دوست لیست</code> · <code>.متن دشمن حذف 1</code></p>
-    </div>
-    <div class="card" id="kwReplyCard">
-      <div class="row between"><h2 style="margin:0">💬 پاسخ خودکار کلمه‌ای</h2><label class="switch fmt-switch"><input type="checkbox" role="switch" id="kwReplyToggle"><span class="slider"></span></label></div>
-      <p class="small">قانون «کلمه ← پاسخ» بساز؛ هر پیام ورودی که آن کلمه را داشته باشد، خودکار همان پاسخ را می‌گیرد. محدودیت نرخ: ۸ ثانیه فاصله و حداکثر ۲۰ پاسخ در ساعت برای هر نفر (ضد بن). وضعیت: <b id="kwReplyState">روشن</b></p>
-      <div id="kwReplyList" style="margin-top:10px"></div>
-      <div class="field" style="margin-top:10px"><label>کلمه کلیدی</label><input class="input" id="kwReplyKeyword" placeholder="مثلاً سلام" maxlength="100"></div>
-      <div class="field"><label>متن پاسخ</label><input class="input" id="kwReplyText" placeholder="مثلاً سلام عزیز، خوبی؟" maxlength="1000"></div>
-      <button class="btn btn-blue" id="btnKwReplyAdd" type="button">افزودن قانون</button>
-      <p class="small muted">دستور: <code>.پاسخ کلمه‌ای افزودن سلام = سلام عزیز</code> · از دکمه پنل ربات هم همین بخش هست.</p>
-    </div>
-    <div class="card" id="scheduledCard">
-      <h2>⏰ پیام زمان‌بندی‌شده</h2>
-      <p class="small">پیام سر وقت با سلف خودت ارسال می‌شود؛ منطقه زمانی را کابل (افغانستان) یا تهران (ایران) انتخاب کن.</p>
-      <div class="field"><label>آیدی عددی یا یوزرنیم چت</label><input class="input ltr" id="schedChat" dir="ltr" placeholder="@group یا -1001234567890"></div>
-      <div class="field"><label>متن پیام</label><textarea class="input" id="schedText" placeholder="متن پیام زمان‌بندی‌شده…"></textarea></div>
-      <div class="field"><label>تاریخ و ساعت</label><input class="input ltr" id="schedWhen" type="datetime-local" dir="ltr"></div>
-      <div class="field"><label>منطقه زمانی</label>
-        <select class="input" id="schedTz">
-          <option value="tehran" selected>🇮🇷 تهران (ایران)</option>
-          <option value="kabul">🇦🇫 کابل (افغانستان)</option>
-        </select></div>
-      <div class="row"><button class="btn btn-blue" id="btnSchedAdd" type="button">زمان‌بندی کن</button><button class="btn btn-dark btn-sm" id="btnSchedRefresh" type="button">وضعیت‌ها</button></div>
-      <div id="schedList" style="margin-top:10px"></div>
-      <p class="small muted">دستور: <code>.پیام زمان‌بندی افزودن @group 2026-12-12 21:30 تهران متن پیام</code></p>
-    </div>
-    <div class="card" id="storySaveCard">
-      <h2>📸 ذخیره استوری و عکس پروفایل</h2>
-      <p class="small">یوزرنیم یا آیدی عددی کاربر را وارد کن؛ استوری‌ها و عکس‌های پروفایلش (فقط آن‌هایی که اکانت خودت می‌بیند) ذخیره و به پیوی رباتت می‌آید و این‌جا هم قابل دیدن است. اگر دسترسی نباشد خطای واضح می‌آید.</p>
-      <div class="field"><input class="input ltr" id="storyTarget" dir="ltr" placeholder="@user یا 123456789"></div>
-      <div class="field"><label>چه چیزی ذخیره شود؟</label>
-        <select class="input" id="storyWant">
-          <option value="both" selected>استوری + عکس پروفایل</option>
-          <option value="story">فقط استوری</option>
-          <option value="profile">فقط عکس پروفایل</option>
-        </select></div>
-      <div class="row"><button class="btn btn-blue" id="btnStorySave" type="button">ذخیره کن</button><button class="btn btn-dark btn-sm" id="btnStoryRefresh" type="button">وضعیت‌ها</button></div>
-      <div id="storySaveList" style="margin-top:10px"></div>
-      <div id="storySaveViewer" style="margin-top:10px"></div>
-      <p class="small muted">دستور: <code>.ذخیره استوری @user</code> · <code>.ذخیره عکس پروفایل @user</code></p>
-    </div>
-    <div class="card" id="groupStatsCard">
-      <h2>📊 آمار گروه و اعضای فعال</h2>
-      <p class="small">آیدی یا یوزرنیم گروه و بازه‌ی روز را بده؛ مجموع پیام‌ها، اعضای فعال و رتبه‌بندی فعال‌ترین اعضا این‌جا می‌آید.</p>
-      <div class="field"><label>آیدی عددی یا یوزرنیم گروه</label><input class="input ltr" id="gstatsChat" dir="ltr" placeholder="@group یا -1001234567890"></div>
-      <div class="field"><label>بازه (روز)</label>
-        <select class="input" id="gstatsDays">
-          <option value="1">۱ روز</option>
-          <option value="7" selected>۷ روز</option>
-          <option value="30">۳۰ روز</option>
-          <option value="90">۹۰ روز</option>
-        </select></div>
-      <div class="row"><button class="btn btn-blue" id="btnGstats" type="button">گرفتن آمار</button><button class="btn btn-dark btn-sm" id="btnGstatsRefresh" type="button">نتیجه‌ها</button></div>
-      <div id="gstatsList" style="margin-top:10px"></div>
-      <p class="small muted">دستور در همان گروه: <code>.آمار گروه</code> · <code>.آمار گروه @group 30</code></p>
-    </div>
-    <div class="card" id="settingsBackupCard">
-      <div class="row between"><h2 style="margin:0">💾 بکاپ خودکار تنظیمات</h2><label class="switch fmt-switch"><input type="checkbox" role="switch" id="backupToggle"><span class="slider"></span></label></div>
-      <p class="small">از همه‌ی تنظیمات سلف‌ات دوره‌ای بکاپ گرفته می‌شود؛ سشن، توکن و رمز داخل بکاپ نیستند. بازیابی با تایید انجام می‌شود. وضعیت: <b id="backupState">روشن</b></p>
-      <div class="field"><label>دوره بکاپ خودکار</label>
-        <select class="input" id="backupInterval">
-          <option value="6">هر ۶ ساعت</option>
-          <option value="12">هر ۱۲ ساعت</option>
-          <option value="24" selected>هر ۲۴ ساعت (روزانه)</option>
-          <option value="72">هر ۳ روز</option>
-          <option value="168">هر هفته</option>
-        </select></div>
-      <div class="row"><button class="btn btn-blue" id="btnBackupNow" type="button">بکاپ همین حالا</button><button class="btn btn-dark btn-sm" id="btnBackupRefresh" type="button">لیست بکاپ‌ها</button></div>
-      <div id="backupList" style="margin-top:10px"></div>
-      <p class="small muted">دستور: <code>.بکاپ تنظیمات</code> · <code>.بکاپ تنظیمات لیست</code> · <code>.بکاپ تنظیمات بازیابی 1 تایید</code></p>
-    </div>
-    <div class="card" id="offlineReplyCard">
-      <div class="row between"><h2 style="margin:0">🌙 پاسخ خودکار آفلاین</h2><label class="switch fmt-switch"><input type="checkbox" role="switch" id="offlineToggle"><span class="slider"></span></label></div>
-      <p class="small">وقتی آفلاین باشی یا مدتی فعالیتی نداری، به پیام‌های پیوی خودکار یک پاسخ می‌رود؛ هر نفر حداکثر یکی در هر چند ساعت تا اسپم نشود. به ربات‌ها و دستورها جواب نمی‌دهد. وضعیت: <b id="offlineState">خاموش</b></p>
-      <div class="field"><label>فاصله پاسخ برای هر نفر (ساعت)</label>
-        <select class="input" id="offlineCooldown">
-          <option value="1">۱ ساعت</option>
-          <option value="3">۳ ساعت</option>
-          <option value="6" selected>۶ ساعت</option>
-          <option value="12">۱۲ ساعت</option>
-          <option value="24">۲۴ ساعت</option>
-        </select></div>
-      <div class="field"><label>آفلاین یعنی چند دقیقه بی‌فعالیتی؟</label>
-        <select class="input" id="offlineIdle">
-          <option value="5">۵ دقیقه</option>
-          <option value="15" selected>۱۵ دقیقه</option>
-          <option value="30">۳۰ دقیقه</option>
-          <option value="60">۱ ساعت</option>
-        </select></div>
-      <div id="offlineTextsList" style="margin-top:10px"></div>
-      <div class="field" style="margin-top:10px"><input class="input" id="offlineTextInput" placeholder="متن پاسخ آفلاین تازه…" maxlength="1000"></div>
-      <button class="btn btn-blue" id="btnOfflineTextAdd" type="button">افزودن متن</button>
-      <p class="small muted">دستور: <code>.پاسخ آفلاین روشن</code> · <code>.پاسخ آفلاین افزودن متن</code> · <code>.پاسخ آفلاین فاصله 6</code></p>
-    </div>
-    <div id="chatList"><div class="empty">در حال بارگذاری چت‌ها…</div></div>
-    <div class="card hidden" id="chatDetail">
-      <div class="row between"><h2 id="chatDetailTitle" style="margin:0">چت</h2><button class="btn btn-dark btn-sm" id="btnCloseChat" type="button">✕ بستن</button></div>
-      <div id="chatMessages" style="margin-top:12px"></div>
-      <div class="field"><textarea class="input" id="msgInput" placeholder="پیام را بنویسید…"></textarea></div>
-      <div class="row" style="margin-top:10px">
-        <button class="btn btn-blue" id="btnSendMsg" type="button">ارسال</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- ===== اعلان‌ها / زنگوله ===== -->
-  <section class="page" id="page-notifications" data-title="اعلان‌ها">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>اعلان‌ها</h1></div>
-    <div class="card">
-      <h2>🎁 کدهای هدیه فعال</h2>
-      <p class="muted">کد ردیم اشتراک را همین‌جا فعال کن؛ روی کد بزن تا وارد شود.</p>
-      <div id="notifCodes"><div class="empty">در حال بررسی کدهای هدیه…</div></div>
-      <div class="row" style="margin-top:10px">
-        <input class="input" id="notifRedeemInput" type="text" dir="ltr" placeholder="کد هدیه" autocomplete="off" style="flex:1">
-        <button class="btn btn-green btn-sm" id="btnNotifRedeem" type="button">فعال کردن</button>
-      </div>
-    </div>
-    <div class="card">
-      <h2>🔔 تازه‌ها</h2>
-      <div id="notifList"><div class="empty">اعلان تازه‌ای نیست.</div></div>
-    </div>
-  </section>
-
-  <!-- ===== کیف پول ===== -->
-  <section class="page" id="page-wallet" data-title="کیف پول">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>کیف پول</h1></div>
-    <div class="card center">
-      <div class="muted small">موجودی فعلی (فقط نمایش و سابقه)</div>
-      <div style="font-size:34px;font-weight:900" id="walletBalance">—</div>
-      <div class="muted small" id="walletCurrency">تومان</div>
-      <div class="row" style="justify-content:center;margin-top:12px">
-        <button class="btn btn-dark" id="btnWalletRefresh" type="button">به‌روزرسانی</button>
-      </div>
-    </div>
-    <div class="card"><h2>خرید اشتراک با تتر (USDT)</h2>
-      <p class="small muted">پرداخت فقط با ارز دیجیتال است؛ کارت‌به‌کارت و درگاه ریالی وجود ندارد. پلن و شبکه را انتخاب کن تا فاکتور با مبلغ دقیق یکتا ساخته شود؛ بعد از واریز، اشتراک خودکار فعال می‌شود.</p>
-      <div id="cryptoPlans"><div class="empty">در حال بارگذاری پلن‌ها…</div></div>
-      <div class="field"><label>شبکه تتر</label>
-        <select class="input" id="cryptoNetwork"></select>
-      </div>
-      <div id="cryptoInvoice"></div>
-      <h3 style="margin-top:14px">فاکتورهای کریپتویی من</h3>
-      <div id="cryptoInvoices"><div class="empty">در حال بارگذاری…</div></div>
-    </div>
-    <div class="card">
-      <h2>🎁 کد هدیه / ردیم اشتراک</h2>
-      <div id="redeemAvailable"><div class="empty">در حال بررسی کدهای فعال…</div></div>
-      <div class="row" style="margin-top:10px">
-        <input class="input" id="redeemInput" type="text" dir="ltr" placeholder="کد هدیه" autocomplete="off" style="flex:1">
-        <button class="btn btn-green btn-sm" id="btnRedeem" type="button">فعال کردن اشتراک</button>
-      </div>
-      <div id="redeemHistory" style="margin-top:10px"></div>
-    </div>
-    <div class="card"><h2>تراکنش‌ها</h2><div id="walletTx"><div class="empty">در حال بارگذاری…</div></div></div>
-  </section>
-
-  <!-- ===== سفارش‌ها ===== -->
-  <section class="page" id="page-orders" data-title="سفارش‌ها">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>سفارش‌ها</h1></div>
-    <div id="ordersList"><div class="empty">در حال بارگذاری سفارش‌ها…</div></div>
-  </section>
-
-  <!-- ===== بازار ===== -->
-  <section class="page" id="page-market" data-title="بازار">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>بازار</h1></div>
-    <div class="row" style="margin-bottom:12px"><button class="btn btn-blue btn-sm" id="btnMarketRefresh" type="button">به‌روزرسانی قیمت‌ها</button><span class="muted small" id="marketUpdated">—</span></div>
-    <div class="card converter-card">
-      <h2>مبدل ارز</h2>
-      <p class="small muted">دلار ↔ افغانی ↔ تومان و ارزهای دیجیتال — همه‌ی جهت‌ها، با نرخ زنده.</p>
-      <div class="conv-grid">
-        <div class="field"><label>مبلغ</label>
-          <input class="input conv-amount" id="fxAmount" type="number" inputmode="decimal" value="100" dir="ltr"></div>
-        <div class="field"><label>از</label><select class="input" id="fxFrom"></select></div>
-        <button class="btn btn-blue conv-swap" id="fxSwap" type="button" title="جابه‌جایی">⇅</button>
-        <div class="field"><label>به</label><select class="input" id="fxTo"></select></div>
-      </div>
-      <div class="conv-chips" id="fxChips"></div>
-      <div class="fx-result" id="fxResult">در حال دریافت نرخ‌ها…</div>
-      <div class="fx-triple" id="fxTriple"></div>
-      <p class="small muted" id="fxRateLine"></p>
-    </div>
-    <div id="marketFavs"></div>
-    <div id="marketList"><div class="empty">در حال بارگذاری قیمت‌ها…</div></div>
-    <div class="card"><h2>نرخ ارزها (فیات)</h2><div id="fiatList"><div class="empty">در حال بارگذاری نرخ ارز…</div></div>
-      <p class="small muted">قیمت هر واحد ارز به تومان — دلار، یورو، پوند، درهم، لیر، افغانی و بقیه.</p></div>
-  </section>
-
-  <!-- ===== ابزارهای بیشتر: آب‌وهوا، هشدار قیمت، علاقه‌مندی، مبدل، ماشین‌حساب، تقویم ===== -->
-  <section class="page" id="page-extras" data-title="ابزارهای بیشتر">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>ابزارهای بیشتر</h1></div>
-
-    <div class="card"><h2>آب‌وهوا</h2>
-      <div class="search-box"><span class="s-ic"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/></svg></span><input class="input" id="weatherSearch" placeholder="جستجوی شهر… مثلاً هرات، مشهد، دبی"></div>
-      <div id="weatherResults"></div>
-      <div class="row" style="margin:10px 0">
-        <button class="btn btn-blue btn-sm" id="btnWeatherLoc" type="button">آب‌وهوای منطقه‌ی من</button>
-        <span class="muted small" id="weatherLocNote">با اجازه‌ی شما، لوکیشن گرفته می‌شود.</span>
-      </div>
-      <div id="weatherMine"></div>
-      <div class="weather-grid" id="weatherGrid"><div class="empty">در حال بارگذاری آب‌وهوا…</div></div>
-    </div>
-
-    <div class="card ip-card"><h2>تست آی‌پی تمیز</h2>
-      <p class="small muted">آی‌پی شما، کشور، شهر، منطقه، زیپ‌کد، آدرس و تمیز بودن آی‌پی.</p>
-      <div id="ipTestBody"><div class="empty">برای دیدن اطلاعات آی‌پی، دکمه‌ی زیر را بزنید.</div></div>
-      <button class="btn btn-blue btn-big" id="btnIpTest" type="button" style="margin-top:10px">تست آی‌پی من</button>
-    </div>
-
-    <div class="card"><h2>هشدار قیمت</h2>
-      <div class="field"><label>ارز</label>
-        <select class="input" id="alertSymbol">
-          <option value="BTC">BTC — بیت‌کوین</option><option value="ETH">ETH — اتریوم</option>
-          <option value="USDT">USDT — تتر</option><option value="TON">TON — تون</option>
-          <option value="TRX">TRX — ترون</option><option value="SOL">SOL — سولانا</option>
-          <option value="BNB">BNB — بی‌ان‌بی</option><option value="DOGE">DOGE — دوج‌کوین</option>
-          <option value="XRP">XRP — ریپل</option><option value="LTC">LTC — لایت‌کوین</option>
-          <option value="NOT">NOT — نات‌کوین</option>
-        </select></div>
-      <div class="row">
-        <div class="field" style="flex:1"><label>قیمت هدف (دلار)</label>
-          <input class="input" id="alertTarget" type="number" inputmode="decimal" placeholder="مثلاً 100000" dir="ltr"></div>
-        <div class="field" style="flex:1"><label>شرط</label>
-          <select class="input" id="alertDir">
-            <option value="above">بالاتر رفت از</option>
-            <option value="below">پایین‌تر آمد از</option>
-          </select></div>
-      </div>
-      <button class="btn btn-blue btn-big" id="btnAddAlert" type="button">ثبت هشدار</button>
-      <div id="alertsList" style="margin-top:12px"><div class="empty">هشداری ثبت نشده است.</div></div>
-    </div>
-
-    <div class="card"><h2>علاقه‌مندی‌ها</h2>
-      <div id="favList"><div class="empty">هنوز ارزی را ستاره‌دار نکرده‌اید — در بازار روی ستاره‌ی هر ارز بزنید.</div></div>
-    </div>
-
-    <div class="card"><h2>مبدل واحد</h2>
-      <div class="field"><label>دسته</label>
-        <select class="input" id="convCat">
-          <option value="length">طول</option><option value="weight">وزن</option>
-          <option value="temp">دما</option><option value="volume">حجم</option>
-        </select></div>
-      <div class="row">
-        <div class="field" style="flex:1"><label>از</label><select class="input" id="convFrom"></select></div>
-        <div class="field" style="flex:1"><label>به</label><select class="input" id="convTo"></select></div>
-      </div>
-      <div class="field"><label>مقدار</label>
-        <input class="input" id="convInput" type="number" inputmode="decimal" placeholder="مثلاً 100" dir="ltr"></div>
-      <div class="conv-result" id="convResult">—</div>
-    </div>
-
-    <div class="card calc-card"><div class="row between"><h2 style="margin:0">ماشین‌حساب</h2><button class="btn btn-dark btn-sm" id="btnCalcHistory" type="button" aria-expanded="true">تاریخچه</button></div>
-      <div class="calc-history" id="calcHistory" dir="ltr" aria-label="تاریخچه محاسبه‌ها"></div>
-      <div class="calc-expr" id="calcExpr" dir="ltr" aria-live="polite"></div>
-      <div class="calc-display" id="calcDisplay" dir="ltr">0</div>
-      <div class="calc-grid" id="calcGrid"></div>
-      <button class="btn btn-dark btn-sm calc-clear-history hidden" id="btnCalcClearHistory" type="button">پاک کردن تاریخچه</button>
-    </div>
-
-    <div class="card"><h2>تقویم و رویدادها</h2>
-      <div class="cal-head">
-        <button class="btn btn-dark btn-sm" id="calPrev" type="button">‹ ماه قبل</button>
-        <b id="calTitle">—</b>
-        <button class="btn btn-dark btn-sm" id="calNext" type="button">ماه بعد ›</button>
-      </div>
-      <div class="cal-grid" id="calGrid"></div>
-      <div class="field" style="margin-top:12px"><label>رویداد جدید (روز را از تقویم انتخاب کنید)</label>
-        <div class="row">
-          <input class="input" id="eventTitle" placeholder="عنوان رویداد…" style="flex:1">
-          <button class="btn btn-blue btn-sm" id="btnAddEvent" type="button">افزودن</button>
-        </div>
-        <p class="small muted" id="eventDayLabel">روز انتخاب‌شده: امروز</p>
-      </div>
-      <div id="eventsList"><div class="empty">رویدادی ثبت نشده است.</div></div>
-    </div>
-  </section>
-
-  <!-- ===== راهنما ===== -->
-  <section class="page" id="page-help" data-title="راهنما">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>راهنما</h1></div>
-    <div class="search-box"><span class="s-ic"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/></svg></span><input class="input" id="helpSearch" placeholder="جستجو در دستورها… مثلاً پنل، طلا، حذف"></div>
-    <p class="muted small"><span id="helpCount">در حال بارگذاری راهنما…</span> — همه دستورها با نقطه «.» شروع می‌شوند. روی هر مورد بزنید تا دستورش را ببینید.</p>
-    <div id="helpList"></div>
-  </section>
-
-  <!-- ===== استودیو تم ===== -->
-  <section class="page" id="page-theme" data-title="استودیو تم">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>استودیو تم</h1></div>
-    <div class="card">
-      <h2>تم آماده</h2>
-      <div class="theme-preset">
-        <button class="preset dark sel" type="button" data-theme="dark">🌑 شیشه‌ای تیره</button>
-        <button class="preset turquoise" type="button" data-theme="turquoise">💎 CiaNet فیروزه‌ای</button>
-        <button class="preset gold" type="button" data-theme="gold">🥇 طلایی</button>
-        <button class="preset purple" type="button" data-theme="purple">💜 بنفش</button>
-      </div>
-      <p class="small">با انتخاب تم، پیش‌نمایش زنده روی همین صفحه اعمال می‌شود؛ ذخیره فقط بعد از تایید انجام می‌شود.</p>
-    </div>
-    <div class="card">
-      <h2>دکمه‌های منو</h2>
-      <p class="small">رنگ، متن، ایموجی، ترتیب و نمایش هر دکمه را تغییر دهید. تغییرات بدون تغییر سورس اعمال می‌شوند.</p>
-      <div id="themeBtnList"></div>
-      <div class="row"><button class="btn btn-blue" id="btnAddThemeBtn" type="button">افزودن دکمه جدید</button></div>
-    </div>
-    <div class="card">
-      <h2>پیش‌نمایش زنده</h2>
-      <div class="menu-grid" id="themePreview"></div>
-    </div>
-    <div class="row">
-      <button class="btn btn-blue btn-big" id="btnSaveTheme" type="button">ذخیره تم</button>
-      <button class="btn btn-dark btn-big" id="btnResetTheme" type="button" style="flex:1">بازنشانی</button>
-    </div>
-  </section>
-
-  <!-- ===== پشتیبانی ===== -->
-  <section class="page" id="page-support" data-title="پشتیبانی">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>پشتیبانی</h1></div>
-    <div class="card center">
-      <img src="./assets/cianet-logo.png" alt="CiaNet Self" style="width:72px;height:72px;border-radius:20px;object-fit:cover;border:1px solid rgba(255,255,255,.2)">
-      <h2>پشتیبانی سیا‌نت سلف</h2>
-      <p>اگر سوالی دارید یا مشکلی پیش آمده، از دکمه زیر با پشتیبانی در ارتباط باشید. پاسخ‌گویی در اسرع وقت انجام می‌شود.</p>
-      <a class="btn btn-blue btn-big" href="https://t.me/sadiq_AFG1" target="_blank" rel="noopener">ارتباط با پشتیبانی</a>
-      <button class="btn btn-dark btn-big" type="button" data-goto="tickets" style="margin-top:10px">تیکت‌ها</button>
-      <p class="small" style="margin-top:10px">کانال رسمی: <a href="https://t.me/CiaNet_Self" target="_blank" rel="noopener">@CiaNet_Self</a></p>
-    </div>
-    <div class="card">
-      <h2>سوالات پرتکرار</h2>
-      <div class="cmd-row"><b>سلف لاگین نمی‌شود؟</b><div class="ex">شماره را با کد کشور وارد کنید، کد تلگرام را بزنید و اگر رمز دومرحله‌ای دارید آن را هم وارد کنید.</div></div>
-      <div class="cmd-row"><b>پنل در گروه کار نمی‌کند؟</b><div class="ex">در گروه <code>.پنل</code> بنویسید؛ پنل به‌صورت خصوصی برای شما ارسال می‌شود، نه در گروه.</div></div>
-      <div class="cmd-row"><b>اشتراکم تمام شده؟</b><div class="ex">از بخش کیف پول شارژ کنید و از سفارش‌ها تمدید را بزنید، یا با پشتیبانی در ارتباط باشید.</div></div>
-    </div>
-  </section>
-
-  <!-- ===== تیکت‌ها ===== -->
-  <section class="page" id="page-tickets" data-title="تیکت‌ها">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>تیکت‌ها</h1></div>
-    <div class="role-switch" id="ticketTabs">
-      <button type="button" data-ttab="list" class="active">تیکت‌ها</button>
-      <button type="button" data-ttab="messages">پیام‌ها</button>
-    </div>
-    <div id="ticketListView" style="margin-top:12px">
-      <div class="card">
-        <h2>تیکت جدید</h2>
-        <div class="field"><label>موضوع</label><input class="input" id="tkSubject" placeholder="مثلاً مشکل در شارژ کیف پول"></div>
-        <div class="row" style="margin:8px 0"><label class="btn btn-dark btn-sm" for="tkPhoto">📷 افزودن عکس به تیکت</label><input type="file" id="tkPhoto" accept="image/*" class="hidden"><span class="muted small" id="tkPhotoName"></span></div>
-        <div id="tkPhotoPreview" class="ticket-photo-preview"></div>
-        <div class="field"><label>پیام</label><textarea class="input" id="tkMessage" placeholder="مشکل خود را بنویسید…"></textarea></div>
-        <button class="btn btn-blue btn-big" id="btnTkSend" type="button">ارسال تیکت</button>
-        <p class="small" id="tkFormNote">پاسخ پشتیبانی همین‌جا در تب پیام‌ها می‌آید. در ربات هم با دستور <code>.تیکت</code> می‌توانید تیکت بفرستید.</p>
-      </div>
-      <div id="ticketList"><div class="empty">در حال بارگذاری تیکت‌ها…</div></div>
-    </div>
-    <div id="ticketThreadView" class="hidden" style="margin-top:12px">
-      <div class="card">
-        <div class="row between"><h2 id="tkThreadTitle" style="margin:0">تیکت</h2><button class="btn btn-dark btn-sm" id="btnTkBack" type="button">بازگشت به لیست</button></div>
-        <div id="tkThread" style="margin-top:12px"></div>
-        <div class="row" style="margin:8px 0"><label class="btn btn-dark btn-sm" for="tkReplyPhoto">📷 عکس پاسخ</label><input type="file" id="tkReplyPhoto" accept="image/*" class="hidden"><span class="muted small" id="tkReplyPhotoName"></span></div>
-        <div id="tkReplyPhotoPreview" class="ticket-photo-preview"></div>
-        <div class="field" style="margin-top:12px"><textarea class="input" id="tkReply" placeholder="پاسخ خود را بنویسید…"></textarea></div>
-        <div class="row">
-          <button class="btn btn-blue" id="btnTkReply" type="button" style="flex:1">ارسال پاسخ</button>
-          <button class="btn btn-dark hidden" id="btnTkClose" type="button">بستن تیکت</button>
-        </div>
-      </div>
-    </div>
-    <p class="muted small" style="text-align:center">راهنما: <a href="#" id="tkHelpLink">راهنمای تیکت و پشتیبانی</a></p>
-  </section>
-
-  <!-- ===== پنل ادمین ===== -->
-  <section class="page" id="page-admin" data-title="پنل ادمین">
-    <div class="page-head"><button class="btn btn-dark btn-sm back-btn" type="button">‹ بازگشت</button><h1>پنل ادمین</h1></div>
-    <div class="grid2" id="adminStats">
-      <div class="stat"><div class="n" id="stUsers">—</div><div class="l">کاربران</div></div>
-      <div class="stat"><div class="n" id="stAccounts">—</div><div class="l">اکانت‌های سلف</div></div>
-      <div class="stat"><div class="n" id="stRevenue">—</div><div class="l">درآمد</div></div>
-      <div class="stat"><div class="n" id="stTickets">—</div><div class="l">تیکت‌های باز</div></div>
-    </div>
-    <div class="card"><h2>کاربران ثبت‌شده</h2><p class="small" id="adminUsersCount">—</p>
-      <div class="search-box"><span class="s-ic"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/></svg></span><input class="input" id="adminUserSearch" placeholder="جستجو: نام، یوزرنیم، آیدی…"></div>
-      <div id="adminUsers"><div class="empty">در حال بارگذاری…</div></div></div>
-    <div class="card"><h2>اکانت‌ها</h2><div id="adminAccounts"><div class="empty">در حال بارگذاری…</div></div></div>
-    <div class="card"><h2>مالی</h2><div id="adminFinance"><div class="empty">در حال بارگذاری…</div></div></div>
-    <div class="card"><h2>کیف پول‌های تتر (دریافت)</h2>
-      <p class="small muted">فقط آدرس دریافت کیف پول خودت را وارد کن. هرگز کلید خصوصی یا عبارت بازیابی را وارد نکن — سیستم آن‌ها را نمی‌خواهد و ذخیره نمی‌کند.</p>
-      <div id="adminCryptoWallets"><div class="empty">در حال بارگذاری…</div></div>
-    </div>
-    <div class="card"><h2>قیمت‌ها (همه‌چیز)</h2>
-      <p class="small muted">قیمت پلن‌ها، ربات اختصاصی و تخفیف دسته‌جمعی — همان وضعیت مشترک پنل ربات؛ تغییر فوری روی فاکتورهای جدید اعمال می‌شود. قیمت USDT خالی یعنی تبدیل خودکار از تومان.</p>
-      <div id="adminPricing"><div class="empty">در حال بارگذاری…</div></div>
-    </div>
-    <div class="card"><h2>فاکتورهای کریپتویی</h2><div id="adminCryptoInvoices"><div class="empty">در حال بارگذاری…</div></div></div>
-    <div class="card"><h2>مدیریت کاربر</h2><div id="adminUserDetail"><div class="empty">از لیست کاربران «مدیریت» را بزن.</div></div></div>
-    <div class="card"><h2>سفارش‌ها و پرداخت‌های قدیمی</h2><div id="adminFinanceOrders"><div class="empty">در حال بارگذاری…</div></div></div>
-        <div class="card">
-      <h2>🎁 کدهای ردیم اشتراک</h2>
-      <p class="muted">کد اشتراک بساز؛ در زنگوله‌ی بالای مینی‌اپ کاربران دیده می‌شود و می‌توانی از ربات برای همه بفرستی.</p>
-      <div class="row"><input class="input" id="rdTitle" type="text" placeholder="عنوان (مثلاً هدیه نوروز)" style="flex:1"><input class="input" id="rdPlan" type="text" placeholder="نام پلن (اشتراک هدیه)" style="flex:1"></div>
-      <div class="row" style="margin-top:8px">
-        <input class="input" id="rdDays" type="number" min="1" max="3650" placeholder="روز اشتراک" style="flex:1">
-        <input class="input" id="rdMaxUses" type="number" min="1" placeholder="سقف استفاده" style="flex:1">
-        <input class="input" id="rdPerUser" type="number" min="1" placeholder="سقف هر کاربر" style="flex:1">
-        <input class="input" id="rdExpiry" type="number" min="0" placeholder="اعتبار کد (روز)" style="flex:1">
-      </div>
-      <div class="row" style="margin-top:8px">
-        <input class="input" id="rdCustom" type="text" dir="ltr" placeholder="کد دلخواه (اختیاری)" autocomplete="off" style="flex:1">
-      </div>
-      <textarea class="input" id="rdAnnounce" rows="2" placeholder="متن اعلان ربات (اختیاری)" style="margin-top:8px"></textarea>
-      <div class="kv"><span>نمایش در زنگوله کاربران</span><label class="switch"><input type="checkbox" id="rdBell" checked><span class="slider"></span></label></div>
-      <div class="kv"><span>ارسال فوری از ربات برای همه</span><label class="switch"><input type="checkbox" id="rdSendBot"><span class="slider"></span></label></div>
-      <button class="btn btn-green" id="btnAdminRedeemCreate" type="button" style="margin-top:10px">➕ ساخت کد ردیم</button>
-      <div id="adminRedeemList" style="margin-top:12px"></div>
-    </div>
-
-<div class="card"><h2>پیام همگانی</h2>
-      <div class="field"><textarea class="input" id="adminBroadcastText" placeholder="متن پیام برای همه کاربران…"></textarea></div>
-      <button class="btn btn-blue" id="btnAdminBroadcast" type="button">ارسال همگانی</button>
-      <div id="adminBroadcasts" style="margin-top:10px"></div>
-    </div>
-    <div class="card"><h2>تنظیمات و سوییچ‌های قابلیت</h2><div id="adminSettings"><div class="empty">در حال بارگذاری…</div></div></div>
-    <div class="card"><h2>کد تخفیف و لایسنس</h2><div id="adminDiscountsLicenses"><div class="empty">در حال بارگذاری…</div></div></div>
-    <div class="card"><h2>دکمه‌ها و تم</h2><p class="small muted">ویرایشگر دکمه‌های شیشه‌ای — همان وضعیت مشترک پنل ربات.</p>
-      <button class="btn btn-blue" id="btnAdminTheme" type="button">باز کردن استودیو تم</button></div>
-    <div class="card"><h2>تیکت‌ها</h2><div id="adminTickets"><div class="empty">در حال بارگذاری…</div></div></div>
-  </section>
-
-  <!-- ===== لاگین سلف ===== -->
-  <section class="page active" id="page-login" data-title="ورود سلف">
-    <div class="page-head"><h1>ورود سلف</h1></div>
-    <div class="card">
-      <p>سلف تو هنوز فعال نشده است. اول شماره‌ات را بفرست و تایید کن، کد تلگرام می‌آید و واردش می‌کنی؛ اگر رمز دو مرحله‌ای داری آن را هم وارد می‌کنی تا سلف فعال شود. تا فعال نشود، کنترل سلف باز نمی‌شود.</p>
-      <div class="login-steps"><span id="step1" class="on">۱ · شماره</span><span id="step2">۲ · کد</span><span id="step3">۳ · رمز 2FA</span></div>
-
-      <div id="loginStepPhone">
-        <div class="field"><label>کشور (همه کشورها — جستجو کن)</label>
-          <input class="input" id="countrySearch" placeholder="جستجو: آلمان، ترکیه، Germany، +49…">
-          <div id="countryResults" class="country-results"></div>
-          <p class="small">کشور انتخاب‌شده: <b id="countrySelected">هنوز انتخاب نشده — کشورت را جستجو و انتخاب کن</b></p>
-        </div>
-        <div class="field"><label>شماره موبایل (بدون کد کشور، یا کامل با +)</label>
-          <input class="input ltr" id="loginPhone" type="tel" dir="ltr" placeholder="700 000 000" autocomplete="tel">
-        </div>
-        <p class="small">فعال‌سازی برای همه کشورهاست. شماره کامل هم قبول می‌شود؛ مثال: <span dir="ltr">+4915123456789</span></p>
-        <button class="btn btn-blue btn-big" id="btnSendCode" type="button">تایید شماره و ارسال کد</button>
-        <div class="row" style="margin-top:10px"><button class="btn btn-dark btn-sm" type="button" data-goto="wallet">کیف پول / خرید اشتراک</button><button class="btn btn-dark btn-sm" type="button" data-goto="support">پشتیبانی</button><button class="btn btn-dark btn-sm" type="button" data-goto="help">راهنما</button></div>
-      </div>
-
-      <div id="loginStepCode" class="hidden">
-        <div class="field"><label>کد تلگرام (۵ رقمی)</label>
-          <input class="input ltr" id="loginCode" type="text" inputmode="numeric" dir="ltr" placeholder="12 345" maxlength="6" autocomplete="one-time-code">
-        </div>
-        <p class="small">کد را به‌صورت متنی وارد کنید؛ فاصله‌ها خودکار گذاشته می‌شوند و موقع ارسال حذف می‌شوند.</p>
-        <div class="keypad" id="keypad">
-          <button class="key" type="button" data-k="1">۱</button><button class="key" type="button" data-k="2">۲</button><button class="key" type="button" data-k="3">۳</button>
-          <button class="key" type="button" data-k="4">۴</button><button class="key" type="button" data-k="5">۵</button><button class="key" type="button" data-k="6">۶</button>
-          <button class="key" type="button" data-k="7">۷</button><button class="key" type="button" data-k="8">۸</button><button class="key" type="button" data-k="9">۹</button>
-          <button class="key fn" type="button" data-k="back">⌫ پاک کردن</button><button class="key" type="button" data-k="0">۰</button><button class="key fn" type="button" data-k="del">✕ حذف</button>
-        </div>
-        <div class="row" style="margin-top:14px">
-          <button class="btn btn-blue" id="btnVerifyCode" type="button" style="flex:1">تایید کد</button>
-          <button class="btn btn-dark" id="btnCancelLogin" type="button">انصراف</button>
-        </div>
-        <div class="row" style="margin-top:10px;justify-content:center">
-          <button class="btn btn-blue btn-sm" id="btnResendCode" type="button" disabled>ارسال مجدد کد <span class="timer" id="resendTimer"></span></button>
-        </div>
-      </div>
-
-      <div id="loginStep2fa" class="hidden">
-        <div class="field"><label>رمز دومرحله‌ای (2FA)</label>
-          <div class="pw-wrap">
-            <input class="input ltr pw-input" id="login2fa" type="password" dir="ltr" placeholder="••••••" autocomplete="current-password">
-            <button class="pw-eye" id="btnToggle2fa" type="button" aria-label="نشان دادن رمز دومرحله‌ای" aria-pressed="false" title="نشان دادن / پنهان کردن رمز">
-              <svg class="pw-eye-open" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3.2"/></svg>
-              <svg class="pw-eye-off hidden" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l16 16"/><path d="M9.9 6.2A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a17.6 17.6 0 0 1-3.3 3.7M6.1 8A16.9 16.9 0 0 0 2.5 12S6 18 12 18c1.2 0 2.3-.2 3.3-.6"/><path d="M9.8 9.9a3.2 3.2 0 0 0 4.4 4.4"/></svg>
-            </button>
-          </div>
-        </div>
-        <div class="row"><button class="btn btn-blue" id="btnVerify2fa" type="button" style="flex:1">تایید رمز</button>
-        <button class="btn btn-dark" id="btnCancelLogin2" type="button">انصراف</button></div>
-      </div>
-      <p class="small" id="loginError" style="color:#ff9fb0"></p>
-    </div>
-  </section>
-
-</main>
-
-<p class="muted small" style="text-align:center;padding:10px 0 90px">CiaNet Self 𝒗₁.₁</p>
-
-<nav class="bottom-nav" id="bottomNav">
-  <button class="nav-btn active" type="button" data-nav="self"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5 12 3l9 6.5V20a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 20z"/><path d="M9.5 21.5v-7h5v7"/></svg></span>خانه</button>
-  <button class="nav-btn" type="button" data-nav="chats"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5z"/></svg></span>چت‌ها</button>
-  <button class="nav-btn" type="button" data-nav="wallet"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg></span>کیف پول</button>
-  <button class="nav-btn" type="button" data-nav="orders"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12v20l-2-1.5L14 22l-2-1.5L10 22l-2-1.5L6 22z"/><path d="M9 7h6M9 11h6"/></svg></span>سفارش‌ها</button>
-  <button class="nav-btn hidden" type="button" data-nav="admin" id="navAdmin"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16M4 20v-9l4 3 4-6 4 6 4-3v9"/></svg></span>پنل ادمین</button>
-  <button class="nav-btn" type="button" data-nav="support"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13a8 8 0 0 1 16 0"/><rect x="3" y="13" width="4" height="6" rx="2"/><rect x="17" y="13" width="4" height="6" rx="2"/><path d="M19 19a3 3 0 0 1-3 3h-3"/></svg></span>پشتیبانی</button>
-</nav>
-
-<!-- مودال تایید -->
-<div class="modal-back hidden" id="confirmModal">
-  <div class="modal">
-    <h2 id="confirmTitle">مطمئن هستید؟</h2>
-    <p class="muted" id="confirmText" style="line-height:1.9"></p>
-    <div class="row" style="margin-top:14px">
-      <button class="btn btn-blue" id="confirmYes" type="button" style="flex:1">تایید</button>
-      <button class="btn btn-dark" id="confirmNo" type="button" style="flex:1">لغو</button>
+    <div class="seg appear-seg" id="appearLangSeg">
+      <button type="button" data-lang="fa">فارسی</button>
+      <button type="button" data-lang="en">English</button>
     </div>
   </div>
 </div>
-
-<!-- کارت پروفایل کامل -->
-<div class="modal-back hidden" id="profileModal">
-  <div class="modal">
-    <div class="profile-big">
-      <div id="modalAvatar"><span class="avatar-fallback">؟</span></div>
-      <h2 id="modalName" style="margin:10px 0 2px">—</h2>
-      <div class="muted small" id="modalUser">—</div>
-      <div style="margin-top:8px"><span class="badge-sub" id="modalSub">—</span></div>
-    </div>
-    <div style="margin-top:12px">
-      <div class="kv"><span>آیدی عددی</span><span><b id="modalId">—</b> <button class="copy-btn" type="button" data-copy="modalId">کپی</button></span></div>
-      <div class="kv"><span>اشتراک</span><b id="modalSub2">—</b></div>
-      <div class="kv"><span>موجودی کیف پول</span><b id="modalWallet">—</b></div>
-      <div class="kv"><span>وضعیت سلف</span><b id="modalSelf">—</b></div>
-    </div>
-    <div class="row" style="margin-top:14px">
-      <button class="btn btn-blue" id="btnModalGoProfile" type="button" style="flex:1">پروفایل کامل</button>
-      <button class="btn btn-dark" id="btnCloseProfileModal" type="button" style="flex:1">بستن</button>
-    </div>
-  </div>
-</div>
-
-<!-- ویرایشگر دکمه (استودیو تم) — شیت پایین صفحه -->
-<div class="modal-back hidden" id="btnEditorSheet">
+<script>/* دکمه روشن/تاریک و فارسی/English از همان لحظه اول کار می‌کند،
+   قبل از لود اسکریپت بزرگ مینی‌اپ؛ انتخاب در localStorage و
+   CloudStorage تلگرام ذخیره و رنگ دور مینی‌اپ هم هماهنگ می‌شود. */
+(function(){'use strict';
+var btn=document.getElementById('appearBtn'),bar=document.getElementById('appearBar');
+if(!btn||!bar)return;
+var COLORS={glass:'#000000',light:'#eef0f4'};
+function tg(){try{return window.Telegram&&window.Telegram.WebApp;}catch(e){return null;}}
+function get(k){try{return localStorage.getItem(k);}catch(e){return null;}}
+function persist(k,v){try{localStorage.setItem(k,v);}catch(e){}
+  try{var t=tg();if(t&&t.CloudStorage&&t.CloudStorage.setItem)t.CloudStorage.setItem(k,v,function(){});}catch(e){}}
+function theme(){return document.documentElement.getAttribute('data-theme')==='light'?'light':'glass';}
+function lang(){return document.documentElement.lang==='en'?'en':'fa';}
+function chrome(){try{var t=tg(),c=COLORS[theme()];if(!t)return;
+  if(t.setHeaderColor)t.setHeaderColor(c);
+  if(t.setBackgroundColor)t.setBackgroundColor(c);
+  if(t.setBottomBarColor)t.setBottomBarColor(c);}catch(e){}}
+function sync(){var th=theme(),lg=lang(),en=lg==='en';
+  var label=document.getElementById('appearLabel');
+  if(label)label.textContent=en?'Light / Dark · Persian / English':'روشن / تاریک · فارسی / English';
+  var pill=document.getElementById('appearState');
+  if(pill)pill.textContent=en?((th==='light'?'Light':'Dark')+' · English')
+                              :((th==='light'?'روشن':'تاریک')+' · فارسی');
+  btn.setAttribute('aria-label',en?'Light / Dark · Persian / English':'روشن / تاریک · فارسی / English');
+  Array.prototype.forEach.call(bar.querySelectorAll('[data-mode]'),function(b){
+    b.classList.toggle('active',b.dataset.mode===th);
+    b.textContent=en?(b.dataset.mode==='light'?'Light':'Dark')
+                    :(b.dataset.mode==='light'?'روشن':'تاریک');});
+  Array.prototype.forEach.call(bar.querySelectorAll('[data-lang]'),function(b){
+    b.classList.toggle('active',b.dataset.lang===lg);
+    b.textContent=b.dataset.lang==='en'?'English':(en?'Persian':'فارسی');});
+  chrome();}
+function applyTheme(v){v=v==='light'?'light':'glass';
+  document.documentElement.setAttribute('data-theme',v);
+  document.documentElement.style.background=COLORS[v];
+  window.__ciaTheme=v;persist('cianet_theme',v);sync();}
+function applyLang(v){v=v==='en'?'en':'fa';
+  document.documentElement.lang=v;
+  document.documentElement.dir=v==='en'?'ltr':'rtl';
+  window.__ciaLang=v;persist('cianet_lang',v);sync();}
+window.__ciaSyncCtl=sync;
+btn.dataset.wired='1';
+btn.addEventListener('click',function(e){e.stopPropagation();
+  var open=bar.classList.toggle('hidden')===false;
+  btn.setAttribute('aria-expanded',open?'true':'false');
+  btn.classList.toggle('open',open);sync();});
+bar.addEventListener('click',function(e){e.stopPropagation();});
+document.addEventListener('click',function(){
+  if(!bar.classList.contains('hidden')){bar.classList.add('hidden');
+    btn.classList.remove('open');btn.setAttribute('aria-expanded','false');}});
+Array.prototype.forEach.call(bar.querySelectorAll('[data-mode]'),function(b){
+  b.addEventListener('click',function(){
+    if(window.CiaUI&&window.CiaUI.setTheme)window.CiaUI.setTheme(b.dataset.mode);
+    else applyTheme(b.dataset.mode);});});
+Array.prototype.forEach.call(bar.querySelectorAll('[data-lang]'),function(b){
+  b.addEventListener('click',function(){
+    if(window.CiaUI&&window.CiaUI.setLang)window.CiaUI.setLang(b.dataset.lang);
+    else applyLang(b.dataset.lang);});});
+sync();
+/* بازیابی از CloudStorage تلگرام (اگر localStorage خالی/متفاوت بود) */
+try{var t=tg();
+  if(t&&t.CloudStorage&&t.CloudStorage.getItems){
+    t.CloudStorage.getItems(['cianet_theme','cianet_lang'],function(err,vals){
+      if(err||!vals)return;
+      var th=vals.cianet_theme,lg=vals.cianet_lang;
+      if((th==='light'||th==='glass')&&th!==theme()&&!get('cianet_theme')){
+        if(window.CiaUI&&window.CiaUI.setTheme)window.CiaUI.setTheme(th);else applyTheme(th);}
+      if((lg==='en'||lg==='fa')&&lg!==lang()&&!get('cianet_lang')){
+        if(window.CiaUI&&window.CiaUI.setLang)window.CiaUI.setLang(lg);else applyLang(lg);}
+    });}}catch(e){}
+})();</script>
+<main id="view" aria-live="polite"></main>
+<nav id="nav" aria-label="ناوبری اصلی"></nav>
+<div id="toast" class="hidden" role="status"></div>
+<div id="modal" class="hidden" role="dialog" aria-modal="true">
   <div class="sheet">
-    <div class="sheet-handle"></div>
-    <h2>ویرایش دکمه</h2>
-    <div class="be-preview" id="bePreview"></div>
-    <div class="field"><label>متن دکمه</label><input class="input" id="beText" placeholder="متن دکمه"></div>
-    <div class="field"><label>رنگ دکمه</label>
-      <div class="color-picks" id="beColors">
-        <button type="button" data-be-color="plain" class="color-pick plain">ساده</button>
-        <button type="button" data-be-color="blue" class="color-pick blue">آبی</button>
-        <button type="button" data-be-color="green" class="color-pick green">سبز</button>
-        <button type="button" data-be-color="red" class="color-pick red">قرمز</button>
-      </div>
-    </div>
-    <div class="field"><label>آیکون متحرک</label>
-      <div class="icon-grid" id="beIcons"></div>
-    </div>
-    <div class="row">
-      <button class="btn btn-dark" id="beLikeTheme" type="button" style="flex:1">مثل تم</button>
-      <button class="btn btn-blue" id="beDone" type="button" style="flex:1">انجام شد</button>
+    <h3 id="modalTitle"></h3><p id="modalText"></p>
+    <div class="sheet-btns">
+      <button id="modalNo" type="button" class="btn ghost">انصراف</button>
+      <button id="modalYes" type="button" class="btn primary">تایید</button>
     </div>
   </div>
 </div>
-
-<div class="toast hidden" id="toast"></div>
-<script src="./countries.js"></script>
-<script src="./help_data.js"></script>
-<script src="./app.js"></script>
-<script src="./phase2.js"></script>
+<script src="/miniapp/help_data.js?v=71"></script>
+<script src="/miniapp/countries.js?v=71"></script>
+<script src="/miniapp/i18n.js?v=71"></script>
+<script src="/miniapp/app.js?v=71"></script>
 </body>
 </html>

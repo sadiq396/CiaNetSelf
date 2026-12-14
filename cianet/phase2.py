@@ -226,6 +226,12 @@ def ensure_phase2_tables(db_path):
             "  updated_at TEXT"
             ")"
         )
+        _sec_cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(secretary_settings)")}
+        if "welcome_message" not in _sec_cols:
+            conn.execute(
+                "ALTER TABLE secretary_settings"
+                " ADD COLUMN welcome_message TEXT NOT NULL DEFAULT ''")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS group_settings ("
             "  chat_id INTEGER PRIMARY KEY,"
@@ -551,11 +557,12 @@ def text_to_voice(text, lang="fa", out_path=None):
 
 # ─── ۳. دانلودر ──────────────────────────────────────────────────────
 
-def download_media(url, out_dir="downloads"):
-    """دانلود مدیا از یوتیوب/اینستاگرام/تیک‌تاک با yt-dlp (اگر نصب باشد).
+def download_media(url, out_dir="downloads", progress_callback=None,
+                   max_bytes=200 * 1024 * 1024):
+    """دانلود واقعی یوتیوب/اینستاگرام/تیک‌تاک با yt-dlp.
 
-    فقط scheme http/https قبول می‌شود. خروجی: لیست مسیر فایل‌های دانلودشده.
-    اگر yt-dlp نصب نباشد RuntimeError فارسی واضح می‌دهد.
+    ویدیوی قابل‌پخش حداکثر ۷۲۰p و زیر سقف حجم ترجیح داده می‌شود تا
+    داخل ربات ارسال شود. progress_callback(درصد) اختیاری است.
     """
     try:
         import yt_dlp
@@ -567,24 +574,62 @@ def download_media(url, out_dir="downloads"):
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError("لینک معتبر نیست؛ فقط لینک‌های http/https قبول می‌شوند.")
+    host = (parsed.hostname or "").lower()
+    if host in ("localhost",) or host.endswith(".local"):
+        raise ValueError("این لینک قابل دانلود نیست.")
+    try:
+        import ipaddress
+        if ipaddress.ip_address(host).is_private:
+            raise ValueError("این لینک قابل دانلود نیست.")
+    except ValueError as exc:
+        if "قابل دانلود" in str(exc):
+            raise
     os.makedirs(str(out_dir), exist_ok=True)
-    before = {str(p) for p in Path(str(out_dir)).iterdir() if p.is_file()}
+    before = {str(p) for p in Path(str(out_dir)).rglob("*") if p.is_file()}
+
+    def _hook(d):
+        if progress_callback and d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            done = d.get("downloaded_bytes") or 0
+            if total:
+                try:
+                    progress_callback(min(100.0, done * 100.0 / total))
+                except Exception:
+                    pass
+
+    mb = max(1, int(max_bytes) // 1048576)
     opts = {
-        "outtmpl": os.path.join(str(out_dir), "%(title)s.%(ext)s"),
-        "format": "best",
+        "outtmpl": os.path.join(str(out_dir), "%(title).80s-%(id)s.%(ext)s"),
+        "format": (
+            f"best[height<=720][filesize<{mb}M][ext=mp4]/"
+            f"best[height<=720][filesize<{mb}M]/"
+            f"bestvideo[height<=720][filesize<{mb}M]+bestaudio/"
+            f"best[filesize<{mb}M]/best"
+        ),
+        "merge_output_format": "mp4",
+        "max_filesize": int(max_bytes),
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
+        "restrictfilenames": True,
+        "socket_timeout": 30,
+        "retries": 3,
+        "fragment_retries": 3,
+        "progress_hooks": [_hook],
     }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.download([url])
     except Exception as exc:
         raise RuntimeError(f"خطا در دانلود: {exc}")
-    after = {str(p) for p in Path(str(out_dir)).iterdir() if p.is_file()}
-    new_files = sorted(after - before)
+    after = {str(p) for p in Path(str(out_dir)).rglob("*") if p.is_file()}
+    new_files = sorted(
+        f for f in (after - before)
+        if not f.endswith((".part", ".ytdl", ".temp")))
     if not new_files:
-        raise RuntimeError("دانلود انجام شد ولی فایلی ساخته نشد؛ لینک را بررسی کنید.")
+        raise RuntimeError(
+            "دانلود انجام نشد یا حجم ویدیو از سقف مجاز بیشتر است؛ "
+            "لینک کوتاه‌تر/کم‌حجم‌تر بفرست.")
     return new_files
 
 
@@ -665,6 +710,15 @@ def fancy_text(text, style="bold"):
 
 # ─── ۵. AFK هوشمند ──────────────────────────────────────────────────
 
+def _reset_offline_counter(db_path, user_id):
+    """شروع/پایان AFK شمارنده پاسخ آفلاین را از اول می‌کند."""
+    try:
+        from cianet import user_features as _uf
+        _uf.offline_reset_hits(db_path, int(user_id))
+    except Exception:
+        pass
+
+
 def set_afk(db_path, user_id, message=None, until_ts=None):
     """فعال کردن حالت AFK (غایب). until_ts خالی یعنی تا اطلاع ثانوی."""
     ensure_phase2_tables(db_path)
@@ -678,6 +732,7 @@ def set_afk(db_path, user_id, message=None, until_ts=None):
             (int(user_id), (message or "").strip() or None,
              float(until_ts) if until_ts is not None else None, _now_iso()),
         )
+    _reset_offline_counter(db_path, user_id)
     return get_afk(db_path, user_id)
 
 
@@ -686,7 +741,10 @@ def clear_afk(db_path, user_id):
     ensure_phase2_tables(db_path)
     with _connect(db_path) as conn:
         cur = conn.execute("DELETE FROM afk_status WHERE user_id = ?", (int(user_id),))
-        return cur.rowcount > 0
+        done = cur.rowcount > 0
+    if done:
+        _reset_offline_counter(db_path, user_id)
+    return done
 
 
 def get_afk(db_path, user_id):
@@ -781,23 +839,33 @@ def match_auto_reply(db_path, user_id, text):
 
 
 def set_secretary_settings(db_path, user_id, enabled, work_start="09:00",
-                           work_end="18:00", default_reply=""):
-    """تنظیمات منشی: ساعت کاری (HH:MM) + پاسخ پیش‌فرض خارج از ساعت کاری."""
+                           work_end="18:00", default_reply="",
+                           welcome_message=None):
+    """تنظیمات منشی: ساعت کاری + متن خوش‌آمد + پاسخ خارج از ساعت کاری.
+
+    welcome_message=None یعنی متن خوش‌آمد قبلی دست نخورد؛ رشته خالی
+    یعنی حذف متن خوش‌آمد. هر دو متن را خود کاربر می‌نویسد/ویرایش/حذف
+    می‌کند (مینی‌اپ، پنل، دستور .منشی)."""
     for value in (work_start, work_end):
         if not re.fullmatch(r"\d{2}:\d{2}", value or ""):
             raise ValueError("ساعت کاری باید به شکل HH:MM باشد (مثلاً 09:00).")
     ensure_phase2_tables(db_path)
+    if welcome_message is None:
+        welcome_message = get_secretary_settings(
+            db_path, user_id).get("welcome_message") or ""
     with _connect(db_path) as conn:
         conn.execute(
             "INSERT INTO secretary_settings"
-            " (user_id, enabled, work_start, work_end, default_reply, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)"
+            " (user_id, enabled, work_start, work_end, default_reply,"
+            "  welcome_message, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(user_id) DO UPDATE SET"
             " enabled = excluded.enabled, work_start = excluded.work_start,"
             " work_end = excluded.work_end, default_reply = excluded.default_reply,"
+            " welcome_message = excluded.welcome_message,"
             " updated_at = excluded.updated_at",
             (int(user_id), 1 if enabled else 0, work_start, work_end,
-             default_reply or "", _now_iso()),
+             default_reply or "", welcome_message or "", _now_iso()),
         )
     return get_secretary_settings(db_path, user_id)
 
@@ -808,15 +876,16 @@ def get_secretary_settings(db_path, user_id):
         ensure_phase2_tables(db_path)
         with _connect(db_path) as conn:
             row = conn.execute(
-                "SELECT user_id, enabled, work_start, work_end, default_reply"
-                " FROM secretary_settings WHERE user_id = ?",
+                "SELECT user_id, enabled, work_start, work_end, default_reply,"
+                " welcome_message FROM secretary_settings WHERE user_id = ?",
                 (int(user_id),),
             ).fetchone()
     except Exception:
         row = None
     if not row:
         return {"user_id": int(user_id), "enabled": False,
-                "work_start": "09:00", "work_end": "18:00", "default_reply": ""}
+                "work_start": "09:00", "work_end": "18:00",
+                "default_reply": "", "welcome_message": ""}
     d = _row_dict(row)
     d["enabled"] = bool(d.get("enabled"))
     return d
@@ -840,9 +909,15 @@ def secretary_reply(db_path, user_id, text, sender_name=None):
         return None
     reply = match_auto_reply(db_path, user_id, text)
     if reply is None:
-        reply = settings.get("default_reply") or (
-            "سلام {name} عزیز 👋 پیام شما دریافت شد؛ به‌زودی پاسخ می‌دهم."
-        )
+        away = settings.get("default_reply") or ""
+        welcome = settings.get("welcome_message") or ""
+        if welcome and away:
+            reply = welcome + "\n" + away
+        elif welcome or away:
+            reply = welcome or away
+        else:
+            reply = ("سلام {name} عزیز 👋 پیام شما دریافت شد؛ "
+                     "به‌زودی پاسخ می‌دهم.")
     return reply.replace("{name}", sender_name or "دوست")
 
 
@@ -1696,6 +1771,35 @@ def xp_history(db_path, user_id, limit=20):
 
 # ─── ۱۹. لیست دوست / دشمن ───────────────────────────────────────────
 
+def _mirror_p2(db_path, table, user_id, target_id, name):
+    """آینه‌ی دوست/دشمن در جدول p2_* مینی‌اپ (best-effort)."""
+    try:
+        from cianet import miniapp_phase2 as _mp2
+        _mp2.ensure_phase2_tables(db_path)
+        col = "friend_id" if table == "p2_friends" else "target_id"
+        name_col = "friend_name" if table == "p2_friends" else "target_name"
+        with _connect(db_path) as conn:
+            conn.execute(
+                f"INSERT OR IGNORE INTO {table} (user_id, {col}, {name_col},"
+                " created_at) VALUES (?, ?, ?, ?)",
+                (int(user_id), int(target_id), name, _now_iso()))
+    except Exception:
+        pass
+
+
+def _mirror_p2_delete(db_path, table, user_id, target_id):
+    try:
+        from cianet import miniapp_phase2 as _mp2
+        _mp2.ensure_phase2_tables(db_path)
+        col = "friend_id" if table == "p2_friends" else "target_id"
+        with _connect(db_path) as conn:
+            conn.execute(
+                f"DELETE FROM {table} WHERE user_id = ? AND {col} = ?",
+                (int(user_id), int(target_id)))
+    except Exception:
+        pass
+
+
 def add_friend(db_path, user_id, friend_id, name=None, username=None):
     """افزودن دوست. False یعنی قبلاً در لیست بوده."""
     ensure_phase2_tables(db_path)
@@ -1708,7 +1812,8 @@ def add_friend(db_path, user_id, friend_id, name=None, username=None):
             )
         except sqlite3.IntegrityError:
             return False
-        return True
+    _mirror_p2(db_path, "p2_friends", user_id, friend_id, name)
+    return True
 
 
 def remove_friend(db_path, user_id, friend_id):
@@ -1718,7 +1823,9 @@ def remove_friend(db_path, user_id, friend_id):
             "DELETE FROM friends WHERE user_id = ? AND friend_id = ?",
             (int(user_id), int(friend_id)),
         )
-        return cur.rowcount > 0
+        removed = cur.rowcount > 0
+    _mirror_p2_delete(db_path, "p2_friends", user_id, friend_id)
+    return removed
 
 
 def list_friends(db_path, user_id):
@@ -1759,7 +1866,8 @@ def add_enemy(db_path, user_id, enemy_id):
             )
         except sqlite3.IntegrityError:
             return False
-        return True
+    _mirror_p2(db_path, "p2_enemies", user_id, enemy_id, None)
+    return True
 
 
 def remove_enemy(db_path, user_id, enemy_id):
@@ -1769,7 +1877,9 @@ def remove_enemy(db_path, user_id, enemy_id):
             "DELETE FROM enemies WHERE user_id = ? AND enemy_id = ?",
             (int(user_id), int(enemy_id)),
         )
-        return cur.rowcount > 0
+        removed = cur.rowcount > 0
+    _mirror_p2_delete(db_path, "p2_enemies", user_id, enemy_id)
+    return removed
 
 
 def list_enemies(db_path, user_id):
@@ -2113,12 +2223,18 @@ def register_phase2_commands():
     return {
         ".ترجمه": "handle_translate",
         ".ویس": "handle_voice_to_text",
+        ".ویس به متن": "handle_voice_to_text",
         ".متن به ویس": "handle_text_to_voice",
         ".دانلود": "handle_download",
         ".افک": "handle_afk",
         ".پاسخ خودکار": "handle_auto_reply",
         ".منشی": "handle_secretary",
         ".ضداسپم": "handle_group_antispam",
+        ".مدیریت گروه": "handle_group_antispam",
+        ".فوروارد خودکار": "handle_forward",
+        ".کد تخفیف": "handle_discount",
+        ".نمایندگی": "handle_reseller",
+        ".afk": "handle_afk",
         ".فوروارد": "handle_forward",
         ".یادآور": "handle_reminder",
         ".قرعه کشی": "handle_giveaway",
@@ -2207,6 +2323,57 @@ def dispatch_phase2_command(db_path, user_id, text):
             set_afk(db_path, user_id, rest or None)
             return f"🌙 حالت غایب فعال شد{': ' + rest if rest else ''}."
 
+        # .منشی — متن خوش‌آمد و پاسخ منشی را خود کاربر ویرایش می‌کند
+        if body == "منشی" or body.startswith("منشی "):
+            rest = _args(body[len("منشی"):])
+            cur = get_secretary_settings(db_path, user_id)
+            def _save(**kw):
+                vals = {"enabled": cur["enabled"],
+                        "work_start": cur["work_start"],
+                        "work_end": cur["work_end"],
+                        "default_reply": cur.get("default_reply") or "",
+                        "welcome_message": cur.get("welcome_message") or ""}
+                vals.update(kw)
+                return set_secretary_settings(db_path, user_id, **vals)
+            if rest in ("روشن", "on", "فعال"):
+                _save(enabled=True)
+                return "📋 منشی خودکار روشن شد."
+            if rest in ("خاموش", "off", "غیرفعال"):
+                _save(enabled=False)
+                return "📋 منشی خودکار خاموش شد."
+            if rest.startswith(("خوش آمد ", "خوشامد ", "خوش‌آمد ")):
+                txt = rest.split(None, 1)[1].strip() if " " in rest else ""
+                if txt in ("حذف", "پاک"):
+                    _save(welcome_message="")
+                    return "✅ متن خوش‌آمد منشی حذف شد."
+                _save(welcome_message=txt)
+                return f"✅ متن خوش‌آمد منشی ذخیره شد:\n«{txt}»"
+            if rest.startswith(("متن ", "پاسخ ")):
+                txt = rest.split(None, 1)[1].strip()
+                if txt in ("حذف", "پاک"):
+                    _save(default_reply="")
+                    return "✅ متن پاسخ منشی حذف شد."
+                _save(default_reply=txt)
+                return f"✅ متن پاسخ منشی ذخیره شد:\n«{txt}»"
+            if rest.startswith("ساعت "):
+                m = re.fullmatch(r"ساعت\s+(\d{1,2}:\d{2})\s+(\d{1,2}:\d{2})",
+                                 rest)
+                if not m:
+                    return "ℹ️ مثال: .منشی ساعت 09:00 18:00"
+                _save(work_start=m.group(1).zfill(5),
+                      work_end=m.group(2).zfill(5))
+                return f"✅ ساعت کاری منشی: {m.group(1)} تا {m.group(2)}"
+            return (
+                "📋 **منشی خودکار** — "
+                f"{'🟢 روشن' if cur['enabled'] else '⚪ خاموش'}\n"
+                f"ساعت کاری: {cur['work_start']} تا {cur['work_end']}\n"
+                f"متن خوش‌آمد: «{cur.get('welcome_message') or '—'}»\n"
+                f"متن پاسخ: «{cur.get('default_reply') or '—'}»\n\n"
+                "`.منشی روشن` · `.منشی خاموش`\n"
+                "`.منشی خوش‌آمد سلام {name} عزیز` · `.منشی خوش‌آمد حذف`\n"
+                "`.منشی متن الان نیستم، برمی‌گردم` · `.منشی متن حذف`\n"
+                "`.منشی ساعت 09:00 18:00`")
+
         # .یادآور <دقیقه> متن / .یادآور لیست
         if body == "یادآور" or body.startswith("یادآور "):
             rest = _args(body[len("یادآور"):])
@@ -2237,6 +2404,9 @@ def dispatch_phase2_command(db_path, user_id, text):
                     lines.append(f"• {f.get('name') or f['friend_id']} ({f['friend_id']})")
                 return "\n".join(lines)
             parts = rest.split(None, 1)
+            if parts[0] == "حذف" and len(parts) == 2 and parts[1].isdigit():
+                remove_friend(db_path, user_id, int(parts[1]))
+                return f"👥 کاربر {parts[1]} از لیست دوست حذف شد."
             if parts[0].isdigit():
                 add_friend(db_path, user_id, int(parts[0]),
                            parts[1] if len(parts) > 1 else None)
@@ -2251,6 +2421,10 @@ def dispatch_phase2_command(db_path, user_id, text):
                 if not enemies:
                     return "🛡️ لیست دشمنت خالی است."
                 return "🛡️ دشمن‌های تو:\n" + "\n".join(f"• {e['enemy_id']}" for e in enemies)
+            _ep = rest.split(None, 1)
+            if _ep[0] == "حذف" and len(_ep) == 2 and _ep[1].isdigit():
+                remove_enemy(db_path, user_id, int(_ep[1]))
+                return f"🛡️ کاربر {_ep[1]} از لیست دشمن حذف شد."
             if rest.isdigit():
                 add_enemy(db_path, user_id, int(rest))
                 return f"🛡️ کاربر {rest} به لیست دشمن اضافه شد. پاسخ خنثی: «{get_enemy_reply(db_path, user_id)}»"
@@ -2270,6 +2444,9 @@ def dispatch_phase2_command(db_path, user_id, text):
             if rest in ("لیست", ""):
                 kws = list_keywords(db_path, user_id)
                 return "🔔 کلمه‌های هشدار تو: " + ("، ".join(kws) if kws else "هیچ‌کدام") + "."
+            if rest.startswith("حذف "):
+                delete_keyword(db_path, user_id, rest[4:].strip())
+                return f"🔔 کلمه «{rest[4:].strip()}» از هشدارها حذف شد."
             add_keyword(db_path, user_id, rest)
             return f"🔔 کلمه «{rest}» به هشدارها اضافه شد."
 
@@ -2289,6 +2466,207 @@ def dispatch_phase2_command(db_path, user_id, text):
             if rep["notes"]:
                 lines.append("یادداشت: " + " | ".join(rep["notes"]))
             return "\n".join(lines)
+
+
+        # ── برابری دستور نقطه‌دار با مینی‌اپ/پنل (audit 2026-12-11) ──
+        # همه روی همان جدول‌های مشترک phase2/miniapp_phase2 کار می‌کنند.
+        _norm = " ".join(body.replace("‌", " ").split())
+        _low = _norm.lower()
+
+        def _rest(prefix):
+            return _norm[len(prefix):].strip() if _norm.startswith(prefix) else None
+
+        # .afk alias of .افک
+        if _low == "afk" or _low.startswith("afk "):
+            rest = _norm[3:].strip()
+            if rest in ("خاموش", "off", "غیرفعال"):
+                clear_afk(db_path, user_id)
+                return "🌙 حالت غایب خاموش شد؛ خوش برگشتی! 👋"
+            set_afk(db_path, user_id, rest or None)
+            return f"🌙 حالت غایب فعال شد{': ' + rest if rest else ''}."
+
+        # .ویس به متن / .متن به ویس — صف مشترک مینی‌اپ (p2_voice_jobs)
+        if _norm in ("ویس به متن", "ویس", "متن به ویس") or _norm.startswith("متن به ویس "):
+            from cianet import miniapp_phase2 as _mp2
+            if _norm.startswith("متن به ویس"):
+                _txt = _norm[len("متن به ویس"):].strip()
+                if not _txt:
+                    return "🎙️ استفاده: .متن به ویس سلام دنیا"
+                _r = _mp2.text_to_voice(db_path, user_id, {"text": _txt})
+                return "🎙️ " + (_r.get("note") or _r.get("error") or "در صف تولید ویس قرار گرفت.")
+            _r = _mp2.voice_transcribe(db_path, user_id, {})
+            return "🎙️ " + (_r.get("instruction") or "ویس را بفرست تا متنش بیاید.")
+
+        # .دانلود <لینک> — همان صف دانلود مینی‌اپ
+        if _norm == "دانلود" or _norm.startswith("دانلود "):
+            _url = _norm[len("دانلود"):].strip()
+            if not _url:
+                return "📥 استفاده: .دانلود https://www.instagram.com/reel/… (اینستاگرام/یوتیوب/تیک‌تاک)"
+            from cianet import miniapp_phase2 as _mp2
+            _r = _mp2.download_request(db_path, user_id, {"url": _url})
+            return f"📥 دانلود شروع می‌شود (#{_r.get('id')} — {_r.get('platform')})؛ ویدیو داخل ربات برایت ارسال می‌شود."
+
+        # .پاسخ خودکار [لیست|حذف id|کلمه = پاسخ]
+        if _norm == "پاسخ خودکار" or _norm.startswith("پاسخ خودکار "):
+            rest = _norm[len("پاسخ خودکار"):].strip()
+            if rest in ("", "لیست"):
+                items = list_auto_replies(db_path, user_id)
+                if not items:
+                    return "💬 پاسخ خودکاری نداری. افزودن: .پاسخ خودکار سلام = سلام عزیز"
+                return "💬 پاسخ‌های خودکار:\n" + "\n".join(
+                    f"• #{i['id']} «{i.get('keyword')}» ← {i.get('reply')}" for i in items)
+            if rest.startswith("حذف ") and rest[4:].strip().isdigit():
+                delete_auto_reply(db_path, user_id, int(rest[4:].strip()))
+                return "💬 پاسخ خودکار حذف شد."
+            if "=" in rest:
+                kw, rep = [s.strip() for s in rest.split("=", 1)]
+                if kw and rep:
+                    add_auto_reply(db_path, user_id, kw, rep)
+                    return f"💬 پاسخ خودکار ثبت شد: «{kw}» ← «{rep}»"
+            return "💬 استفاده: .پاسخ خودکار کلمه = پاسخ | .پاسخ خودکار لیست | .پاسخ خودکار حذف 1"
+
+        # .مدیریت گروه / .ضداسپم <chat_id> روشن|خاموش|وضعیت
+        for _pre in ("مدیریت گروه", "ضداسپم", "ضد اسپم"):
+            if _norm == _pre or _norm.startswith(_pre + " "):
+                rest = _norm[len(_pre):].strip().split()
+                if len(rest) < 1 or not rest[0].lstrip("-").isdigit():
+                    return ("🛡️ استفاده: .ضداسپم -1001234567890 روشن\n"
+                            ".مدیریت گروه -1001234567890 وضعیت — آیدی عددی گروه را بده؛ "
+                            "همین تنظیم در مینی‌اپ ← ابزارها ← مدیریت گروه و ضداسپم هم هست.")
+                _chat = int(rest[0]); _act = rest[1] if len(rest) > 1 else "وضعیت"
+                if _act in ("روشن", "on"):
+                    set_group_settings(db_path, _chat, anti_spam=True)
+                elif _act in ("خاموش", "off"):
+                    set_group_settings(db_path, _chat, anti_spam=False)
+                _s = get_group_settings(db_path, _chat)
+                return (f"🛡️ گروه {_chat}: ضداسپم {'🟢 روشن' if _s['anti_spam'] else '⚪ خاموش'}"
+                        f" — خوش‌آمد: {_s.get('welcome_text') or '—'} — slow mode: {_s.get('slow_mode') or 0}")
+
+        # .فوروارد خودکار [لیست|حذف id|از به]
+        if _norm == "فوروارد خودکار" or _norm.startswith("فوروارد خودکار "):
+            rest = _norm[len("فوروارد خودکار"):].strip()
+            if rest in ("", "لیست"):
+                items = list_forward_rules(db_path, user_id)
+                if not items:
+                    return "↪️ قانون فورواردی نداری. افزودن: .فوروارد خودکار -100111 -100222"
+                return "↪️ فورواردهای خودکار:\n" + "\n".join(
+                    f"• #{i['id']} {i['from_chat']} ← {i['to_chat']}" for i in items)
+            if rest.startswith("حذف ") and rest[4:].strip().isdigit():
+                delete_forward_rule(db_path, user_id, int(rest[4:].strip()))
+                return "↪️ قانون فوروارد حذف شد."
+            _p = rest.split()
+            if len(_p) >= 2 and _p[0].lstrip("-").isdigit() and _p[1].lstrip("-").isdigit():
+                _id = add_forward_rule(db_path, user_id, int(_p[0]), int(_p[1]),
+                                       keywords=_p[2:] or None)
+                return f"↪️ فوروارد خودکار ثبت شد (#{_id}): {_p[0]} ← {_p[1]}"
+            return "↪️ استفاده: .فوروارد خودکار <از> <به> [کلمه…] | لیست | حذف 1"
+
+        # .قرعه کشی [لیست|ساخت عنوان = جایزه|شرکت id|قرعه id]
+        if _norm in ("قرعه کشی", "قرعه‌کشی") or _norm.startswith(("قرعه کشی ", "قرعه‌کشی ")):
+            rest = _norm.split(" ", 2)[-1].strip() if _norm.count(" ") >= 2 else ""
+            if rest in ("", "لیست"):
+                items = list_giveaways(db_path, user_id)
+                if not items:
+                    return "🎁 قرعه‌کشی‌ای نداری. ساخت: .قرعه کشی ساخت جشن = یک ماه اشتراک"
+                return "🎁 قرعه‌کشی‌ها:\n" + "\n".join(
+                    f"• #{i['id']} {i.get('title')} — جایزه: {i.get('prize')} — شرکت‌کننده: {i.get('entries', 0)}"
+                    + (f" — برنده: {i.get('winner_id')}" if i.get('winner_id') else "")
+                    for i in items)
+            if rest.startswith("ساخت "):
+                _spec = rest[5:].strip()
+                if "=" in _spec:
+                    _title, _prize = [s.strip() for s in _spec.split("=", 1)]
+                    _id = create_giveaway(db_path, user_id, _title, _prize)
+                    return f"🎁 قرعه‌کشی ساخته شد (#{_id}). شرکت: .قرعه کشی شرکت {_id}"
+                return "🎁 استفاده: .قرعه کشی ساخت عنوان = جایزه"
+            if rest.startswith("شرکت ") and rest[5:].strip().isdigit():
+                _ok = enter_giveaway(db_path, int(rest[5:].strip()), user_id)
+                return "🎁 در قرعه‌کشی ثبت شدی." if _ok else "🎁 ثبت نشد — قبلاً شرکت کردی یا قرعه‌کشی بسته است."
+            if rest.startswith("قرعه ") and rest[5:].strip().isdigit():
+                _w = draw_giveaway(db_path, int(rest[5:].strip()))
+                return f"🎁 برنده: {_w}" if _w else "🎁 هنوز شرکت‌کننده‌ای نیست."
+            return "🎁 استفاده: .قرعه کشی لیست | ساخت عنوان = جایزه | شرکت 1 | قرعه 1"
+
+        # .کد تخفیف alias of .تخفیف
+        if _norm == "کد تخفیف" or _norm.startswith("کد تخفیف "):
+            rest = _norm[len("کد تخفیف"):].strip()
+            if not rest:
+                return "🏷️ استفاده: .کد تخفیف CIA20"
+            info = validate_discount(db_path, rest)
+            if not info:
+                return "🏷️ این کد تخفیف وجود ندارد."
+            if not info.get("valid"):
+                return f"🏷️ {info.get('reason') or 'کد تخفیف معتبر نیست.'}"
+            return f"🏷️ کد {info['code']} معتبر است: {info['percent']}٪ تخفیف."
+
+        # .نماینده / .نمایندگی [وضعیت|بالادستی id]
+        if _norm in ("نماینده", "نمایندگی") or _norm.startswith(("نماینده ", "نمایندگی ")):
+            rest = _norm.split(" ", 1)[1].strip() if " " in _norm else ""
+            if rest.startswith("بالادستی ") and rest[9:].strip().isdigit():
+                set_reseller_parent(db_path, user_id, int(rest[9:].strip()))
+                return "🤝 بالادستی نمایندگی ثبت شد."
+            _down = reseller_downline(db_path, user_id)
+            return (f"🤝 نمایندگی تو: سطح {reseller_level(db_path, user_id)} — "
+                    f"زیردست: {len(_down)} نفر.\n"
+                    "ثبت بالادستی: .نماینده بالادستی 123456 — جزئیات در مینی‌اپ ← ابزارها ← نمایندگی.")
+
+        # .بکاپ (تنظیمات) — .بکاپ تنظیمات در user_features است
+        if _norm == "بکاپ":
+            return ("💾 بکاپ تنظیمات: .بکاپ تنظیمات\n"
+                    "بکاپ خودکار دیتابیس کار ادمین است و در پنل ادمین مینی‌اپ انجام می‌شود.")
+
+        # .2fa / .ورود دومرحله‌ای [وضعیت|فعال|بررسی کد|خاموش]
+        if _low in ("2fa",) or _low.startswith("2fa ") or _norm.startswith("ورود دومرحله"):
+            rest = _norm.split(" ", 1)[1].strip() if " " in _norm else ""
+            if _norm.startswith("ورود"):
+                rest = _norm[len("ورود دومرحله ای"):].strip() or _norm[len("ورود دومرحله‌ای"):].strip()
+            if rest in ("فعال", "روشن", "setup"):
+                _r = enable_2fa(db_path, user_id)
+                return ("🔐 ورود دومرحله‌ای فعال شد. این کلید را در اپ Authenticator ثبت کن "
+                        "(فقط همین‌جا نشان داده می‌شود):\n" + str(_r.get("uri") or _r.get("secret") or ""))
+            if rest in ("خاموش", "غیرفعال"):
+                disable_2fa(db_path, user_id)
+                return "🔐 ورود دومرحله‌ای خاموش شد."
+            if rest.startswith("بررسی ") and rest[6:].strip().isdigit():
+                _ok = verify_user_2fa(db_path, user_id, rest[6:].strip())
+                return "🔐 کد درست است ✅" if _ok else "🔐 کد نادرست است ❌"
+            return ("🔐 ورود دومرحله‌ای: " + ("🟢 فعال" if is_2fa_enabled(db_path, user_id) else "⚪ غیرفعال")
+                    + "\n.2fa فعال · .2fa بررسی 123456 · .2fa خاموش")
+
+        # .سشن ها / .سشن‌ها
+        if _norm in ("سشن ها", "سشن‌ها", "سشن"):
+            _r = list_sessions(db_path)
+            _items = [s for s in _r.get("sessions", [])
+                      if str(s.get("user_id")) == str(user_id)] or _r.get("sessions", [])
+            if not _items:
+                return "📱 سشن فعالی ثبت نشده است."
+            return "📱 سشن‌های سلف:\n" + "\n".join(
+                f"• {s.get('tag') or s.get('id')} — {s.get('phone') or '—'} — انقضا: {s.get('expiry') or '—'}"
+                for s in _items[:20])
+
+        # .تگ [لیست|حذف id تگ|id تگ]
+        if _norm == "تگ" or _norm.startswith("تگ "):
+            rest = _norm[3:].strip()
+            if rest in ("", "لیست"):
+                items = list_tags(db_path, user_id)
+                if not items:
+                    return "🏷️ تگی نداری. افزودن: .تگ 123456 مشتری"
+                return "🏷️ تگ‌ها:\n" + "\n".join(
+                    f"• {i['target_id']}: {i['tag']}" for i in items)
+            _p = rest.split(None, 2)
+            if _p[0] == "حذف" and len(_p) == 3 and _p[1].isdigit():
+                untag(db_path, user_id, int(_p[1]), _p[2])
+                return "🏷️ تگ حذف شد."
+            if len(_p) >= 2 and _p[0].isdigit():
+                tag_user(db_path, user_id, int(_p[0]), rest.split(None, 1)[1])
+                return "🏷️ تگ ثبت شد."
+            return "🏷️ استفاده: .تگ لیست | .تگ 123456 مشتری | .تگ حذف 123456 مشتری"
+
+        # .تبچی راهنما (اجرا در self.py است؛ اینجا فقط وضعیت‌خوانی امن)
+        if _norm == "تبچی":
+            return ("🔁 تبچی: .تبچی روشن ← روی پیام ریپلای ← .انتخاب تبچی 10\n"
+                    ".تبچی وضعیت · .تبچی خاموش — فاصله ۵ تا ۱۴۴۰ دقیقه، بدون اسپم به غریبه‌ها.")
+
 
         # .تخفیف <کد>
         if body == "تخفیف" or body.startswith("تخفیف "):

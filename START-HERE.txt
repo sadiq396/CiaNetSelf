@@ -1,4 +1,4 @@
-CiaNet Self 𝒗₁.₁ — شروع سریع
+CiaNet Self ᵛ¹ˑ³ — شروع سریع
 
 1) این ZIP را استخراج کن. فایل install.sh در ریشه بسته است.
 2) از همان مسیر روی Ubuntu/Debian اجرا کن: sudo bash install.sh

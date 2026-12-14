@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CiaNet Self v1.0 — Nginx + Let's Encrypt for DuckDNS/Amazon EC2
+# CiaNet Self ᵛ¹ˑ³ — Nginx + Let's Encrypt for DuckDNS/Amazon EC2
 set -Eeuo pipefail
 umask 077
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
@@ -62,7 +62,7 @@ else
   exit 1
 fi
 
-# Keep panel's public origin and secure-cookie policy in sync with the HTTPS domain.
+# Keep the Mini App public origin in sync with the HTTPS domain.
 if grep -q '^PANEL_URL=' "$ENV_FILE"; then
   sed -i "s|^PANEL_URL=.*|PANEL_URL=https://$DOMAIN|" "$ENV_FILE"
 else
@@ -73,11 +73,6 @@ if grep -q '^PANEL_CORS_ORIGINS=' "$ENV_FILE"; then
 else
   echo "PANEL_CORS_ORIGINS=https://$DOMAIN,http://localhost:8000" >> "$ENV_FILE"
 fi
-if grep -q '^PANEL_COOKIE_SECURE=' "$ENV_FILE"; then
-  sed -i 's/^PANEL_COOKIE_SECURE=.*/PANEL_COOKIE_SECURE=1/' "$ENV_FILE"
-else
-  echo 'PANEL_COOKIE_SECURE=1' >> "$ENV_FILE"
-fi
 chmod 600 "$ENV_FILE"
 systemctl restart selfbot cianet-panel
-ok "پنل در https://$DOMAIN/app/login.html و پنل کاربر در https://$DOMAIN/u/login.html در دسترس است."
+ok "مینی‌اپ در https://$DOMAIN/miniapp/ در دسترس است؛ مدیریت فقط داخل مینی‌اپ و ربات ادمین، بدون رمز."

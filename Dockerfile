@@ -1,4 +1,4 @@
-# CiaNet Self 𝒗₁.₁ — Docker image (selfbot + web panel / Mini App)
+# CiaNet Self ᵛ¹ˑ³ — Docker image (selfbot + Mini App)
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 \
