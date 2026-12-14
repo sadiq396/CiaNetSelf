@@ -4809,10 +4809,16 @@ class AdminBot:
         """
         @self.client.on(events.NewMessage(pattern=r"(?i)^/start(?:@[A-Za-z0-9_]+)?(?:\s+.*)?$"))
         async def start_h(event):
+            from cianet.core import is_stale_replay_event as _stale
+            if _stale(event):
+                return
             await self.handle_start(event)
 
         @self.client.on(events.NewMessage)
         async def message_h(event):
+            from cianet.core import is_stale_replay_event as _stale
+            if _stale(event):
+                return
             await self.handle_message(event)
 
         @self.client.on(events.CallbackQuery)

@@ -10616,10 +10616,16 @@ class SaaSBot:
     def _register_handlers(self):
         @self.client.on(events.NewMessage(pattern=START_COMMAND_PATTERN))
         async def start_h(event):
+            from cianet.core import is_stale_replay_event as _stale
+            if _stale(event):
+                return
             await self._handle_start(event)
 
         @self.client.on(events.NewMessage)
         async def message_h(event):
+            from cianet.core import is_stale_replay_event as _stale
+            if _stale(event):
+                return
             if event.raw_text and event.raw_text.startswith("/"):
                 return
 

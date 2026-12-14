@@ -1602,6 +1602,9 @@ class HelperBot:
     def _register(self):
         @self.client.on(events.NewMessage(pattern=r"(?i)^/start(?:@[A-Za-z0-9_]+)?(?:\s+.*)?$"))
         async def _h_start(event):
+            from cianet.core import is_stale_replay_event as _stale
+            if _stale(event):
+                return
             # v2.23.9 (AUDIT-47 51-d#6): فقط چتِ خصوصی — اگر ربات به گروهی
             # اضافه شود، هر عضو با /start پنلِ کامل را در گروه نمی‌گیرد.
             if not getattr(event, "is_private", False):
@@ -1611,6 +1614,9 @@ class HelperBot:
 
         @self.client.on(events.NewMessage)
         async def _h_msg(event):
+            from cianet.core import is_stale_replay_event as _stale
+            if _stale(event):
+                return
             self._stamp_event(event)
             if re.match(r"(?i)^/start(?:@[A-Za-z0-9_]+)?(?:\s+.*)?$", event.raw_text or ""):
                 return

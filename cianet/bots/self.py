@@ -111,6 +111,8 @@ from cianet.core import (
     _IRAN_TZ,
     _PRICE_MAP,
     _bot_db,
+    is_stale_replay_event,
+    claim_processed_message,
     _checkpoint_and_clean_session,
     _chmod_private,
     _fetch_crypto_price,
@@ -2886,6 +2888,20 @@ class SelfBot:
         سقف زمانی کلی (۹۰ ثانیه): یک لایه‌ی محافظتی مکمل sequential_updates=False
         — اگر یک هندلر خاص برای همیشه معلق بماند، فقط آن یک تسک لغو می‌شود.
         """
+        # گارد ضد ری‌پلی تاریخچه (2026-12-14): بعد از ری‌استارت/آپدیت،
+        # تلتون آپدیت‌های قدیمی را دوباره می‌فرستد و دستورهای قبلی
+        # (.کپی/.پنل/قیمت) دوباره اجرا و تاریخچه به پیوی ربات فوروارد
+        # می‌شد. پیام قدیمی‌تر از پنجره اصلاً پردازش نمی‌شود و هر
+        # دستور/پیام ورودی فقط یک بار (ماندگار در DB) اجرا می‌شود.
+        if args and is_stale_replay_event(args[0]):
+            return
+        if name in ("cmd_h", "in_h") and args:
+            _ev = args[0]
+            if not claim_processed_message(
+                    f"self:{self.tag}:{name}",
+                    getattr(_ev, "chat_id", None),
+                    getattr(_ev, "id", None)):
+                return
         try:
             await asyncio.wait_for(func(*args), timeout=90)
         except asyncio.TimeoutError:

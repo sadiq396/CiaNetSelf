@@ -200,6 +200,67 @@ def _bot_db(commit: bool = False):
         finally:
             conn.close()
 
+# ═══ گارد ضد ری‌پلی تاریخچه (2026-12-14) ═══
+# بعد از ری‌استارت/آپدیت، تلتون آپدیت‌های ازدست‌رفته را با getDifference
+# دوباره به هندلرها می‌دهد (catch-up). بدون گارد، دستورهای قدیمی کاربر
+# (.کپی، .پنل، قیمت و…) دوباره اجرا و پیام‌های تاریخچه به پیوی ربات
+# فوروارد می‌شدند. قانون: رویدادی که پیامش قدیمی‌تر از این پنجره است
+# اصلاً پردازش نمی‌شود؛ پیام تازه عادی کار می‌کند.
+REPLAY_GUARD_MAX_AGE_SEC = 180.0
+
+def _event_message_ts(event):
+    """timestamp پیامِ رویداد (ثانیه) یا None اگر معلوم نیست."""
+    for obj in (getattr(event, "message", None), event):
+        # ادیت تازه روی پیام قدیمی مشروع است: edit_date ملاک است نه date
+        d = (getattr(obj, "edit_date", None) or getattr(obj, "date", None)) \
+            if obj is not None else None
+        if d is None:
+            continue
+        try:
+            if isinstance(d, (int, float)):
+                return float(d)
+            if d.tzinfo is None:
+                d = d.replace(tzinfo=timezone.utc)
+            return d.timestamp()
+        except Exception:
+            continue
+    return None
+
+def is_stale_replay_event(event, max_age_sec: float = REPLAY_GUARD_MAX_AGE_SEC,
+                          now: float = None) -> bool:
+    """True یعنی این رویداد ری‌پلی تاریخچه است و باید نادیده گرفته شود."""
+    ts = _event_message_ts(event)
+    if ts is None:
+        return False
+    return (now if now is not None else time.time()) - ts > max_age_sec
+
+def claim_processed_message(scope: str, chat_id, msg_id) -> bool:
+    """دیده‌بان ماندگار: اولین بار True، تکرار (حتی بعد ری‌استارت) False.
+
+    برای دستورهای خروجی سلف و پیام‌های ربات‌ها استفاده می‌شود تا یک
+    پیام هرگز دو بار اجرا/فوروارد نشود. خطای DB نباید پیام تازه را
+    ببندد، پس در خطا True برمی‌گردد.
+    """
+    if chat_id is None or msg_id is None:
+        return True
+    try:
+        with _bot_db(commit=True) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS processed_messages ("
+                " scope TEXT, chat_id INTEGER, msg_id INTEGER,"
+                " seen_at REAL, PRIMARY KEY (scope, chat_id, msg_id))")
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO processed_messages"
+                " (scope, chat_id, msg_id, seen_at) VALUES (?, ?, ?, ?)",
+                (str(scope), int(chat_id), int(msg_id), time.time()))
+            # پاک‌سازی سبک ردیف‌های خیلی قدیمی (بیش از ۷ روز)
+            conn.execute(
+                "DELETE FROM processed_messages WHERE seen_at < ?",
+                (time.time() - 7 * 86400,))
+            return cur.rowcount > 0
+    except Exception:
+        return True
+
 def db_init_db():
     # کانکشنِ استارتاپ هم با بستنِ تضمین‌شده — اگر یکی از CREATEها
     # خطا بدهد، پروسه با کانکشنِ باز بالا نمی‌آید.
@@ -13508,6 +13569,9 @@ __all__ = [
     '_acc_ui_state',
     '_auto_update_loop_wrapper',
     '_bot_db',
+    'REPLAY_GUARD_MAX_AGE_SEC',
+    'is_stale_replay_event',
+    'claim_processed_message',
     '_checkpoint_and_clean_session',
     '_chmod_private',
     '_conn',
