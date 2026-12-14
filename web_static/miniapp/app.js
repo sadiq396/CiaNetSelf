@@ -113,6 +113,138 @@
       return fallback;
     });
   }
+
+  /* ── قالب‌بندی پیام همگانی/اعلان + عکس محافظت‌شده با هدر احراز هویت ── */
+  var FMT_DEFS = [['quote', 'نقل‌قول'], ['spoiler', 'اسپویلر'],
+    ['italic', 'کج'], ['bold', 'پررنگ'], ['underline', 'زیرخط'],
+    ['strikethrough', 'خط‌خورده'], ['monospace', 'تک‌فاصله']];
+  function fmtList(formats) {
+    var valid = FMT_DEFS.map(function (f) { return f[0]; });
+    return (Array.isArray(formats) ? formats : []).filter(function (f) {
+      return valid.indexOf(f) >= 0;
+    });
+  }
+  function fmtLabel(key) {
+    var hit = FMT_DEFS.filter(function (f) { return f[0] === key; })[0];
+    return hit ? hit[1] : key;
+  }
+  function textHtml(text) {
+    return esc(text || '').replace(/\n/g, '<br>');
+  }
+  function fmtHtml(text, formats) {
+    var fmts = fmtList(formats);
+    var html = textHtml(text);
+    if (!html) return '';
+    if (fmts.indexOf('monospace') >= 0)
+      html = '<code class="fmt-mono">' + html + '</code>';
+    if (fmts.indexOf('bold') >= 0) html = '<strong>' + html + '</strong>';
+    if (fmts.indexOf('italic') >= 0) html = '<em>' + html + '</em>';
+    if (fmts.indexOf('underline') >= 0) html = '<u>' + html + '</u>';
+    if (fmts.indexOf('strikethrough') >= 0) html = '<s>' + html + '</s>';
+    if (fmts.indexOf('spoiler') >= 0)
+      html = '<span class="fmt-spoiler" role="button" tabindex="0" ' +
+        'title="برای دیدن بزن">' + html + '</span>';
+    if (fmts.indexOf('quote') >= 0)
+      html = '<div class="fmt-quote">' + html + '</div>';
+    return '<div class="fmt-text">' + html + '</div>';
+  }
+  function wireSpoilers(root) {
+    Array.prototype.forEach.call(
+      (root || view).querySelectorAll('.fmt-spoiler:not([data-wired])'),
+      function (el) {
+        el.dataset.wired = '1';
+        function reveal(e) {
+          e.stopPropagation();
+          el.classList.toggle('revealed');
+        }
+        el.addEventListener('click', reveal);
+        el.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); reveal(e); }
+        });
+      });
+  }
+  /* عکس‌های photo_url پشت هدر X-Telegram-Init-Data هستند؛ با fetch
+     و همان هدر api() خوانده و به‌صورت blob/objectURL نشان داده می‌شوند. */
+  var authPhotoCache = {};
+  function authPhotoHtml(url, cls) {
+    if (!url) return '';
+    return '<img class="auth-photo ' + (cls || '') + '" data-auth-photo="' +
+      esc(url) + '" alt="عکس" loading="lazy">';
+  }
+  function wireAuthPhotos(root) {
+    Array.prototype.forEach.call(
+      (root || view).querySelectorAll('[data-auth-photo]:not([data-wired])'),
+      function (img) {
+        img.dataset.wired = '1';
+        var url = img.dataset.authPhoto;
+        if (/^(data:|blob:)/.test(url)) { img.src = url; return; }
+        if (!authPhotoCache[url]) {
+          var headers = {};
+          if (INIT) headers['X-Telegram-Init-Data'] = INIT;
+          authPhotoCache[url] = fetch(url, { headers: headers })
+            .then(function (r) {
+              if (!r.ok) throw new Error('photo ' + r.status);
+              return r.blob();
+            })
+            .then(function (b) { return URL.createObjectURL(b); });
+        }
+        authPhotoCache[url].then(function (objUrl) {
+          img.src = objUrl;
+          img.classList.add('loaded');
+        }).catch(function () {
+          delete authPhotoCache[url];
+          img.classList.add('auth-photo-failed');
+          img.alt = 'عکس در دسترس نیست';
+          img.removeAttribute('src');
+        });
+      });
+  }
+  function fmtDateEn(v) {  /* تاریخ با ارقام انگلیسی */
+    if (!v) return '';
+    return enDigits(String(v)).replace('T', ' ').replace(/\.\d+.*$/, '')
+      .replace(/Z$/, '').slice(0, 16);
+  }
+  /* فیلد عکس با پیش‌نمایش و دکمه حذف (تیکت و پیام همگانی) */
+  function photoFieldHtml(id, label) {
+    return '<div class="field"><label>' + esc(label || 'عکس (اختیاری)') +
+      '</label><input class="input" id="' + id +
+      '" type="file" accept="image/*">' +
+      '<div class="photo-preview hidden" id="' + id + 'Preview"></div></div>';
+  }
+  function hasPhoto(id) {
+    var input = $(id);
+    return !!(input && input.files && input.files[0]);
+  }
+  function wirePhotoField(id, onChange) {
+    var input = $(id), box = $(id + 'Preview');
+    if (!input || !box) return;
+    input.addEventListener('change', function () {
+      var f = input.files && input.files[0];
+      if (!f) {
+        box.className = 'photo-preview hidden'; box.innerHTML = '';
+        if (onChange) onChange();
+        return;
+      }
+      var r = new FileReader();
+      r.onload = function () {
+        box.className = 'photo-preview';
+        box.innerHTML = '<img src="' + r.result + '" alt="پیش‌نمایش عکس">' +
+          '<span class="grow">' + esc(f.name) + '</span>' +
+          '<button class="btn danger small" type="button" data-photo-remove>' +
+          'حذف عکس</button>';
+        box.querySelector('[data-photo-remove]')
+          .addEventListener('click', function () {
+            input.value = '';
+            box.className = 'photo-preview hidden'; box.innerHTML = '';
+            if (onChange) onChange();
+          });
+        if (onChange) onChange();
+      };
+      r.onerror = function () { toast('عکس خوانده نشد'); };
+      r.readAsDataURL(f);
+    });
+  }
+
   function showAuthError(e) {
     state.authError = true;
     if (!state.me || !state.me._verified) state.me = provisionalMe();
@@ -1636,20 +1768,29 @@
       }).join('') : '<div class="empty">هنوز محاسبه‌ای نیست.</div>';
     }
     view.innerHTML = head('ماشین‌حساب') +
-      '<div class="calc-wrap" dir="ltr"><div class="calc-display">' +
-      '<button class="calc-back" type="button" id="calcBack" aria-label="حذف رقم آخر">⌫</button>' +
+      '<div class="calc-page"><div class="calc-wrap" dir="ltr">' +
+      '<div class="calc-display">' +
+      '<button class="calc-sign" type="button" id="calcSign" ' +
+      'aria-label="مثبت / منفی" title="مثبت / منفی">±</button>' +
       '<div class="expr" id="calcExpr" dir="ltr"></div>' +
       '<div class="val" id="calcVal" dir="ltr">0</div></div>' +
       '<div class="calc-grid" id="calcGrid"></div></div>' +
       '<div class="calc-hist-head"><h2 class="sec">تاریخچه</h2>' +
       '<button class="btn ghost small" type="button" id="calcClearHist">پاک کردن</button></div>' +
-      '<div id="calcHist">' + histHtml() + '</div>';
+      '<div id="calcHist">' + histHtml() + '</div></div>';
     wireBack();
-    var keys = ['C', '±', '%', '÷', '7', '8', '9', '×', '4', '5', '6', '−',
-      '1', '2', '3', '+', '0', '.', '='];
+    /* چیدمان نمونه: C ⌫ % ÷ / 7 8 9 × / 4 5 6 − / 1 2 3 + /
+       مبدل 0 . = — کلید مبدل (پایین-چپ) مبدل ارز صفحه بازار را باز می‌کند. */
+    var keys = ['C', '⌫', '%', '÷', '7', '8', '9', '×', '4', '5', '6', '−',
+      '1', '2', '3', '+', 'conv', '0', '.', '='];
     $('calcGrid').innerHTML = keys.map(function (k) {
-      var cls = '÷×−+='.indexOf(k) >= 0 ? 'op' : ('C±%'.indexOf(k) >= 0 ? 'fn' : '');
-      if (k === '0') cls += ' zero';
+      if (k === 'conv') {
+        return '<button type="button" class="conv" data-k="conv" ' +
+          'aria-label="مبدل ارز" title="مبدل ارز">' + ICON.swap + '</button>';
+      }
+      var cls = k === '=' ? 'eq'
+        : ('÷×−+'.indexOf(k) >= 0 ? 'op'
+          : ('C⌫%'.indexOf(k) >= 0 ? 'fn' : 'num'));
       return '<button type="button" class="' + cls + '" data-k="' + k +
         '" aria-label="' + k + '">' + k + '</button>';
     }).join('');
@@ -1701,10 +1842,10 @@
     $('calcClearHist').addEventListener('click', function () {
       state.calcHist = []; saveHist();
     });
-    $('calcBack').addEventListener('click', function () {
-      if (fresh || val === 'خطا') return;
-      val = val.length > 1 ? val.slice(0, -1) : '0';
-      if (val === '-') val = '0';
+    $('calcSign').addEventListener('click', function () {
+      if (val !== '0' && val !== 'خطا') {
+        val = val.charAt(0) === '-' ? val.slice(1) : '-' + val;
+      }
       draw();
     });
     Array.prototype.forEach.call($('calcGrid').querySelectorAll('[data-k]'), function (b) {
@@ -1713,10 +1854,12 @@
         try {
           if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred('light');
         } catch (e) {}
-        if (k === 'C') { expr = ''; val = '0'; fresh = true; awaiting = false; }
-        else if (k === '±') {
-          if (val !== '0' && val !== 'خطا') {
-            val = val.charAt(0) === '-' ? val.slice(1) : '-' + val;
+        if (k === 'conv') { sub('market'); return; }
+        else if (k === 'C') { expr = ''; val = '0'; fresh = true; awaiting = false; }
+        else if (k === '⌫') {
+          if (!fresh && val !== 'خطا') {
+            val = val.length > 1 ? val.slice(0, -1) : '0';
+            if (val === '-') val = '0';
           }
         } else if (k === '%') {
           if (val !== 'خطا') val = String(Math.round((parseFloat(val) / 100) * 1e12) / 1e12);
@@ -3009,7 +3152,8 @@
     });
   };
 
-  /* ── زنگوله اعلان‌ها: تیکت با زدن باز می‌شود، حذف تکی/همه ── */
+  /* ── زنگوله اعلان‌ها: پیام همگانی با عکس و قالب، خوانده/ناخوانده،
+     حذف تکی/همه؛ بازکردن صفحه اعلان‌های دیده‌شده را seen می‌کند ── */
   PAGES.notifications = function () {
     loading();
     apiSoft('/api/miniapp/notifications', { items: [], unread: 0 }).then(function (j) {
@@ -3023,16 +3167,35 @@
             'حذف همه اعلان‌ها</button><div style="height:9px"></div>' +
             items.map(function (n) {
               var isTicket = n.kind === 'ticket_reply' && n.ticket_id;
-              return '<div class="card notif-card' + (isTicket ? ' tappable' : '') +
-                '"' + (isTicket ? ' data-ticket="' + esc(n.ticket_id) + '"' : '') + '>' +
+              var isBroadcast = n.kind === 'broadcast';
+              var unread = n.read !== true;
+              var title = n.title ||
+                (isBroadcast ? 'پیام همگانی'
+                  : (n.kind === 'redeem' ? 'کد هدیه' : 'اعلان'));
+              var body = n.text || n.message ||
+                (n.duration_days
+                  ? 'اشتراک ' + faNum(n.duration_days, 0) + ' روزه' : '');
+              return '<div class="card notif-card' +
+                (isTicket ? ' tappable' : '') +
+                (unread ? ' unread' : ' read') + '"' +
+                (isTicket ? ' data-ticket="' + esc(n.ticket_id) + '"' : '') + '>' +
                 '<div class="notif-top"><b>' +
-                esc(n.title || (n.kind === 'redeem' ? 'کد هدیه' : 'اعلان')) + '</b>' +
+                (unread ? '<span class="notif-dot" aria-label="ناخوانده"></span>' : '') +
+                esc(title) + '</b>' +
                 '<button class="notif-del" type="button" data-del="' +
                 esc(keyOf(n)) + '" aria-label="حذف اعلان">✕</button></div>' +
+                (n.has_photo || n.photo_url
+                  ? authPhotoHtml(n.photo_url, 'notif-photo') : '') +
                 (n.code ? '<p><span class="cmd" data-copy="' + esc(n.code) + '">' +
                   esc(n.code) + '</span></p>' : '') +
-                '<p class="muted">' + esc(n.text || n.message ||
-                  (n.duration_days ? 'اشتراک ' + faNum(n.duration_days, 0) + ' روزه' : '')) + '</p>' +
+                (body
+                  ? (isBroadcast || (n.formats && n.formats.length)
+                      ? fmtHtml(body, n.formats)
+                      : '<p class="muted">' + textHtml(body) + '</p>')
+                  : '') +
+                (n.created_at
+                  ? '<p class="muted notif-date" dir="ltr">' +
+                    esc(fmtDateEn(n.created_at)) + '</p>' : '') +
                 (n.code && n.can_redeem !== false
                   ? '<button class="btn green small" type="button" data-redeem="' +
                     esc(n.code) + '">فعال کن</button>'
@@ -3042,10 +3205,10 @@
                 '</div>';
             }).join('')
           : '<div class="empty">اعلان تازه‌ای نیست.</div>');
-      wireBack(); wireCopy();
+      wireBack(); wireCopy(); wireAuthPhotos(view); wireSpoilers(view);
       Array.prototype.forEach.call(view.querySelectorAll('[data-ticket]'), function (c) {
         c.addEventListener('click', function (e) {
-          if (e.target.closest('[data-del],[data-copy]')) return;
+          if (e.target.closest('[data-del],[data-copy],.fmt-spoiler')) return;
           state.ticketId = c.dataset.ticket;
           sub('ticketDetail');
         });
@@ -3078,8 +3241,16 @@
             'کد فعال شد و اشتراک آمد', function () { PAGES.notifications(); });
         });
       });
-      api('/api/miniapp/notifications/seen', { method: 'POST', body: {} })
-        .then(function () { paintBell(0); }).catch(function () {});
+      /* دیده‌شدن: کلیدهای همین اعلان‌ها فرستاده می‌شود تا نشان زنگوله
+         پاک شود و دفعه بعد خوانده دیده شوند (نقطه ناخوانده این بار می‌ماند
+         تا معلوم باشد کدام‌ها تازه بودند). */
+      if (items.length) {
+        api('/api/miniapp/notifications/seen',
+          { method: 'POST', body: { keys: items.map(keyOf) } })
+          .then(function () { paintBell(0); }).catch(function () {});
+      } else {
+        paintBell(0);
+      }
     });
   };
   function paintBell(n) {
@@ -3154,8 +3325,7 @@
       view.innerHTML = head('پشتیبانی و تیکت') +
         '<div class="field"><label>موضوع</label><input class="input" id="tkSubject"></div>' +
         '<div class="field"><label>متن پیام</label><textarea class="input" id="tkText"></textarea></div>' +
-        '<div class="field"><label>عکس (اختیاری)</label>' +
-        '<input class="input" id="tkPhoto" type="file" accept="image/*"></div>' +
+        photoFieldHtml('tkPhoto', 'عکس (اختیاری — متن یا عکس، یکی کافی است)') +
         '<button class="btn primary block" type="button" id="tkSend">ارسال تیکت</button>' +
         '<h2 class="sec">تیکت‌های من</h2>' +
         (items.length ? items.map(function (t) {
@@ -3164,13 +3334,15 @@
             esc(t.subject || 'تیکت') + '</b><small>' + esc(t.status_fa || t.status || '') +
             '</small></span><span class="chev">‹</span></button>';
         }).join('') : '<div class="empty">تیکتی نیست.</div>');
-      wireBack();
+      wireBack(); wirePhotoField('tkPhoto');
       Array.prototype.forEach.call(view.querySelectorAll('[data-ticket]'), function (b) {
         b.addEventListener('click', function () { state.ticketId = b.dataset.ticket; sub('ticketDetail'); });
       });
       $('tkSend').addEventListener('click', function () {
         var subject = $('tkSubject').value.trim(), text = $('tkText').value.trim();
-        if (!text) { toast('متن تیکت را وارد کن'); return; }
+        if (!text && !hasPhoto('tkPhoto')) {
+          toast('متن تیکت یا عکس را وارد کن'); return;
+        }
         readPhoto($('tkPhoto'), function (b64, name) {
           postForm('/api/miniapp/tickets',
             { subject: subject, message: text, photo_base64: b64 || '', photo_name: name || '' },
@@ -3194,18 +3366,26 @@
       var msgs = arr(j, ['messages', 'items']);
       view.innerHTML = head('تیکت') +
         (msgs.length ? msgs.map(function (m) {
-          return '<div class="msg' + (m.from_admin ? '' : ' mine') + '">' +
-            esc(m.text || m.message || '') +
-            '<br><small>' + esc(m.from_admin ? 'پشتیبانی' : 'تو') + '</small></div>';
+          var admin = m.from_admin || m.sender_role === 'admin' ||
+            m.role === 'admin';
+          return '<div class="msg' + (admin ? '' : ' mine') + '">' +
+            ((m.has_photo || m.photo_url)
+              ? authPhotoHtml(m.photo_url, 'msg-photo') : '') +
+            textHtml(m.text || m.message || m.body || '') +
+            '<br><small>' + esc(admin ? 'پشتیبانی' : 'تو') +
+            (m.created_at ? ' • ' + esc(fmtDateEn(m.created_at)) : '') +
+            '</small></div>';
         }).join('') : '<div class="empty">پیامی نیست.</div>') +
         '<div class="field"><label>پاسخ</label><textarea class="input" id="tkReply"></textarea></div>' +
-        '<div class="field"><label>عکس (اختیاری)</label>' +
-        '<input class="input" id="tkReplyPhoto" type="file" accept="image/*"></div>' +
+        photoFieldHtml('tkReplyPhoto',
+          'عکس (اختیاری — متن یا عکس، یکی کافی است)') +
         '<button class="btn primary block" type="button" id="tkReplyGo">ارسال پاسخ</button>';
-      wireBack();
+      wireBack(); wireAuthPhotos(view); wirePhotoField('tkReplyPhoto');
       $('tkReplyGo').addEventListener('click', function () {
         var text = $('tkReply').value.trim();
-        if (!text) { toast('متن پاسخ را وارد کن'); return; }
+        if (!text && !hasPhoto('tkReplyPhoto')) {
+          toast('متن پاسخ یا عکس را وارد کن'); return;
+        }
         readPhoto($('tkReplyPhoto'), function (b64, name) {
           postForm('/api/miniapp/tickets/' + id + '/reply',
             { text: text, photo_base64: b64 || '', photo_name: name || '' },
@@ -3771,10 +3951,11 @@
           return '<div class="msg' + (admin ? ' mine' : '') + '">' +
             (q ? '<div class="msg-quote">↩ ' +
               esc((q.text || 'عکس').slice(0, 160)) + '</div>' : '') +
-            esc(m.text || m.body || '') +
-            (m.has_photo ? '<br><small>عکس ضمیمه دارد</small>' : '') +
+            ((m.has_photo || m.photo_url)
+              ? authPhotoHtml(m.photo_url, 'msg-photo') : '') +
+            textHtml(m.text || m.body || m.message || '') +
             '<br><small>' + esc(m.sender_name || (admin ? 'پشتیبانی' : 'کاربر')) +
-            (m.created_at ? ' • ' + esc(m.created_at) : '') + '</small>' +
+            (m.created_at ? ' • ' + esc(fmtDateEn(m.created_at)) : '') + '</small>' +
             (!admin && t.status === 'open'
               ? '<br><button class="btn ghost small" type="button" ' +
                 'data-reply-to="' + esc(m.id) + '">↩ پاسخ به این پیام</button>'
@@ -3785,11 +3966,13 @@
             '<div class="field"><label>پاسخ به ' + esc(u.name || 'کاربر') +
             ' (آیدی ' + plainId(u.user_id || t.user_id) + ')</label>' +
             '<textarea class="input" id="atText"></textarea></div>' +
+            photoFieldHtml('atPhoto',
+              'عکس (اختیاری — متن یا عکس، یکی کافی است)') +
             '<div class="admin-actions">' +
             '<button class="btn primary" type="button" id="atReply">ارسال پاسخ</button>' +
             '<button class="btn danger" type="button" id="atClose">بستن تیکت</button></div>'
           : '<div class="empty">این تیکت بسته شده است.</div>');
-      wireBack();
+      wireBack(); wireAuthPhotos(view); wirePhotoField('atPhoto');
       function paintQuote() {
         var box = $('atQuote');
         if (!box) return;
@@ -3812,11 +3995,16 @@
       var replyBtn = $('atReply'), closeBtn = $('atClose');
       if (replyBtn) replyBtn.addEventListener('click', function () {
         var text = $('atText').value.trim();
-        if (!text) { toast('متن پاسخ را بنویس'); return; }
-        admPost('/api/miniapp/tickets/' + tid + '/reply',
-          { text: text, reply_to_message_id: replyTo },
-          'پاسخ به ' + (u.name || 'کاربر') + ' ارسال شد',
-          function () { PAGES.adminTicket(); });
+        if (!text && !hasPhoto('atPhoto')) {
+          toast('متن پاسخ یا عکس را وارد کن'); return;
+        }
+        readPhoto($('atPhoto'), function (b64, name) {
+          admPost('/api/miniapp/tickets/' + tid + '/reply',
+            { text: text, reply_to_message_id: replyTo,
+              photo_base64: b64 || '', photo_name: name || '' },
+            'پاسخ به ' + (u.name || 'کاربر') + ' ارسال شد',
+            function () { PAGES.adminTicket(); });
+        });
       });
       if (closeBtn) closeBtn.addEventListener('click', function () {
         askConfirm('بستن تیکت', 'تیکت ' + (u.name || 'کاربر') + ' بسته شود؟',
@@ -4053,30 +4241,181 @@
     });
   };
 
-  /* پیام همگانی + تاریخچه */
+  /* پیام همگانی: قالب‌های مستقل + عکس + پیش‌نمایش زنده؛
+     تاریخچه با انتخاب تکی/همه و حذف تکی/گروهی */
   PAGES.adminBroadcast = function () {
     if (!adminGuard()) return;
     loading();
     apiSoft('/api/miniapp/admin/broadcasts', { broadcasts: [] }).then(function (j) {
       var items = arr(j, ['broadcasts', 'items']);
+      var selectedFmts = {};  /* هر قالب سوییچ مستقل خودش را دارد */
+      function statusFa(b) {
+        if (b.status_fa) return b.status_fa;
+        return { sent: 'ارسال شد', queued: 'در صف ارسال',
+          pending: 'در صف ارسال', sending: 'در حال ارسال',
+          failed: 'ناموفق', error: 'ناموفق' }[b.status] || (b.status || '');
+      }
       view.innerHTML = head('پیام همگانی') +
-        '<div class="field"><label>متن پیام</label><textarea class="input" id="bcText"></textarea></div>' +
-        '<button class="btn primary block" type="button" id="bcSend">ارسال به همه</button>' +
+        '<div class="field"><label>متن پیام</label>' +
+        '<textarea class="input" id="bcText" ' +
+        'placeholder="متن پیام همگانی… (اگر عکس باشد متن اختیاری است)">' +
+        '</textarea></div>' +
+        '<div class="field"><label>قالب متن (هرکدام مستقل روشن/خاموش)</label>' +
+        '<div class="chips fmt-chips" id="bcFmts">' +
+        FMT_DEFS.map(function (f) {
+          return '<button class="chip fmt-chip" type="button" data-fmt="' +
+            f[0] + '" aria-pressed="false">' + esc(f[1]) + '</button>';
+        }).join('') + '</div></div>' +
+        photoFieldHtml('bcPhoto', 'عکس (اختیاری — متن یا عکس، یکی کافی است)') +
+        '<div class="field"><label>پیش‌نمایش</label>' +
+        '<div class="card bc-preview" id="bcPreview">' +
+        '<p class="muted">متن را بنویس تا پیش‌نمایش با قالب‌های انتخابی ' +
+        'اینجا دیده شود.</p></div></div>' +
+        '<button class="btn primary block" type="button" id="bcSend">' +
+        'ارسال به همه</button>' +
         '<h2 class="sec">تاریخچه ارسال</h2>' +
-        (items.length ? items.map(function (b) {
-          return '<div class="card"><p>' + esc(b.text || '') + '</p>' +
-            '<p class="muted">' + esc(b.status_fa || b.status || '') + ' ' +
-            esc(b.created_at || b.sent_at || '') + '</p></div>';
-        }).join('') : '<div class="empty">پیام همگانی فرستاده نشده.</div>');
-      wireBack();
+        (items.length
+          ? '<div class="bc-history-tools">' +
+            '<label class="bc-check-all"><input type="checkbox" ' +
+            'id="bcSelectAll"> انتخاب همه</label>' +
+            '<button class="btn danger small" type="button" ' +
+            'id="bcDeleteSelected" disabled>حذف انتخاب‌شده‌ها</button></div>' +
+            items.map(function (b) {
+              var fmts = fmtList(b.formats);
+              return '<div class="card bc-item">' +
+                '<div class="bc-item-top">' +
+                '<label class="bc-check"><input type="checkbox" ' +
+                'data-bc-check="' + esc(b.id) + '" ' +
+                'aria-label="انتخاب این پیام"></label>' +
+                '<span class="grow"><b>پیام همگانی #' + plainId(b.id) +
+                '</b></span>' +
+                '<button class="btn danger small" type="button" ' +
+                'data-bc-del="' + esc(b.id) + '">حذف</button></div>' +
+                ((b.has_photo || b.photo_url)
+                  ? authPhotoHtml(b.photo_url, 'bc-photo') : '') +
+                (b.text ? fmtHtml(b.text, fmts) : '') +
+                (fmts.length
+                  ? '<div class="chips bc-fmt-tags">' + fmts.map(function (f) {
+                      return '<span class="pill">' + esc(fmtLabel(f)) +
+                        '</span>';
+                    }).join('') + '</div>' : '') +
+                '<p class="muted bc-meta">' + esc(statusFa(b)) +
+                ((b.sent_at || b.created_at)
+                  ? ' • <span dir="ltr">' +
+                    esc(fmtDateEn(b.sent_at || b.created_at)) + '</span>'
+                  : '') + '</p></div>';
+            }).join('')
+          : '<div class="empty">پیام همگانی فرستاده نشده.</div>');
+      wireBack(); wireAuthPhotos(view); wireSpoilers(view);
+
+      function chosenFmts() {
+        return FMT_DEFS.map(function (f) { return f[0]; })
+          .filter(function (k) { return selectedFmts[k]; });
+      }
+      function paintPreview() {
+        var text = $('bcText').value.trim();
+        var box = $('bcPreview');
+        box.innerHTML = text
+          ? fmtHtml(text, chosenFmts())
+          : '<p class="muted">' +
+            (hasPhoto('bcPhoto')
+              ? 'فقط عکس ارسال می‌شود (بدون متن).'
+              : 'متن را بنویس تا پیش‌نمایش با قالب‌های انتخابی اینجا ' +
+                'دیده شود.') + '</p>';
+        wireSpoilers(box);
+      }
+      Array.prototype.forEach.call(
+        $('bcFmts').querySelectorAll('[data-fmt]'), function (chip) {
+          chip.addEventListener('click', function () {
+            var key = chip.dataset.fmt;
+            selectedFmts[key] = !selectedFmts[key];
+            chip.classList.toggle('active', !!selectedFmts[key]);
+            chip.setAttribute('aria-pressed',
+              selectedFmts[key] ? 'true' : 'false');
+            paintPreview();
+          });
+        });
+      $('bcText').addEventListener('input', paintPreview);
+      wirePhotoField('bcPhoto', paintPreview);
+      paintPreview();
+
       $('bcSend').addEventListener('click', function () {
         var text = $('bcText').value.trim();
-        if (!text) { toast('متن را وارد کن'); return; }
-        askConfirm('پیام همگانی', 'این پیام برای همه کاربران ارسال شود؟', function () {
-          admPost('/api/miniapp/admin/broadcast', { text: text },
-            'پیام همگانی در صف ارسال رفت', function () { PAGES.adminBroadcast(); });
-        });
+        if (!text && !hasPhoto('bcPhoto')) {
+          toast('متن پیام یا عکس را وارد کن'); return;
+        }
+        askConfirm('پیام همگانی',
+          'این پیام برای همه کاربران ارسال شود؟', function () {
+            readPhoto($('bcPhoto'), function (b64, name) {
+              admPost('/api/miniapp/admin/broadcast',
+                { text: text, formats: chosenFmts(),
+                  photo_base64: b64 || '', photo_name: name || '' },
+                'پیام همگانی در صف ارسال رفت',
+                function () { PAGES.adminBroadcast(); });
+            });
+          }, 'تأیید', 'لغو');
       });
+
+      /* تاریخچه: انتخاب تکی/همه + حذف با تأیید شیشه‌ای */
+      function checkedIds() {
+        return Array.prototype.slice.call(
+          view.querySelectorAll('[data-bc-check]:checked'))
+          .map(function (c) { return Number(c.dataset.bcCheck); })
+          .filter(function (n) { return !isNaN(n); });
+      }
+      function paintHistoryTools() {
+        var boxes = view.querySelectorAll('[data-bc-check]');
+        var ids = checkedIds();
+        var btn = $('bcDeleteSelected'), all = $('bcSelectAll');
+        if (btn) {
+          btn.disabled = !ids.length;
+          btn.textContent = 'حذف انتخاب‌شده‌ها' +
+            (ids.length ? ' (' + faNum(ids.length, 0) + ')' : '');
+        }
+        if (all) {
+          all.checked = boxes.length > 0 && ids.length === boxes.length;
+          all.indeterminate = ids.length > 0 && ids.length < boxes.length;
+        }
+      }
+      Array.prototype.forEach.call(
+        view.querySelectorAll('[data-bc-check]'), function (c) {
+          c.addEventListener('change', paintHistoryTools);
+        });
+      var selectAll = $('bcSelectAll');
+      if (selectAll) selectAll.addEventListener('change', function () {
+        Array.prototype.forEach.call(
+          view.querySelectorAll('[data-bc-check]'), function (c) {
+            c.checked = selectAll.checked;
+          });
+        paintHistoryTools();
+      });
+      var delSelected = $('bcDeleteSelected');
+      if (delSelected) delSelected.addEventListener('click', function () {
+        var ids = checkedIds();
+        if (!ids.length) { toast('اول یک پیام را انتخاب کن'); return; }
+        askConfirm('حذف پیام‌های همگانی',
+          faNum(ids.length, 0) +
+            ' پیام همگانی انتخاب‌شده از تاریخچه حذف شود؟ برگشت ندارد.',
+          function () {
+            admPost('/api/miniapp/admin/broadcasts/delete',
+              { ids: ids, all: false }, 'پیام‌های انتخاب‌شده حذف شد',
+              function () { PAGES.adminBroadcast(); });
+          }, 'تأیید', 'لغو');
+      });
+      Array.prototype.forEach.call(
+        view.querySelectorAll('[data-bc-del]'), function (b) {
+          b.addEventListener('click', function () {
+            askConfirm('حذف پیام همگانی',
+              'این پیام همگانی از تاریخچه حذف شود؟ برگشت ندارد.',
+              function () {
+                admPost('/api/miniapp/admin/broadcasts/delete',
+                  { ids: [Number(b.dataset.bcDel)], all: false },
+                  'پیام همگانی حذف شد',
+                  function () { PAGES.adminBroadcast(); });
+              }, 'تأیید', 'لغو');
+          });
+        });
+      paintHistoryTools();
     });
   };
 

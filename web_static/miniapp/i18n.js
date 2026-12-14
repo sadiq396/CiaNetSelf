@@ -20,6 +20,11 @@
 
   /* ── فرهنگ رابط کاربری: فارسی → English ── */
   var DICT = {
+    "متن را بنویس تا پیش‌نمایش با قالب‌های انتخابی اینجا": "Write the text to preview it here with the selected formats",
+    'placeholder="متن پیام همگانی… (اگر عکس باشد متن اختیاری است)">': 'Broadcast text… (optional if a photo is attached)',
+    "عکس (اختیاری — متن یا عکس، یکی کافی است)": "Photo (optional — text or photo, one is enough)",
+    "پیام همگانی انتخاب‌شده از تاریخچه حذف شود؟ برگشت ندارد.": "Delete the selected broadcasts from history? This cannot be undone.",
+    "این پیام همگانی از تاریخچه حذف شود؟ برگشت ندارد.": "Delete this broadcast from history? This cannot be undone.",
     "موقعیت پیدا نشد؛ اجازه موقعیت را بررسی کن و دوباره تلاش کن.": "Location not found; check location permission and try again.",
     "از تنظیمات تلگرام/گوشی، اجازه موقعیت را برای این مینی‌اپ روشن کن.": "Turn on location permission for this Mini App in Telegram/phone settings.",
     "موقعیت در این دستگاه در دسترس نیست؛ شهر را جستجو کن.": "Location is not available on this device; search for a city.",

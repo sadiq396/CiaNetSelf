@@ -9,14 +9,18 @@ CSS = (ROOT / "web_static/miniapp/styles.css").read_text(encoding="utf-8")
 
 
 def test_calculator_ltr_compact():
+    # Sample layout: rounded-rectangle keys, orange operators, solid orange =
     assert 'class="calc-wrap" dir="ltr"' in APP
-    keys = "var keys = ['C', '±', '%', '÷', '7', '8', '9', '×', '4', '5', '6', '−'"
-    assert keys in APP  # iPhone order, rendered LTR
-    assert ".calc-wrap{max-width:312px" in CSS
-    assert ".calc-grid{gap:8px;margin-top:10px;direction:ltr}" in CSS
-    assert "#calcHist{max-width:312px;margin:0 auto 26px}" in CSS
-    # 390px phone: keys (312-3*8)/4 = 72px, total calc ~484px + history head
-    assert (312 - 24) / 4 == 72
+    keys = "var keys = ['C', '⌫', '%', '÷', '7', '8', '9', '×', '4', '5', '6', '−',"
+    assert keys in APP
+    assert "'1', '2', '3', '+', 'conv', '0', '.', '=']" in APP
+    assert "html[data-theme] #view .calc-wrap{max-width:360px" in CSS
+    assert "height:clamp(52px,8vh,62px);min-height:52px;border-radius:16px" in CSS
+    assert "html[data-theme] #view .calc-grid button.eq{" in CSS
+    # final calc override must come after the old circle rules
+    assert CSS.rindex("border-radius:16px") > CSS.rindex("border-radius:50%")
+    # 390px phone: 5 rows * 62 + gaps/display fits above bottom nav
+    assert 5 * 62 + 4 * 9 + 110 < 700
 
 
 def test_fal_single_card_no_duplicate_banner():

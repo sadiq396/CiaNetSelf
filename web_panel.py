@@ -1865,19 +1865,34 @@ async def miniapp_admin_payment_reject(pay_id: int, request: Request):
 
 
 class MiniappBroadcastRequest(BaseModel):
-    text: str
+    text: str = ""
+    # قالب‌های مستقل: quote/spoiler/italic/bold/underline/strikethrough/monospace
+    formats: List[str] = []
+    photo_base64: str = ""
+    photo_name: str = ""
+
+
+class MiniappBroadcastDeleteRequest(BaseModel):
+    ids: List[int] = []
+    all: bool = False
 
 
 @app.post("/api/miniapp/admin/broadcast")
 async def miniapp_admin_broadcast(req: MiniappBroadcastRequest,
                                   request: Request):
+    """پیام همگانی قالب‌دار/عکس‌دار: در صف ربات + فوراً در اعلان‌ها."""
     ctx = _miniapp_auth(request)
     _miniapp_require_admin(ctx)
     cp = _crypto()
+    photo = _save_broadcast_photo(req.photo_base64, req.photo_name)
     try:
-        item = cp.queue_broadcast(_miniapp_db_path(), req.text,
-                                  actor_id=int(ctx["user_id"]), is_admin=True)
+        item = cp.queue_broadcast(
+            _miniapp_db_path(), req.text, actor_id=int(ctx["user_id"]),
+            is_admin=True, formats=req.formats or [],
+            photo_path=photo.get("photo_path"),
+            photo_mime=photo.get("photo_mime"))
     except Exception as e:
+        _remove_broadcast_photo_file(photo.get("photo_path"))
         raise HTTPException(400, str(e))
     return {"ok": True, "broadcast": item,
             "note": "در صف ارسال ربات قرار گرفت."}
@@ -1887,7 +1902,38 @@ async def miniapp_admin_broadcast(req: MiniappBroadcastRequest,
 async def miniapp_admin_broadcasts(request: Request):
     ctx = _miniapp_auth(request)
     _miniapp_require_admin(ctx)
-    return {"ok": True, "broadcasts": _crypto().list_broadcasts(_miniapp_db_path())}
+    return {"ok": True, "broadcasts": _crypto().list_broadcasts(
+        _miniapp_db_path(), limit=50)}
+
+
+@app.post("/api/miniapp/admin/broadcasts/delete")
+async def miniapp_admin_broadcasts_delete(
+        req: MiniappBroadcastDeleteRequest, request: Request):
+    """حذف تاریخچه‌ی همگانی (انتخابی/همه) — از اعلان کاربران هم می‌رود."""
+    ctx = _miniapp_auth(request)
+    _miniapp_require_admin(ctx)
+    res = _crypto().delete_broadcasts(
+        _miniapp_db_path(), ids=req.ids or [], all=bool(req.all),
+        is_admin=True)
+    for rel in res.get("photo_paths") or []:
+        _remove_broadcast_photo_file(rel)
+    return {"ok": True, "deleted": res.get("deleted", 0)}
+
+
+@app.get("/api/miniapp/broadcasts/{broadcast_id}/photo")
+async def miniapp_broadcast_photo(broadcast_id: int, request: Request):
+    """عکس پیام همگانی — فقط کاربر واردشده (هویت تلگرام)."""
+    _miniapp_auth(request)
+    item = _crypto().get_broadcast(_miniapp_db_path(), broadcast_id)
+    if not item or not item.get("photo_path"):
+        raise HTTPException(404, "عکس پیدا نشد")
+    root = (Path(DATA_DIR) / "broadcast_photos").resolve()
+    path = (Path(DATA_DIR) / item["photo_path"]).resolve()
+    if root not in path.parents or not path.is_file():
+        raise HTTPException(404, "عکس پیدا نشد")
+    from fastapi.responses import FileResponse
+    return FileResponse(str(path),
+                        media_type=item.get("photo_mime") or "image/jpeg")
 
 
 @app.get("/api/miniapp/admin/settings")
@@ -4246,12 +4292,14 @@ def _ticket_identity(uid) -> dict:
     return info
 
 
-def _queue_bot_dm(recipient_id, text, role="user") -> bool:
+def _queue_bot_dm(recipient_id, text, role="user", photo_path=None,
+                  photo_mime=None) -> bool:
     """پیام ربات به یک کاربر مشخص از صف مشترک؛ پروسه ربات تحویل می‌دهد.
 
     برای پاسخ تیکت ادمین از مینی‌اپ: پاسخ فقط به صاحب همان تیکت
-    می‌رسد، نه همگانی و نه کاربر دیگر."""
-    if not recipient_id or not (text or "").strip():
+    می‌رسد، نه همگانی و نه کاربر دیگر. photo_path (نسبی زیر DATA_DIR)
+    یعنی عکس تیکت هم با ربات تحویل می‌شود و متن کپشن آن است."""
+    if not recipient_id or (not (text or "").strip() and not photo_path):
         return False
     try:
         from cianet import crypto_payments as _cp
@@ -4261,9 +4309,12 @@ def _queue_bot_dm(recipient_id, text, role="user") -> bool:
         with sqlite3.connect(_miniapp_db_path()) as conn:
             conn.execute(
                 "INSERT INTO crypto_notifications (invoice_id, "
-                "recipient_role, recipient_id, text, status, created_at) "
-                "VALUES (NULL, ?, ?, ?, 'queued', ?)",
-                (role, int(recipient_id), text[:4000], now))
+                "recipient_role, recipient_id, text, status, created_at, "
+                "photo_path, photo_mime) "
+                "VALUES (NULL, ?, ?, ?, 'queued', ?, ?, ?)",
+                (role, int(recipient_id),
+                 (text or "")[:1024 if photo_path else 4000], now,
+                 photo_path, photo_mime))
             conn.commit()
         return True
     except Exception:
@@ -4385,7 +4436,8 @@ async def miniapp_tickets_create(req: MiniappTicketCreateRequest, request: Reque
             f"📌 موضوع: {subject}\n\n{message or '📷 عکس'}"
             "\n\n↩️ روی همین پیام ریپلای بزن تا جوابت به همین کاربر بره، "
             "یا از پنل ادمین مینی‌اپ تیکتش رو انتخاب کن.",
-            role="admin")
+            role="admin", photo_path=photo.get("photo_path"),
+            photo_mime=photo.get("photo_mime"))
     return {"ok": True, "id": tid}
 
 
@@ -4403,7 +4455,11 @@ async def miniapp_ticket_detail(ticket_id: int, request: Request):
     msgs = core.list_ticket_messages(ticket_id)
     ident = _ticket_identity(t["user_id"])
     for _m in msgs:
+        # کاربر و ادمین هر دو عکس را می‌بینند؛ مسیر داخلی فایل لو نمی‌رود
         _m["has_photo"] = bool(_m.get("photo_path"))
+        _m["photo_url"] = (
+            f"/api/miniapp/tickets/{int(ticket_id)}/photo/{int(_m['id'])}"
+            if _m["has_photo"] else None)
         _m.pop("photo_path", None)
         _m["sender_name"] = ("پشتیبانی" if _m.get("sender_role") == "admin"
                              else ident["name"])
@@ -4451,7 +4507,9 @@ async def miniapp_ticket_reply(ticket_id: int, req: MiniappTicketReplyRequest, r
         if quoted:
             body += f"\n> {quoted}\n"
         body += f"\n{text or '📷 عکس در مینی‌اپ'}"
-        if _queue_bot_dm(int(t["user_id"]), body, role="user"):
+        if _queue_bot_dm(int(t["user_id"]), body, role="user",
+                         photo_path=photo.get("photo_path"),
+                         photo_mime=photo.get("photo_mime")):
             notified = int(t["user_id"])
     else:
         _uname = f" (@{ident['username']})" if ident["username"] else ""
@@ -4463,7 +4521,8 @@ async def miniapp_ticket_reply(ticket_id: int, req: MiniappTicketReplyRequest, r
                 f"🆔 آیدی عددی: `{t['user_id']}`\n\n{text or '📷 عکس'}"
                 "\n\n↩️ روی همین پیام ریپلای بزن تا جوابت به همین "
                 "کاربر بره.",
-                role="admin")
+                role="admin", photo_path=photo.get("photo_path"),
+                photo_mime=photo.get("photo_mime"))
     return {"ok": True, "message_id": mid, "notified_user_id": notified,
             "user": ident}
 
@@ -4486,22 +4545,14 @@ async def miniapp_ticket_close(ticket_id: int, request: Request):
     return {"ok": True}
 
 
-# ─── عکس تیکت + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ³) ─────────────────────
+# ─── عکس تیکت/همگانی + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ³) ─────────────
 _TICKET_PHOTO_MAX = 8 * 1024 * 1024
-_TICKET_PHOTO_TYPES = (
-    (b"\xff\xd8\xff", "jpg", "image/jpeg"),
-    (b"\x89PNG\r\n\x1a\n", "png", "image/png"),
-    (b"GIF87a", "gif", "image/gif"),
-    (b"GIF89a", "gif", "image/gif"),
-)
 
 
-def _save_ticket_photo(ticket_id, photo_base64, photo_name=""):
-    """ذخیره‌ی عکس تیکت از base64 مینی‌اپ؛ فقط تصویر واقعی، حداکثر ۸MB.
-
-    خروجی kwargs آماده برای core.add_ticket_message است. مسیر ذخیره‌شده
-    نسبی زیر DATA_DIR است تا جابه‌جایی سرور آن را نشکند.
-    """
+def _save_miniapp_photo(rel_dir, photo_base64, photo_name=""):
+    """ذخیره‌ی عکس base64 مینی‌اپ زیر DATA_DIR/<rel_dir>؛ فقط تصویر
+    واقعی (magic bytes)، حداکثر ۸MB. مسیر برگشتی نسبی زیر DATA_DIR
+    است تا جابه‌جایی سرور آن را نشکند و ربات همان را بخواند."""
     raw = (photo_base64 or "").strip()
     if not raw:
         return {}
@@ -4514,16 +4565,12 @@ def _save_ticket_photo(ticket_id, photo_base64, photo_name=""):
         raise HTTPException(400, "عکس معتبر نیست")
     if not data or len(data) > _TICKET_PHOTO_MAX:
         raise HTTPException(400, "حجم عکس باید کمتر از ۸ مگابایت باشد")
-    ext = mime = None
-    for magic, e, m in _TICKET_PHOTO_TYPES:
-        if data.startswith(magic):
-            ext, mime = e, m
-            break
-    if ext is None and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        ext, mime = "webp", "image/webp"
-    if ext is None:
+    from cianet.broadcast_format import sniff_image
+    sniffed = sniff_image(data)
+    if sniffed is None:
         raise HTTPException(400, "فقط عکس (JPG/PNG/WEBP/GIF) قبول می‌شود")
-    rel_dir = Path("ticket_photos") / str(int(ticket_id))
+    ext, mime = sniffed
+    rel_dir = Path(rel_dir)
     abs_dir = Path(DATA_DIR) / rel_dir
     abs_dir.mkdir(parents=True, exist_ok=True)
     fname = f"{secrets.token_hex(12)}.{ext}"
@@ -4532,6 +4579,31 @@ def _save_ticket_photo(ticket_id, photo_base64, photo_name=""):
                        str(photo_name or fname))[:80] or fname
     return {"photo_path": str(rel_dir / fname),
             "photo_name": safe_name, "photo_mime": mime}
+
+
+def _save_ticket_photo(ticket_id, photo_base64, photo_name=""):
+    """عکس تیکت — kwargs آماده برای core.add_ticket_message."""
+    return _save_miniapp_photo(
+        Path("ticket_photos") / str(int(ticket_id)),
+        photo_base64, photo_name)
+
+
+def _save_broadcast_photo(photo_base64, photo_name=""):
+    """عکس پیام همگانی زیر DATA_DIR/broadcast_photos (ربات هم می‌خواند)."""
+    return _save_miniapp_photo("broadcast_photos", photo_base64, photo_name)
+
+
+def _remove_broadcast_photo_file(rel_path):
+    """حذف best-effort فایل عکس همگانی، با گارد traversal."""
+    if not rel_path:
+        return
+    try:
+        root = (Path(DATA_DIR) / "broadcast_photos").resolve()
+        path = (Path(DATA_DIR) / str(rel_path)).resolve()
+        if root in path.parents and path.is_file():
+            path.unlink()
+    except Exception:
+        pass
 
 
 @app.get("/api/miniapp/tickets/{ticket_id}/photo/{message_id}")
@@ -4563,10 +4635,33 @@ def _redeem_mod():
     return _rd
 
 
+def _notif_state_tables(conn):
+    """جدول‌های وضعیت اعلان هر کاربر: خوانده‌شده (per-item) + حذف‌شده."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS miniapp_notification_read "
+        "(user_id INTEGER, notif_key TEXT, read_at TEXT, "
+        "PRIMARY KEY(user_id, notif_key))")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS miniapp_notification_dismissed "
+        "(user_id INTEGER, notif_key TEXT, dismissed_at TEXT, "
+        "PRIMARY KEY(user_id, notif_key))")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS miniapp_settings "
+        "(user_id INTEGER, key TEXT, value TEXT, "
+        "PRIMARY KEY(user_id, key))")
+
+
 @app.get("/api/miniapp/notifications")
 async def miniapp_notifications(request: Request):
-    """زنگوله‌ی بالای مینی‌اپ: کدهای هدیه‌ی قابل استفاده + پاسخ‌های
-    تازه‌ی پشتیبانی + هشدار نزدیک‌شدن انقضای اشتراک."""
+    """زنگوله‌ی بالای مینی‌اپ: پیام‌های همگانی + کدهای هدیه + پاسخ‌های
+    پشتیبانی + هشدار انقضای اشتراک؛ جدیدترین اول.
+
+    پیام همگانی همان لحظه‌ی صف‌شدن دیده می‌شود (منتظر تحویل ربات
+    نمی‌ماند). هر آیتم read دارد؛ منبع حقیقت جدول per-item
+    miniapp_notification_read است و bell_seen_at قدیمی فقط برای
+    آیتم‌های قبل از آن سازگاری نگه داشته می‌شود. unread = تعداد
+    خوانده‌نشده‌های حذف‌نشده (نشان زنگوله، همگانی را هم می‌شمارد).
+    """
     ctx = _miniapp_auth(request)
     uid = int(ctx["user_id"])
     rd = _redeem_mod()
@@ -4581,19 +4676,22 @@ async def miniapp_notifications(request: Request):
         "can_redeem": c.get("can_redeem", True),
         "used_recently": bool(c.get("used_recently")),
     } for c in codes]
-    seen = ""
+    broadcast_items = []
     try:
-        with sqlite3.connect(_miniapp_db_path()) as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS miniapp_settings "
-                "(user_id INTEGER, key TEXT, value TEXT, "
-                "PRIMARY KEY(user_id, key))")
-            row = conn.execute(
-                "SELECT value FROM miniapp_settings "
-                "WHERE user_id=? AND key='bell_seen_at'", (uid,)).fetchone()
-            seen = row[0] if row else ""
+        for b in _crypto().list_broadcasts(_miniapp_db_path(), limit=30):
+            broadcast_items.append({
+                "kind": "broadcast", "id": b["id"],
+                "key": f"broadcast:{b['id']}",
+                "title": "پیام همگانی",
+                "text": b.get("text") or "",
+                "formats": b.get("formats") or [],
+                "has_photo": bool(b.get("has_photo")),
+                "photo_url": b.get("photo_url"),
+                "status": b.get("status"),
+                "created_at": b.get("created_at") or "",
+            })
     except Exception:
-        seen = ""
+        broadcast_items = []
     ticket_items = []
     try:
         with _main()._conn() as c:
@@ -4610,6 +4708,10 @@ async def miniapp_notifications(request: Request):
                 "ticket_id": r["ticket_id"],
                 "title": f"پاسخ پشتیبانی در تیکت #{r['ticket_id']}",
                 "text": (r["text"] or ("📷 عکس" if r["photo_path"] else ""))[:200],
+                "has_photo": bool(r["photo_path"]),
+                "photo_url": (
+                    f"/api/miniapp/tickets/{r['ticket_id']}/photo/{r['id']}"
+                    if r["photo_path"] else None),
                 "created_at": r["created_at"],
             })
     except Exception:
@@ -4628,48 +4730,78 @@ async def miniapp_notifications(request: Request):
                             "created_at": ""}
     except Exception:
         sub_warn = None
-    all_items = items + ticket_items + ([sub_warn] if sub_warn else [])
+    all_items = (broadcast_items + items + ticket_items
+                 + ([sub_warn] if sub_warn else []))
+    read_keys, gone, seen = set(), set(), ""
     try:
         with sqlite3.connect(_miniapp_db_path()) as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS miniapp_notification_dismissed "
-                "(user_id INTEGER, notif_key TEXT, dismissed_at TEXT, "
-                "PRIMARY KEY(user_id, notif_key))")
+            _notif_state_tables(conn)
+            read_keys = {r[0] for r in conn.execute(
+                "SELECT notif_key FROM miniapp_notification_read "
+                "WHERE user_id=?", (uid,))}
             gone = {r[0] for r in conn.execute(
                 "SELECT notif_key FROM miniapp_notification_dismissed "
                 "WHERE user_id=?", (uid,))}
-        all_items = [i for i in all_items if i.get("key") not in gone]
-        items = [i for i in items if i.get("key") not in gone]
+            row = conn.execute(
+                "SELECT value FROM miniapp_settings "
+                "WHERE user_id=? AND key='bell_seen_at'", (uid,)).fetchone()
+            seen = row[0] if row else ""
+            conn.commit()
     except Exception:
         pass
-    unread = sum(1 for i in all_items
-                 if not seen or str(i.get("created_at") or "") > seen)
-    if sub_warn:
-        unread = max(unread, 1)
+    all_items = [i for i in all_items if i.get("key") not in gone]
+    items = [i for i in items if i.get("key") not in gone]
+    for i in all_items:
+        created = str(i.get("created_at") or "")
+        i["read"] = bool(
+            i.get("key") in read_keys
+            or (seen and created and created <= seen))
+    # جدیدترین اول؛ بی‌تاریخ‌ها (هشدار اشتراک) آخر، ترتیب داخلی پایدار
+    all_items.sort(key=lambda i: str(i.get("created_at") or ""),
+                   reverse=True)
+    unread = sum(1 for i in all_items if not i["read"])
     return {"ok": True, "items": all_items, "unread": unread,
             "redeem_codes": items}
 
 
+class MiniappNotificationSeenRequest(BaseModel):
+    keys: List[str] = []
+
+
 @app.post("/api/miniapp/notifications/seen")
 async def miniapp_notifications_seen(request: Request):
+    """علامت خوانده‌شده per-item و پایدار؛ keys خالی = همه‌ی فعلی‌ها.
+
+    بدنه اختیاری است (سازگاری با فراخوان قدیمی بدون بدنه). آیتم
+    خوانده‌شده در لیست می‌ماند ولی دیگر نشان/هشدار نمی‌سازد و با
+    بستن/بازکردن مینی‌اپ برنمی‌گردد.
+    """
     ctx = _miniapp_auth(request)
+    uid = int(ctx["user_id"])
+    keys = []
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if isinstance(body, dict):
+        keys = [str(k)[:80] for k in (body.get("keys") or [])
+                if str(k).strip()]
+    if not keys:
+        current = await miniapp_notifications(request)
+        keys = [i["key"] for i in current.get("items") or []
+                if i.get("key")]
     from datetime import datetime as _dt, timezone as _tz
     now = _dt.now(_tz.utc).strftime("%Y-%m-%d %H:%M:%S")
-    try:
-        with sqlite3.connect(_miniapp_db_path()) as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS miniapp_settings "
-                "(user_id INTEGER, key TEXT, value TEXT, "
-                "PRIMARY KEY(user_id, key))")
-            conn.execute(
-                "INSERT INTO miniapp_settings (user_id, key, value) "
-                "VALUES (?, 'bell_seen_at', ?) "
-                "ON CONFLICT(user_id, key) DO UPDATE SET value=excluded.value",
-                (int(ctx["user_id"]), now))
-            conn.commit()
-    except Exception:
-        pass
-    return {"ok": True}
+    with sqlite3.connect(_miniapp_db_path()) as conn:
+        _notif_state_tables(conn)
+        conn.executemany(
+            "INSERT OR REPLACE INTO miniapp_notification_read "
+            "(user_id, notif_key, read_at) VALUES (?, ?, ?)",
+            [(uid, k, now) for k in keys])
+        # bell_seen_at قدیمی دیگر نوشته نمی‌شود: منبع حقیقت per-item
+        # است و نوشتنش همگانیِ همان ثانیه‌ی بعد را اشتباهی خوانده می‌کرد.
+        conn.commit()
+    return {"ok": True, "marked": len(keys)}
 
 
 @app.post("/api/miniapp/notifications/delete")

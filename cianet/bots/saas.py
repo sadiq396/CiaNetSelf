@@ -388,6 +388,10 @@ class SaaSBot:
         self._announce_pending: set = set()
         self._announce_text: dict = {}
         self._announce_ts: dict = {}
+        # پیام همگانی قالب‌دار/عکس‌دار (ᵛ¹ˑ³): عکس ذخیره‌شده زیر
+        # DATA_DIR/broadcast_photos + قالب‌های روشن پیش‌نمایش
+        self._announce_photo: dict = {}
+        self._announce_formats: dict = {}
         self._ANNOUNCE_TTL_SEC = 10 * 60
         # PATCH (v2.0.12): wizard TTL. هر wizard یک timestamp ست می‌شه و
         # وقتی از ۳۰ دقیقه بگذره، خودکار پاک می‌شه (و temp_client disconnect).
@@ -1076,9 +1080,7 @@ class SaaSBot:
                       "wizard_cleanup")
         # v2.23.9 (AUDIT-47 51-c#6): پاک‌سازیِ متقابل — شروعِ ویزارد،
         # announce رهاشدهٔ همان کاربر را هم می‌بندد.
-        self._announce_pending.discard(user_id)
-        self._announce_text.pop(user_id, None)
-        self._announce_ts.pop(user_id, None)
+        self._announce_clear(user_id, delete_photo=True)
         # v2.12.23 (QA10-STABILITY BUG#2): timestamp ست کن برای TTL cleanup.
         # قبلاً _ts ست نمی‌شد → _cleanup_stale_wizards هرگز expire نمی‌کرد.
         import time as _t_wiz
@@ -5963,7 +5965,8 @@ class SaaSBot:
         if not reply_to:
             return False
         text = (event.raw_text or "").strip()
-        if not text:
+        has_photo = bool(getattr(event, "photo", None))
+        if not text and not has_photo:
             return False
         try:
             replied = await event.get_reply_message()
@@ -5982,22 +5985,38 @@ class SaaSBot:
         if trow["status"] != "open":
             await event.respond("⏳ این تیکت بسته شده است.")
             return True
+        # پاسخ عکس‌دار ادمین با ریپلای هم ذخیره/ارسال می‌شود (ᵛ¹ˑ³)
+        photo = {}
+        abs_path = None
+        if has_photo:
+            photo = await self._save_ticket_photo_event(event, ticket_id)
+            if not photo:
+                await event.respond(
+                    "❌ عکس ذخیره نشد؛ عکس JPG/PNG زیر ۸ مگابایت بفرست.")
+                return True
+            abs_path = photo.pop("_abs", None)
         # آخرین پیام کاربر نقل می‌شود تا نخ گفتگو روشن باشد
         quoted = ""
         for _m in reversed(list_ticket_messages(ticket_id)):
             if _m.get("sender_role") == "user":
                 quoted = (_m.get("text") or "📷 عکس")[:300]
                 add_ticket_message(ticket_id, "admin", event.sender_id,
-                                   text, reply_to_message_id=_m["id"])
+                                   text, reply_to_message_id=_m["id"],
+                                   **photo)
                 break
         else:
-            add_ticket_message(ticket_id, "admin", event.sender_id, text)
+            add_ticket_message(ticket_id, "admin", event.sender_id, text,
+                               **photo)
         body = f"📨 **پاسخ پشتیبانی — تیکت #{ticket_id}**\n"
         if quoted:
             body += f"\n> {quoted}\n"
-        body += f"\n{text}"
+        body += f"\n{text or '📷 عکس'}"
         try:
-            await self.client.send_message(trow["user_id"], body)
+            if abs_path:
+                await self.client.send_file(
+                    trow["user_id"], abs_path, caption=body[:1024])
+            else:
+                await self.client.send_message(trow["user_id"], body)
         except Exception:
             pass
         await event.respond(
@@ -6075,7 +6094,9 @@ class SaaSBot:
         trow = get_ticket(ticket_id) or {}
         msgs = list_ticket_messages(ticket_id)
         history = "\n".join(
-            f"{'👤' if m['sender_role'] == 'user' else '🛠'} {m['text']}" for m in msgs[-10:]
+            f"{'👤' if m['sender_role'] == 'user' else '🛠'} "
+            f"{m['text'] or ('📷 عکس' if m.get('photo_path') else '')}"
+            for m in msgs[-10:]
         )
         await event.edit(
             f"💬 **تیکت #{ticket_id}**\n"
@@ -6537,41 +6558,138 @@ class SaaSBot:
     #   ۱) OWNER روی owner_announce می‌زند → _announce_pending ست می‌شه
     #   ۲) OWNER متن را می‌فرسته → message_h متن را در _announce_text ذخیره + preview
     #   ۳) OWNER روی announce_send: می‌زند → broadcast واقعی
+    def _announce_clear(self, user_id, delete_photo=False):
+        """پاک‌کردن state همگانی؛ عکسِ ارسال‌نشده با delete_photo پاک می‌شود
+        (بعد از ارسال موفق فایل باید برای اعلان مینی‌اپ بماند)."""
+        self._announce_pending.discard(user_id)
+        self._announce_text.pop(user_id, None)
+        self._announce_ts.pop(user_id, None)
+        photo = getattr(self, "_announce_photo", {}).pop(user_id, None)
+        getattr(self, "_announce_formats", {}).pop(user_id, None)
+        if delete_photo and photo and photo.get("_abs"):
+            try:
+                os.remove(photo["_abs"])
+            except Exception:
+                pass
+
+    def _announce_preview(self, user_id):
+        """متن + دکمه‌های پیش‌نمایش: toggle مستقل هر قالب + ارسال/انصراف."""
+        from cianet.broadcast_format import (
+            BROADCAST_FORMATS, FORMAT_LABELS_FA, normalize_formats)
+        text = self._announce_text.get(user_id) or ""
+        photo = getattr(self, "_announce_photo", {}).get(user_id)
+        active = normalize_formats(
+            getattr(self, "_announce_formats", {}).get(user_id))
+        lines = [
+            "**📨 پیش‌نمایش پیام همگانی**", "",
+            "این پیام به همه‌ی کاربران (که ربات را start کرده‌اند) "
+            "ارسال می‌شود و در اعلان‌های مینی‌اپ هم می‌آید:", "",
+            "━━━━━━━━━━━━━━",
+            # نمایش پیش‌نمایش کوتاه می‌شود تا از سقف پیام تلگرام رد نشود؛
+            # متن کامل برای ارسال ذخیره است
+            (text[:3500] + "…" if len(text) > 3500 else text)
+            or "📷 (فقط عکس، بدون متن)",
+            "━━━━━━━━━━━━━━",
+        ]
+        if photo:
+            lines.append("📷 عکس پیوست است.")
+        lines += ["", "قالب‌ها (هر کدام جدا روشن/خاموش):"]
+        buttons = []
+        row = []
+        for fmt in BROADCAST_FORMATS:
+            mark = "✅" if fmt in active else "⬜"
+            row.append(UI.neutral(
+                f"{mark} {FORMAT_LABELS_FA[fmt]}",
+                f"announce_fmt:{fmt}"))
+            if len(row) == 2:
+                buttons.append(row)
+                row = []
+        if row:
+            buttons.append(row)
+        buttons.append([UI.go("📨 ارسال به همه", "announce_send:go",
+                              tone="success")])
+        buttons.append([UI.neutral("انصراف", "announce_cancel")])
+        return "\n".join(lines), buttons
+
+    async def _announce_toggle_format(self, event, fmt):
+        if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
+            await event.answer("⛔ فقط ادمین", alert=True)
+            return
+        from cianet.broadcast_format import BROADCAST_FORMATS
+        if fmt not in BROADCAST_FORMATS:
+            await event.answer("قالب نامعتبر است.", alert=True)
+            return
+        if event.sender_id not in self._announce_text and not getattr(
+                self, "_announce_photo", {}).get(event.sender_id):
+            await event.answer("هیچ پیامی در انتظار ارسال نیست.",
+                               alert=True)
+            return
+        active = set(getattr(self, "_announce_formats", {}).get(
+            event.sender_id) or [])
+        active.symmetric_difference_update({fmt})
+        self._announce_formats[event.sender_id] = sorted(active)
+        text, buttons = self._announce_preview(event.sender_id)
+        try:
+            await event.edit(text, buttons=buttons)
+        except Exception:
+            pass
+        await event.answer("✅" if fmt in active else "⬜")
+
+    async def _send_broadcast_to(self, uid, text, formats=None,
+                                 photo_abs=None):
+        """تحویل یک همگانی به یک کاربر: entity واقعی قالب‌ها روی کل متن،
+        عکس با کپشن قالب‌دار. بدون قالب، رفتار مارک‌داون قبلی می‌ماند
+        (اعلان کد هدیه به **پررنگ** تکیه دارد)."""
+        from cianet.broadcast_format import telethon_entities
+        entities = telethon_entities(text or "", formats)
+        kwargs = {}
+        if entities:
+            kwargs = {"formatting_entities": entities, "parse_mode": None}
+        if photo_abs and os.path.isfile(photo_abs):
+            await self.client.send_file(
+                uid, photo_abs, caption=text or None, **kwargs)
+        elif text:
+            await self.client.send_message(uid, text, **kwargs)
+        else:
+            raise ValueError("پیام همگانی خالی است")
+
     async def _owner_start_announce(self, event):
-        """📨 OWNER می‌خواهد پیامی به همه‌ی کاربران بفرستد."""
-        if self._role(event.sender_id) != ROLE_OWNER:
-            await event.answer("⛔ فقط OWNER", alert=True)
+        """📨 ادمین می‌خواهد پیامی به همه‌ی کاربران بفرستد."""
+        if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
+            await event.answer("⛔ فقط ادمین", alert=True)
             return
         # پاک‌سازی wizard قبلی (اگه هست)
         # v2.23.9 (AUDIT-47 51-c#6): پاک‌سازیِ متقابل — الگوی admin_hub؛
         # قبلاً ویزاردِ بازِ همان مالک سرِ جایش می‌ماند.
         self.wizards.pop(event.sender_id, None)
-        self._announce_pending.discard(event.sender_id)
-        self._announce_text.pop(event.sender_id, None)
+        self._announce_clear(event.sender_id, delete_photo=True)
         # ست کردن pending
         import time as _t_ann
         self._announce_pending.add(event.sender_id)
         self._announce_ts[event.sender_id] = _t_ann.time()
-        from telethon import Button
         await event.respond(
             "**📨 ارسال پیام همگانی**\n\n"
-            "متن پیام رو بفرست (همان چیزی که همه‌ی کاربران باید ببینند).\n\n"
+            "متن پیام رو بفرست، یا عکس با کپشن (همان چیزی که همه‌ی "
+            "کاربران باید ببینند). بعدش قالب‌ها رو جدا جدا روشن/خاموش کن.\n\n"
             "⚠️ فقط کاربرانی که ربات را start کرده‌اند پیام را دریافت می‌کنند.\n"
             "⚠️ بین هر پیام ۵۰ms تأخیر است.",
             buttons=[[UI.neutral("انصراف", "announce_cancel")]],
         )
 
     async def _owner_announce_send(self, event):
-        """✅ اجرای broadcast واقعی به همه‌ی کاربران."""
-        if self._role(event.sender_id) != ROLE_OWNER:
-            await event.answer("⛔ فقط OWNER", alert=True)
+        """✅ اجرای broadcast واقعی به همه‌ی کاربران + ثبت در تاریخچه."""
+        if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
+            await event.answer("⛔ فقط ادمین", alert=True)
             return
-        text = self._announce_text.get(event.sender_id)
-        if not text:
+        text = self._announce_text.get(event.sender_id) or ""
+        photo = getattr(self, "_announce_photo", {}).get(event.sender_id)
+        formats = list(getattr(self, "_announce_formats", {}).get(
+            event.sender_id) or [])
+        if not text and not photo:
             await event.answer("هیچ پیامی در انتظار ارسال نیست.", alert=True)
             return
-        self._announce_text.pop(event.sender_id, None)
-        self._announce_pending.discard(event.sender_id)
+        # state پاک می‌شود ولی فایل عکس می‌ماند (اعلان مینی‌اپ)
+        self._announce_clear(event.sender_id)
         try:
             await event.answer("📤 در حال ارسال...")
         except Exception:
@@ -6579,13 +6697,14 @@ class SaaSBot:
         users = list_all_users()
         sent_ok = 0
         failed = 0
+        photo_abs = photo.get("_abs") if photo else None
         for u in users:
             try:
                 uid = int(u["user_id"])
             except (TypeError, ValueError):
                 continue
             try:
-                await self.client.send_message(uid, text)
+                await self._send_broadcast_to(uid, text, formats, photo_abs)
                 sent_ok += 1
             except errors.FloodWaitError as e:
                 # v2.23.9 (AUDIT-47 51-c#3): بعد از انتظارِ FloodWait یک‌بار
@@ -6595,24 +6714,37 @@ class SaaSBot:
                 # می‌شد).
                 await asyncio.sleep(e.seconds + 2)
                 try:
-                    await self.client.send_message(uid, text)
+                    await self._send_broadcast_to(
+                        uid, text, formats, photo_abs)
                     sent_ok += 1
                 except Exception:
                     failed += 1
             except Exception:
                 failed += 1
             await asyncio.sleep(0.05)
+        # ثبت در همان صف/تاریخچه‌ی مینی‌اپ با وضعیت sent تا در
+        # اعلان‌های مینی‌اپ و تاریخچه‌ی ادمین دیده شود (دوباره ارسال نمی‌شود)
+        recorded = True
+        try:
+            await asyncio.to_thread(
+                crypto.queue_broadcast, DB_PATH, text,
+                event.sender_id, True, formats,
+                photo.get("photo_path") if photo else None,
+                photo.get("photo_mime") if photo else None, "sent")
+        except Exception as e:
+            recorded = False
+            print(f"⚠️ [announce] record failed: {type(e).__name__}: {e}")
+        body = [
+            f"📊 موفق: {fa_digits(sent_ok)}",
+            f"⚠️ ناموفق: {fa_digits(failed)}",
+            f"📦 کل کاربران: {fa_digits(len(users))}",
+            "",
+            f"{UI.GRAY} ناموفق‌ها = کاربرانی که ربات را start نکرده‌اند یا بلاک کرده‌اند.",
+        ]
+        if not recorded:
+            body.append("⚠️ ثبت در تاریخچه/اعلان مینی‌اپ انجام نشد.")
         await event.edit(
-            UI.screen(
-                "✅ ارسال همگانی انجام شد",
-                body=[
-                    f"📊 موفق: {fa_digits(sent_ok)}",
-                    f"⚠️ ناموفق: {fa_digits(failed)}",
-                    f"📦 کل کاربران: {fa_digits(len(users))}",
-                    "",
-                    f"{UI.GRAY} ناموفق‌ها = کاربرانی که ربات را start نکرده‌اند یا بلاک کرده‌اند.",
-                ],
-            ),
+            UI.screen("✅ ارسال همگانی انجام شد", body=body),
             buttons=[UI.nav_row()],
         )
 
@@ -8151,10 +8283,29 @@ class SaaSBot:
             return
         for n in pending:
             if n["recipient_role"] == "broadcast":
-                # پیام همگانی از مینی‌اپ: به همه کاربران ثبت‌شده
+                # پیام همگانی از مینی‌اپ: به همه کاربران ثبت‌شده، با
+                # قالب‌های entity واقعی و عکس (کپشن قالب‌دار) اگر دارد
+                from cianet.broadcast_format import parse_formats
+                formats = parse_formats(n.get("formats"))
+                photo_abs = None
+                if n.get("photo_path"):
+                    _root = os.path.realpath(
+                        os.path.join(DATA_DIR, "broadcast_photos"))
+                    _cand = os.path.realpath(
+                        os.path.join(DATA_DIR, n["photo_path"]))
+                    if _cand.startswith(_root + os.sep) and os.path.isfile(_cand):
+                        photo_abs = _cand
                 for u in list_all_users():
                     try:
-                        await self.client.send_message(u["user_id"], n["text"])
+                        await self._send_broadcast_to(
+                            u["user_id"], n["text"], formats, photo_abs)
+                    except errors.FloodWaitError as e:
+                        await asyncio.sleep(e.seconds + 2)
+                        try:
+                            await self._send_broadcast_to(
+                                u["user_id"], n["text"], formats, photo_abs)
+                        except Exception:
+                            continue
                     except Exception:
                         continue
                     await asyncio.sleep(0.05)
@@ -8167,7 +8318,23 @@ class SaaSBot:
             if not target:
                 continue
             try:
-                await self.client.send_message(int(target), n["text"])
+                # عکس تیکت مینی‌اپ هم با ربات تحویل می‌شود (کپشن = متن)
+                _photo_abs = None
+                if n.get("photo_path"):
+                    _cand = os.path.realpath(
+                        os.path.join(DATA_DIR, n["photo_path"]))
+                    for _sub in ("ticket_photos", "broadcast_photos"):
+                        _root = os.path.realpath(
+                            os.path.join(DATA_DIR, _sub))
+                        if _cand.startswith(_root + os.sep) and os.path.isfile(_cand):
+                            _photo_abs = _cand
+                            break
+                if _photo_abs:
+                    await self.client.send_file(
+                        int(target), _photo_abs,
+                        caption=(n["text"] or None))
+                else:
+                    await self.client.send_message(int(target), n["text"])
                 await asyncio.to_thread(
                     crypto.mark_notification_sent, DB_PATH, n["id"])
             except Exception:
@@ -9895,27 +10062,24 @@ class SaaSBot:
 
         return False
 
-    async def _save_ticket_photo_event(self, event, ticket_id):
-        """دانلود عکس تیکت از تلگرام و ذخیره زیر DATA_DIR/ticket_photos."""
+    async def _save_photo_event(self, event, rel_dir):
+        """دانلود عکس از تلگرام و ذخیره زیر DATA_DIR/<rel_dir>.
+
+        فقط تصویر واقعی (magic bytes) تا ۸MB — همان قواعد عکس تیکت
+        مینی‌اپ. مسیر برگشتی نسبی زیر DATA_DIR است (مینی‌اپ می‌خواند)
+        و _abs برای ارسال مستقیم با ربات.
+        """
+        from cianet.broadcast_format import PHOTO_MAX_BYTES, sniff_image
         try:
             data = await event.download_media(bytes)
         except Exception:
             data = None
-        if not data or len(data) > 8 * 1024 * 1024:
+        if not data or len(data) > PHOTO_MAX_BYTES:
             return {}
-        ext = mime = None
-        for magic, e, m in ((b"\xff\xd8\xff", "jpg", "image/jpeg"),
-                            (b"\x89PNG\r\n\x1a\n", "png", "image/png"),
-                            (b"GIF87a", "gif", "image/gif"),
-                            (b"GIF89a", "gif", "image/gif")):
-            if data.startswith(magic):
-                ext, mime = e, m
-                break
-        if ext is None and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-            ext, mime = "webp", "image/webp"
-        if ext is None:
+        sniffed = sniff_image(data)
+        if sniffed is None:
             return {}
-        rel_dir = os.path.join("ticket_photos", str(int(ticket_id)))
+        ext, mime = sniffed
         abs_dir = os.path.join(DATA_DIR, rel_dir)
         os.makedirs(abs_dir, exist_ok=True)
         fname = f"{secrets.token_hex(12)}.{ext}"
@@ -9924,6 +10088,15 @@ class SaaSBot:
         return {"photo_path": os.path.join(rel_dir, fname),
                 "photo_name": fname, "photo_mime": mime,
                 "_abs": os.path.join(abs_dir, fname)}
+
+    async def _save_ticket_photo_event(self, event, ticket_id):
+        """عکس تیکت زیر DATA_DIR/ticket_photos/<ticket_id>."""
+        return await self._save_photo_event(
+            event, os.path.join("ticket_photos", str(int(ticket_id))))
+
+    async def _save_broadcast_photo_event(self, event):
+        """عکس همگانی زیر DATA_DIR/broadcast_photos (مینی‌اپ هم می‌خواند)."""
+        return await self._save_photo_event(event, "broadcast_photos")
 
     async def _handle_photo_wizard(self, event, wiz: dict) -> bool:
         # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵛ¹ˑ³)
@@ -10642,27 +10815,35 @@ class SaaSBot:
                 import time as _t_ann
                 _ann_started = self._announce_ts.get(uid, 0)
                 if _ann_started and _t_ann.time() - _ann_started > self._ANNOUNCE_TTL_SEC:
-                    self._announce_pending.discard(uid)
-                    self._announce_text.pop(uid, None)
-                    self._announce_ts.pop(uid, None)
+                    self._announce_clear(uid, delete_photo=True)
                 else:
+                    # متن تنها یا عکس+کپشن (کپشن می‌تواند خالی باشد)
+                    from cianet.broadcast_format import CAPTION_MAX, TEXT_MAX
                     text = (event.raw_text or "").strip()
-                    if not text:
-                        await event.respond("❌ متن پیام خالی است. دوباره بفرست:")
+                    if getattr(event, "photo", None):
+                        if len(text) > CAPTION_MAX:
+                            await event.respond(
+                                "❌ کپشن عکس باید حداکثر ۱۰۲۴ کاراکتر باشد. دوباره بفرست:")
+                            return
+                        photo = await self._save_broadcast_photo_event(event)
+                        if not photo:
+                            await event.respond(
+                                "❌ عکس ذخیره نشد؛ عکس JPG/PNG زیر ۸ مگابایت بفرست:")
+                            return
+                        self._announce_photo[uid] = photo
+                    elif not text:
+                        await event.respond(
+                            "❌ متن پیام خالی است. متن یا عکس با کپشن بفرست:")
+                        return
+                    elif len(text) > TEXT_MAX:
+                        await event.respond(
+                            "❌ متن پیام همگانی باید حداکثر ۴۰۰۰ کاراکتر باشد. دوباره بفرست:")
                         return
                     self._announce_pending.discard(uid)
                     self._announce_text[uid] = text
-                    from telethon import Button
-                    await event.respond(
-                        "**📨 پیش‌نمایش پیام همگانی**\n\n"
-                        "این پیام به همه‌ی کاربران (که ربات را start کرده‌اند) ارسال می‌شود:\n\n"
-                        f"━━━━━━━━━━━━━━\n{text}\n━━━━━━━━━━━━━━\n\n"
-                        "🟡 برای ارسال، دکمه‌ی زیر را بزن.",
-                        buttons=[
-                            [UI.go("📨 ارسال به همه", "announce_send:go", tone="success")],
-                            [UI.neutral("انصراف", "announce_cancel")],
-                        ],
-                    )
+                    self._announce_formats.setdefault(uid, [])
+                    _preview, _buttons = self._announce_preview(uid)
+                    await event.respond(_preview, buttons=_buttons)
                     return
 
             # v2.13.0 (TEST-WIZARD-FLOWS): پاکسازیِ دوره‌ایِ wizardهای قدیمیِ
@@ -10868,9 +11049,7 @@ class SaaSBot:
                 self.wizards.pop(uid, None)
                 await self._clear_admin_panel_wizard(uid)
                 # v2.23.9 (AUDIT-47 51-c#6): NAV_* حالت announce را هم می‌بندد.
-                self._announce_pending.discard(uid)
-                self._announce_text.pop(uid, None)
-                self._announce_ts.pop(uid, None)
+                self._announce_clear(uid, delete_photo=True)
                 self.nav.reset(uid)
                 try:
                     await self._show_menu_for_role(event.chat_id, role, edit_event=event)
@@ -10889,9 +11068,7 @@ class SaaSBot:
                 self.wizards.pop(uid, None)
                 await self._clear_admin_panel_wizard(uid)
                 # v2.23.9 (AUDIT-47 51-c#6): NAV_* حالت announce را هم می‌بندد.
-                self._announce_pending.discard(uid)
-                self._announce_text.pop(uid, None)
-                self._announce_ts.pop(uid, None)
+                self._announce_clear(uid, delete_photo=True)
                 prev = self.nav.pop(uid)
                 if not prev:
                     # ریشه‌ی پشته — یک قدم بالاتر از این، منوی اصلی است.
@@ -11341,10 +11518,13 @@ class SaaSBot:
                     await self._owner_start_announce(event)
                     return
                 if data == "announce_cancel" and role in (ROLE_OWNER, ROLE_ADMIN):
-                    self._announce_pending.discard(event.sender_id)
-                    self._announce_text.pop(event.sender_id, None)
+                    self._announce_clear(event.sender_id, delete_photo=True)
                     await event.answer("❌ لغو شد.")
                     await self._show_admin_tools(event, role)
+                    return
+                if data.startswith("announce_fmt:") and role in (ROLE_OWNER, ROLE_ADMIN):
+                    await self._announce_toggle_format(
+                        event, data.split(":", 1)[1])
                     return
                 if data.startswith("announce_send:") and role in (ROLE_OWNER, ROLE_ADMIN):
                     await self._owner_announce_send(event)

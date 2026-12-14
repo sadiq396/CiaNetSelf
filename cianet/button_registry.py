@@ -329,6 +329,7 @@ BUTTONS = [
     {'id': 'reporter:ttype:user', 'section': 'reporter', 'text': 'اکانت', 'icon': '👤', 'tone': 'blue'},
     {'id': 'announce_cancel', 'section': 'main_pages', 'text': 'انصراف', 'icon': '', 'tone': 'plain'},
     {'id': 'announce_send:go', 'section': 'main_pages', 'text': 'ارسال به همه', 'icon': '📨', 'tone': 'green'},
+    {'id': 'announce_fmt:*', 'section': 'main_pages', 'text': 'قالب پیام همگانی', 'icon': '🎨', 'tone': 'blue'},
     {'id': 'cap_add_start', 'section': 'main_pages', 'text': 'اعطای مجوز به شخص', 'icon': '➕', 'tone': 'blue'},
     {'id': 'cap_choose_scope:*', 'section': 'main_pages', 'text': 'فعال\u200cکردن', 'icon': '✅', 'tone': 'green'},
     {'id': 'cap_confirm:*:*', 'section': 'main_pages', 'text': 'مشتریانِ خودم', 'icon': '👥', 'tone': 'blue'},

@@ -276,7 +276,10 @@ def ensure_crypto_tables(db_path):
                 text TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'queued',
                 created_at TEXT NOT NULL,
-                sent_at TEXT
+                sent_at TEXT,
+                formats TEXT,
+                photo_path TEXT,
+                photo_mime TEXT
             );
             """
         )
@@ -288,6 +291,14 @@ def ensure_crypto_tables(db_path):
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_crypto_inv_tx "
                 "ON crypto_invoices(tx_hash)")
+        # پیام همگانی قالب‌دار/عکس‌دار (ᵛ¹ˑ³): ستون‌های جدید روی DB قدیمی،
+        # idempotent — formats JSON list، photo_path مسیر نسبی زیر DATA_DIR.
+        _ncols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(crypto_notifications)")}
+        for _col in ("formats", "photo_path", "photo_mime"):
+            if _col not in _ncols:
+                conn.execute(
+                    f"ALTER TABLE crypto_notifications ADD COLUMN {_col} TEXT")
         # pricing.price_usdt (admin-set USDT price; NULL = convert toman)
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -856,30 +867,137 @@ def pending_notifications(db_path, limit=50):
             "ORDER BY id LIMIT ?", (max(1, min(int(limit), 200)),))]
 
 
-def queue_broadcast(db_path, text, actor_id=None, is_admin=False):
-    """Queue an admin broadcast; the bot process delivers it to all users."""
+def _broadcast_payload(row):
+    """ردیف broadcast → قرارداد مینی‌اپ: formats لیست، has_photo/photo_url."""
+    from cianet.broadcast_format import parse_formats
+    d = dict(row)
+    has_photo = bool(d.get("photo_path"))
+    return {
+        "id": d["id"], "text": d.get("text") or "",
+        "formats": parse_formats(d.get("formats")),
+        "has_photo": has_photo,
+        "photo_url": (f"/api/miniapp/broadcasts/{d['id']}/photo"
+                      if has_photo else None),
+        "photo_path": d.get("photo_path"),
+        "photo_mime": d.get("photo_mime"),
+        "status": d.get("status"), "created_at": d.get("created_at"),
+        "sent_at": d.get("sent_at"),
+    }
+
+
+def queue_broadcast(db_path, text, actor_id=None, is_admin=False,
+                    formats=None, photo_path=None, photo_mime=None,
+                    status="queued"):
+    """Queue an admin broadcast; the bot process delivers it to all users.
+
+    formats: زیرمجموعه‌ی quote/spoiler/italic/bold/underline/
+    strikethrough/monospace (هر کدام مستقل). photo_path مسیر نسبی زیر
+    DATA_DIR (broadcast_photos/…) است؛ با عکس، متن کپشن است (حداکثر
+    ۱۰۲۴) و می‌تواند خالی باشد. status='sent' برای پیامی که ربات
+    خودش همین حالا فرستاده تا در اعلان‌ها/تاریخچه‌ی مینی‌اپ هم بیاید.
+    """
     if not is_admin:
         raise PermissionError("فقط ادمین می‌تواند پیام همگانی بفرستد.")
+    from cianet.broadcast_format import (
+        CAPTION_MAX, TEXT_MAX, dump_formats, normalize_formats)
+    try:
+        fmt_list = normalize_formats(formats)
+    except ValueError as e:
+        raise CryptoError(str(e))
     text = (text or "").strip()
-    if not text or len(text) > 4000:
+    photo_path = (photo_path or "").strip() or None
+    if status not in ("queued", "sent"):
+        raise CryptoError("وضعیت پیام همگانی نامعتبر است.")
+    if photo_path:
+        if len(text) > CAPTION_MAX:
+            raise CryptoError(
+                "کپشن عکس پیام همگانی باید حداکثر ۱۰۲۴ کاراکتر باشد.")
+    elif not text or len(text) > TEXT_MAX:
         raise CryptoError("متن پیام همگانی باید ۱ تا ۴۰۰۰ کاراکتر باشد.")
     ensure_crypto_tables(db_path)
+    now = _fmt(None)
     with _connect(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO crypto_notifications (invoice_id, recipient_role, "
-            "recipient_id, text, status, created_at) VALUES "
-            "(NULL, 'broadcast', ?, ?, 'queued', ?)",
-            (actor_id, text, _fmt(None)))
+            "recipient_id, text, status, created_at, sent_at, formats, "
+            "photo_path, photo_mime) VALUES "
+            "(NULL, 'broadcast', ?, ?, ?, ?, ?, ?, ?, ?)",
+            (actor_id, text, status, now,
+             now if status == "sent" else None,
+             dump_formats(fmt_list), photo_path,
+             (photo_mime or None) if photo_path else None))
         conn.commit()
-        return {"id": cur.lastrowid, "status": "queued", "text": text}
+        row = conn.execute(
+            "SELECT * FROM crypto_notifications WHERE id=?",
+            (cur.lastrowid,)).fetchone()
+        return _broadcast_payload(row)
 
 
 def list_broadcasts(db_path, limit=20):
     ensure_crypto_tables(db_path)
     with _connect(db_path) as conn:
-        return [dict(r) for r in conn.execute(
+        return [_broadcast_payload(r) for r in conn.execute(
             "SELECT * FROM crypto_notifications WHERE recipient_role='broadcast' "
             "ORDER BY id DESC LIMIT ?", (max(1, min(int(limit), 100)),))]
+
+
+def get_broadcast(db_path, broadcast_id):
+    ensure_crypto_tables(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM crypto_notifications WHERE id=? "
+            "AND recipient_role='broadcast'",
+            (int(broadcast_id),)).fetchone()
+        return _broadcast_payload(row) if row else None
+
+
+def delete_broadcasts(db_path, ids=None, all=False, is_admin=False):
+    """حذف تاریخچه‌ی همگانی (تکی/چندتایی/همه) — فقط ادمین.
+
+    ردیف حذف‌شده از اعلان‌های همه‌ی کاربران هم می‌رود؛ نشانه‌های
+    خوانده/حذف‌شده‌ی همان کلیدها هم پاک می‌شود. photo_paths برای
+    حذف best-effort فایل عکس برگردانده می‌شود (مسیر نسبی زیر DATA_DIR).
+    """
+    if not is_admin:
+        raise PermissionError("فقط ادمین می‌تواند پیام همگانی را حذف کند.")
+    ensure_crypto_tables(db_path)
+    wanted = []
+    for i in ids or []:
+        try:
+            wanted.append(int(i))
+        except (TypeError, ValueError):
+            continue
+    with _connect(db_path) as conn:
+        if all:
+            rows = conn.execute(
+                "SELECT id, photo_path FROM crypto_notifications "
+                "WHERE recipient_role='broadcast'").fetchall()
+        elif wanted:
+            marks = ",".join("?" * len(wanted))
+            rows = conn.execute(
+                "SELECT id, photo_path FROM crypto_notifications "
+                f"WHERE recipient_role='broadcast' AND id IN ({marks})",
+                wanted).fetchall()
+        else:
+            rows = []
+        gone_ids = [r[0] for r in rows]
+        photo_paths = [r[1] for r in rows if r[1]]
+        if gone_ids:
+            marks = ",".join("?" * len(gone_ids))
+            conn.execute(
+                f"DELETE FROM crypto_notifications WHERE id IN ({marks})",
+                gone_ids)
+            keys = [f"broadcast:{i}" for i in gone_ids]
+            kmarks = ",".join("?" * len(keys))
+            for table in ("miniapp_notification_read",
+                          "miniapp_notification_dismissed"):
+                if _table_exists(conn, table):
+                    conn.execute(
+                        f"DELETE FROM {table} WHERE notif_key IN ({kmarks})",
+                        keys)
+        conn.commit()
+    return {"ok": True, "deleted": len(gone_ids),
+            "photo_paths": photo_paths}
 
 
 def mark_notification_sent(db_path, notification_id):
@@ -1057,6 +1175,7 @@ __all__ = [
     "set_price", "plan_base_usdt", "create_invoice", "get_invoice",
     "list_invoices", "cancel_invoice", "expire_stale_invoices",
     "confirm_invoice", "match_transfer", "pending_notifications",
-    "mark_notification_sent", "queue_broadcast", "list_broadcasts", "fetch_transfers", "parse_trongrid",
+    "mark_notification_sent", "queue_broadcast", "list_broadcasts",
+    "get_broadcast", "delete_broadcasts", "fetch_transfers", "parse_trongrid",
     "parse_bsc_logs", "parse_tonapi", "check_pending_invoices",
 ]
