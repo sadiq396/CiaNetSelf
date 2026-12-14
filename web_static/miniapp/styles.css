@@ -936,3 +936,20 @@ html[data-theme="glass"] #view.admin-view .stat{
 .reporter-template .kv b{overflow-wrap:anywhere}
 .wx-stats{grid-template-columns:repeat(auto-fit,minmax(96px,1fr))}
 @media(max-width:380px){.conv-row{grid-template-columns:minmax(0,.8fr) minmax(0,1fr) 36px minmax(0,1fr);gap:6px}.pe-grid{grid-template-columns:1fr 1fr;gap:6px}}
+
+/* بازار زنده: چشمک سبز/قرمز روی همان ردیف، بدون پرش */
+@keyframes tickFlashUp{0%{background:rgba(46,229,157,.28)}100%{background:transparent}}
+@keyframes tickFlashDown{0%{background:rgba(255,84,112,.28)}100%{background:transparent}}
+.coin.tick-up{animation:tickFlashUp 1.1s ease-out}
+.coin.tick-down{animation:tickFlashDown 1.1s ease-out}
+.coin-price b.up{color:var(--green)}.coin-price b.down{color:var(--red)}
+.coin-sub{white-space:normal;overflow:visible;text-overflow:clip}
+.coin-name b{overflow:visible;text-overflow:clip}
+
+/* راهنما واضح: هر دستور معلوم است چی کار می‌کند */
+.help-item{padding:10px 0}
+.help-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.help-where{font-size:10.5px;font-weight:800;color:var(--green);border:1px solid rgba(46,229,157,.4);border-radius:99px;padding:2px 8px}
+.help-usage{margin:5px 0 8px;font-size:13.5px;line-height:1.95;color:var(--text);opacity:.92}
+.help-do{font-weight:900;color:var(--pink2,#ff7ab8)}
+.help-ex-label{font-size:11px;color:var(--muted);align-self:center}

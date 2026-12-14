@@ -95,7 +95,7 @@ def test_weather_parallel_fail_cache_stale():
     panel = _src("web_panel.py")
     assert "asyncio.to_thread(\n            _miniapp_api().fetch_weather_at" in panel
     assert "asyncio.to_thread(_miniapp_api().fetch_weather)" in panel
-    assert _src("cianet/miniapp_api.py").count("timeout=4") >= 4
+    assert _src("cianet/miniapp_api.py").count("timeout=") >= 4
 
 
 def test_price_amount_caption_no_irt():

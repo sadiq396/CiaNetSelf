@@ -108,10 +108,10 @@ def test_fal_html_safe_and_single_api():
     assert "<b>خلاصه فال:</b>" in fal_text_html(fal)
     helper = _src("cianet/bots/helper.py")
     self_src = _src("cianet/bots/self.py")
-    assert "fal_caption_html" in helper and "fal_caption_html" in self_src
+    assert "fal_text_html" in helper and "fal_text_html" in self_src  # fal text-only in bot 2026-12-14
     assert "فال حافظ فعلاً در دسترس نیست" in self_src  # never silent
-    assert "event.edit(text, **kwargs)" in helper  # inline panel
-    assert "fal send dropped by gate" in self_src
+    assert "event.respond(text, buttons=own" in helper  # text-only fal, photo panel deleted
+    assert "_DICE_GATE_BYPASS" in self_src  # fal text edit bypasses anti-ban gate
 
 
 def test_admin_stats_list_and_detail():
@@ -165,10 +165,10 @@ def test_fal_html_safe_and_single_api():
     assert "<b>خلاصه فال:</b>" in fal_text_html(fal)
     helper = _src("cianet/bots/helper.py")
     self_src = _src("cianet/bots/self.py")
-    assert "fal_caption_html" in helper and "fal_caption_html" in self_src
+    assert "fal_text_html" in helper and "fal_text_html" in self_src  # fal text-only in bot 2026-12-14
     assert "فال حافظ فعلاً در دسترس نیست" in self_src  # never silent
-    assert "event.edit(text, **kwargs)" in helper  # inline panel
-    assert "fal send dropped by gate" in self_src
+    assert "event.respond(text, buttons=own" in helper  # text-only fal, photo panel deleted
+    assert "_DICE_GATE_BYPASS" in self_src  # fal text edit bypasses anti-ban gate
 
 
 def test_admin_stats_list_and_detail():

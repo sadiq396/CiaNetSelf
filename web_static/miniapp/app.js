@@ -655,21 +655,21 @@
           if (v >= 1e6) return '$' + enNum(v / 1e6, 2) + 'M';
           return '$' + enNum(v, 0);
         }
-        return '<div class="coin' + (dir ? ' tick-' + dir : '') + '">' +
+        return '<div class="coin' + (dir ? ' tick-' + dir : '') + '" data-sym="' + esc(sym) + '">' +
           (c.image ? '<img class="coin-logo" src="' + esc(c.image) + '" alt="" loading="lazy" onerror="this.outerHTML=\'<span class=coin-fallback>' + esc(sym || '?') + '</span>\'">'
                    : '<span class="coin-fallback">' + esc(sym || '?') + '</span>') +
           '<span class="coin-main"><span class="coin-name"><b>' +
           esc(COIN_FA[sym] || c.name || sym) + '</b>' +
           '<span class="coin-sym">' + esc(sym) + '</span></span>' +
-          '<small class="coin-sub"><span dir="ltr">$' + enNum(usd, usd != null && usd < 1 ? 4 : 2) +
-          '</span> • <span dir="ltr">' + enNum(afn, afn != null && afn < 100 ? 2 : 0) + '</span> <span>افغانی</span></small>' +
+          '<small class="coin-sub"><span dir="ltr" class="js-usd">$' + enNum(usd, usd != null && usd < 1 ? 4 : 2) +
+          '</span> • <span dir="ltr" class="js-afn">' + enNum(afn, afn != null && afn < 100 ? 2 : 0) + '</span> <span>افغانی</span></small>' +
           '<small class="coin-detail">تغییرات 24 ساعته: ' +
           (ch == null ? '—' : '<span dir="ltr" class="' + (ch >= 0 ? 'up' : 'down') + '">' + (ch >= 0 ? '+' : '−') + enNum(Math.abs(ch), 2) + '%</span>') +
           ' • سقف <span dir="ltr">' + usdFmt(c.high_24h) + '</span>' +
           ' • کف <span dir="ltr">' + usdFmt(c.low_24h) + '</span>' +
           ' • حجم معاملات <span dir="ltr">' + volFmt(c.volume_24h) + '</span></small></span>' +
-          '<span class="coin-price"><b class="' + (dir || '') + '">' +
-          '<span class="tick-arrow">' + (dir === 'up' ? '▲' : dir === 'down' ? '▼' : '·') + '</span>' + enNum(toman, 0) +
+          '<span class="coin-price"><b class="js-toman ' + (dir || '') + '">' +
+          '<span class="tick-arrow">' + (dir === 'up' ? '▲' : dir === 'down' ? '▼' : '·') + '</span><span class="js-toman-num">' + enNum(toman, 0) + '</span>' +
           ' <small>تومان</small></b>' +
           (ch == null ? '<span class="chg">—</span>'
             : '<span class="chg ' + (ch >= 0 ? 'up' : 'down') + '">' +
@@ -754,8 +754,44 @@
         var f = $('cvFrom').value; $('cvFrom').value = $('cvTo').value; $('cvTo').value = f;
         convert();
       });
-      /* بازار زنده: هر 5 ثانیه قیمت واقعی تازه (کش سرور 15 ثانیه)؛
-         جهت حرکت هر کوین سبز/قرمز چشمک می‌زند و مبدل هم‌گام می‌شود. */
+      /* بازار زنده لحظه‌ای بدون رفرش: هر 3 ثانیه قیمت تازه و
+         فقط عددهای همان ردیف سر جایش عوض می‌شود (بدون بازسازی
+         لیست و پرش صفحه)؛ بالا سبز و پایین قرمز چشمک می‌زند. */
+      function tickInPlace(fresh) {
+        var changed = false;
+        arr(fresh, ['items']).forEach(function (c) {
+          var sym = String(c.symbol || '').toUpperCase();
+          var row = document.querySelector('.coin[data-sym="' + sym + '"]');
+          if (!row || c.price_usd == null) return;
+          var dir = (prev[sym] != null && c.price_usd !== prev[sym])
+            ? (c.price_usd > prev[sym] ? 'up' : 'down') : null;
+          prev[sym] = c.price_usd;
+          var toman = c.price_toman != null ? c.price_toman
+            : (fresh.usd_to_toman ? Math.round(c.price_usd * fresh.usd_to_toman) : null);
+          var afn = c.price_afn != null ? c.price_afn
+            : (fresh.usd_to_afn ? c.price_usd * fresh.usd_to_afn : null);
+          var u = row.querySelector('.js-usd'), a = row.querySelector('.js-afn'),
+              t = row.querySelector('.js-toman-num'), b = row.querySelector('.js-toman'),
+              arrow = row.querySelector('.tick-arrow');
+          if (u) u.textContent = '$' + enNum(c.price_usd, c.price_usd < 1 ? 4 : 2);
+          if (a) a.textContent = enNum(afn, afn != null && afn < 100 ? 2 : 0);
+          if (t) t.textContent = enNum(toman, 0);
+          if (dir) {
+            changed = true;
+            row.classList.remove('tick-up', 'tick-down');
+            void row.offsetWidth;
+            row.classList.add('tick-' + dir);
+            if (b) { b.classList.remove('up', 'down'); b.classList.add(dir); }
+            if (arrow) arrow.textContent = dir === 'up' ? '▲' : '▼';
+          }
+        });
+        var upd = $('mktUpdated');
+        if (upd && fresh.updated_at) {
+          upd.textContent = 'آخرین به‌روزرسانی: ' +
+            new Date(fresh.updated_at * 1000).toLocaleTimeString('en-GB');
+        }
+        return changed;
+      }
       if (state.marketTimer) clearInterval(state.marketTimer);
       state.marketTimer = setInterval(function () {
         if (state.page !== 'market' || !$('coinList')) {
@@ -763,19 +799,12 @@
         }
         apiSoft('/api/miniapp/market', null).then(function (fresh) {
           if (!fresh || !arr(fresh, ['items']).length) return;
-          ticks = {};
-          arr(fresh, ['items']).forEach(function (c) {
-            var sym = String(c.symbol || '').toUpperCase();
-            if (prev[sym] != null && c.price_usd != null &&
-                c.price_usd !== prev[sym]) {
-              ticks[sym] = c.price_usd > prev[sym] ? 'up' : 'down';
-            }
-            if (c.price_usd != null) prev[sym] = c.price_usd;
-          });
           j = fresh; state.market = j;
-          paint();
+          if (!document.querySelector('.coin[data-sym]')) { paint(); return; }
+          tickInPlace(fresh);
+          convert();
         }).catch(function () {});
-      }, 5000);
+      }, 3000);
     }).catch(function (e) { if (!state.authError) { view.innerHTML = head('بازار') + errBox(e); wireBack(); } });
   };
 
@@ -2901,8 +2930,14 @@
           items.map(function (it) {
             var he = en && window.CiaUI.helpEn[it.key];
             var cmds = helpCommands(it);
-            return '<div class="help-item"><b>' + esc(he ? he[0] : it.title_fa) + '</b>' +
-              (it.usage_fa ? '<p class="help-usage">' + esc(it.usage_fa) + '</p>' : '') +
+            var where = /ریپلای/.test(it.usage_fa || '') ? 'روی پیام ریپلای بزن'
+              : /در گروه/.test(it.usage_fa || '') ? 'در گروه'
+              : /پیوی/.test(it.usage_fa || '') ? 'در پیوی' : '';
+            return '<div class="help-item"><div class="help-head"><b>' +
+              esc(he ? he[0] : it.title_fa) + '</b>' +
+              (where ? '<span class="help-where">' + where + '</span>' : '') + '</div>' +
+              (it.usage_fa ? '<p class="help-usage"><span class="help-do">چی کار می‌کند؟</span> ' +
+                esc(it.usage_fa) + '</p>' : '') +
               (cmds.length
                 ? '<div class="help-cmds">' + cmds.map(function (cmd, ci) {
                     return (ci === 1 ? '<span class="help-ex-label">مثال:</span>' : '') +

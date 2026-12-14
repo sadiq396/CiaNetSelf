@@ -4168,42 +4168,19 @@ class SelfBot:
                 f"{type(e).__name__}؛ دوباره اسکن کن.")
 
     async def _handle_hafez_fal_cmd(self, event):
-        """دستور `.فال حافظ` — عکس کارت + شعر و خلاصه در همان چت."""
-        from cianet.hafez import (fal_caption_html, fal_image_bytes,
-                                    fal_text, fal_text_html, fetch_fal)
+        """دستور `.فال حافظ` — فقط متن، بدون عکس (2026-12-14):
+        همان پیام دستور به فال متنی در نقل‌قول برجسته ویرایش
+        می‌شود؛ عکس فقط در مینی‌اپ است."""
+        from cianet.hafez import fal_text_html, fetch_fal
         fal = await asyncio.to_thread(fetch_fal)
-        text = fal_text(fal)
-        if not fal.get("ok"):
-            try:
-                await event.edit(text)
-            except Exception:
-                await event.reply(text)
-            return
+        _tok = _DICE_GATE_BYPASS.set(True)
         try:
-            import io as _io
-            img = await asyncio.to_thread(fal_image_bytes, fal)
-            photo = _io.BytesIO(img)
-            photo.name = "hafez-fal.png"
-            # ارسال دستور کاربر نباید زیر گیت ضدبن بی‌صدا حذف شود
-            # (مثل کارت قیمت)؛ نتیجه هم بررسی می‌شود و دستور فقط
-            # بعد از ارسال قطعی پاک می‌شود.
-            _tok = _DICE_GATE_BYPASS.set(True)
-            try:
-                sent = await event.reply(fal_caption_html(fal),
-                                         file=photo, parse_mode="html")
-            finally:
-                _DICE_GATE_BYPASS.reset(_tok)
-            if sent is None:
-                raise RuntimeError("fal send dropped by gate")
-            try:
-                await event.delete()
-            except Exception:
-                pass
-        except Exception:
             try:
                 await event.edit(fal_text_html(fal), parse_mode="html")
             except Exception:
                 await event.reply(fal_text_html(fal), parse_mode="html")
+        finally:
+            _DICE_GATE_BYPASS.reset(_tok)
 
     async def _handle_reporter_cmd(self, event, text):
         """`.ریپورتر @هدف کلاهبرداری تایید` / `.ریپورتر @هدف جعلی تایید`.

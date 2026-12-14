@@ -1904,7 +1904,7 @@ _CG_IDS = ",".join(c[0] for c in COINS)
 _CG_BY_ID = {c[0]: c for c in COINS}
 
 _MARKET_CACHE = {"ts": 0.0, "data": None}
-_MARKET_TTL_SEC = 15  # بازار زنده: تازه‌سازی واقعی هر ~۱۵ ثانیه
+_MARKET_TTL_SEC = 5  # بازار زنده لحظه‌ای: تازه‌سازی واقعی هر ~۵ ثانیه
 _USDT_IRR_CACHE = {"ts": 0.0, "rate": None}
 _USD_AFN_CACHE = {"ts": 0.0, "rate": None}
 _HTTP_TIMEOUT_SEC = 10
@@ -1912,7 +1912,7 @@ _HTTP_TIMEOUT_SEC = 10
 
 def _http_get_json(url, timeout=None):
     req = urllib.request.Request(
-        url, headers={"User-Agent": "CiaNet-Self-MiniApp/1.0", "Accept": "application/json"}
+        url, headers={"User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36", "Accept": "application/json, text/plain, */*", "Accept-Language": "fa-IR,fa;q=0.9,en;q=0.5"}
     )
     with urllib.request.urlopen(
             req, timeout=_HTTP_TIMEOUT_SEC if timeout is None else timeout) as resp:
@@ -2588,14 +2588,26 @@ def _weather_wttr(lat, lon, name_en="", name_fa="", country=""):
 
 
 def _weather_for(lat, lon, name_en="", name_fa="", country=""):
-    """آب‌وهوای فعلی + پیش‌بینی ۵ روزه؛ Open-Meteo اول، wttr.in جایگزین."""
+    """آب‌وهوای فعلی + پیش‌بینی ۵ روزه؛ Open-Meteo اول (یک تلاش
+    دوباره)، wttr.in جایگزین. خطا لاگ می‌شود، بی‌صدا بلعیده نمی‌شود."""
+    last = None
+    for _attempt in range(2):
+        try:
+            city = _weather_openmeteo(lat, lon, name_en, name_fa, country)
+            if city:
+                return city
+        except Exception as e:
+            last = e
     try:
-        city = _weather_openmeteo(lat, lon, name_en, name_fa, country)
+        city = _weather_wttr(lat, lon, name_en, name_fa, country)
         if city:
             return city
-    except Exception:
-        pass
-    return _weather_wttr(lat, lon, name_en, name_fa, country)
+    except Exception as e:
+        last = e
+    print(f"⚠️ [weather] {name_en or lat}: {type(last).__name__}: {last}")
+    if last is not None:
+        raise last
+    return None
 
 
 def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
@@ -2606,7 +2618,7 @@ def _weather_openmeteo(lat, lon, name_en="", name_fa="", country=""):
         "weather_code,wind_speed_10m,is_day"
         "&daily=weather_code,temperature_2m_max,temperature_2m_min,"
         "precipitation_probability_max&forecast_days=5&timezone=auto",
-        timeout=4)
+        timeout=6)
     cur = (d or {}).get("current") or {}
     if not cur:
         return None

@@ -700,10 +700,11 @@ class HelperBot:
 
     @staticmethod
     async def send_hafez_fal(event, lang: str = "fa"):
-        """فال حافظ با عکس کارت + شعر و خلاصه در کپشن؛
-        دکمه‌ی فال دیگر + بازگشت + بستن. اگر عکس ساخته نشد، متن."""
-        from cianet.hafez import (fal_caption_html, fal_image_bytes,
-                                    fal_text_html, fetch_fal)
+        """فال حافظ در پنل ربات فقط متنی است، بدون عکس
+        (خواسته‌ی کاربر 2026-12-14): عنوان + شعر + خلاصه/تعبیر در
+        نقل‌قول برجسته‌ی کامل؛ دکمه‌ی فال دیگر + پنل اصلی + بستن.
+        عکس فقط در مینی‌اپ می‌ماند."""
+        from cianet.hafez import fal_text_html, fetch_fal
         fal = await asyncio.to_thread(fetch_fal)
         buttons = [
             [UI.go("🔮 فال دیگر" if lang == "fa" else "🔮 Another fal",
@@ -715,33 +716,21 @@ class HelperBot:
         ]
         own = HelperBot._own_buttons(
             buttons, getattr(event, "sender_id", None))
-
-        async def _deliver(text, file=None):
-            # پنل پیام اینلاین است: respond روی کالبک اینلاین در
-            # Telethon شکست می‌خورد (ربات عضو آن چت نیست) و همین
-            # علت «خطا در پردازش این دکمه» بود. اول edit همان پیام
-            # پنل (عکس+کپشن)، اگر نشد respond.
-            kwargs = {"buttons": own, "parse_mode": "html"}
-            if file is not None:
-                kwargs["file"] = file
-            try:
-                return await event.edit(text, **kwargs)
-            except Exception:
-                return await event.respond(text, **kwargs)
-
-        if not fal.get("ok"):
-            await _deliver(fal.get("error") or
-                           "🔮 فال حافظ فعلاً در دسترس نیست؛ "
-                           "چند لحظه بعد دوباره تلاش کن.")
-            return
+        text = fal_text_html(fal)
+        # پیام پنل عکس دارد و edit روی آن فقط کپشن را عوض می‌کند و
+        # عکس می‌ماند؛ پس اول پیام پنل پاک و فال متنی جدا فرستاده
+        # می‌شود. اگر پاک/ارسال نشد (پنل اینلاین در گروه)، همان
+        # پیام ویرایش می‌شود تا دکمه‌ها از کار نیفتند.
         try:
-            import io as _io
-            img = await asyncio.to_thread(fal_image_bytes, fal)
-            photo = _io.BytesIO(img)
-            photo.name = "hafez-fal.png"
-            await _deliver(fal_caption_html(fal), file=photo)
+            await event.delete()
         except Exception:
-            await _deliver(fal_text_html(fal))
+            pass
+        try:
+            return await event.respond(text, buttons=own,
+                                       parse_mode="html")
+        except Exception:
+            return await event.edit(text, buttons=own,
+                                    parse_mode="html")
 
     @staticmethod
     async def send_speed_test(event, lang: str = "fa"):

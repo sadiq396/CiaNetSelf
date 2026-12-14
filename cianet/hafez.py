@@ -138,14 +138,26 @@ def _ghazal_no(d):
 
 
 def _http_get_json(url, timeout=8):
+    # هدرهای مرورگری: بعضی هاست‌ها به UA ربات پاسخ خالی می‌دهند
+    # (empty reply زنده دیده شد)؛ پاسخ JSON یا متن ساده هر دو خوانده
+    # می‌شود تا شکل پاسخ API هرچه باشد فال گم نشود.
     req = urllib.request.Request(url, headers={
-        "User-Agent": "CiaNet-Self/1.3 (Hafez fal)",
+        "User-Agent": ("Mozilla/5.0 (Linux; Android 13) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/124.0 Mobile Safari/537.36"),
         "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "fa-IR,fa;q=0.9",
+        "Accept-Language": "fa-IR,fa;q=0.9,en;q=0.5",
+        "Cache-Control": "no-cache",
     })
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read(2_000_000)
-    return json.loads(raw.decode("utf-8", "replace"))
+    text = raw.decode("utf-8", "replace").strip()
+    if not text:
+        raise ValueError("empty fal response")
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text  # متن ساده؛ parse_fal_payload خودش مصراع می‌سازد
 
 
 def fal_summary(fal) -> str:
@@ -176,11 +188,17 @@ def fetch_fal(timeout=8.0, opener=None):
     پیام واضح + تلاش دوباره نشان بدهند.
     """
     get = opener or _http_get_json
-    try:
-        fal = parse_fal_payload(get(FAL_API_URL, float(timeout)),
-                                "formessage")
-    except Exception:
-        fal = None
+    fal = None
+    # یک بار تلاش دوباره روی پاسخ خالی/تایم‌اوت (سقف کلی ~۸ ثانیه)
+    for attempt in range(2):
+        try:
+            fal = parse_fal_payload(
+                get(FAL_API_URL, max(2.0, float(timeout) / 2)),
+                "formessage")
+        except Exception:
+            fal = None
+        if fal:
+            break
     if fal:
         return _with_summary(fal)
     return {"ok": False, "title": "فال حافظ", "ghazal_no": None,
@@ -294,4 +312,6 @@ def fal_caption_html(fal) -> str:
 
 
 def fal_text_html(fal) -> str:
-    return _fal_html(fal_text(fal))
+    """فال متنی ربات (بدون عکس): نقل‌قول برجسته‌ی کامل و
+    گسترش‌یافته، نه جمع‌شده — خواسته‌ی کاربر 2026-12-14."""
+    return "<blockquote>" + _fal_html(fal_text(fal)) + "</blockquote>"

@@ -5376,6 +5376,20 @@ _OLD_API_PREFIXES = (
 
 
 @app.middleware("http")
+async def _miniapp_no_cache(request: Request, call_next):
+    # ریشه‌ی «آب‌وهوا/بازار قدیمی» زنده: وب‌ویو تلگرام index/app.js
+    # را کش می‌کرد و بعد از آپدیت سرور، مینی‌اپ قدیمی می‌ماند.
+    # فایل‌های مینی‌اپ هرگز کش نمی‌شوند تا همیشه نسخه‌ی تازه بیاید.
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/miniapp"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
+@app.middleware("http")
 async def _old_api_blocker(request: Request, call_next):
     path = request.url.path
     if path.startswith(_OLD_API_PREFIXES):

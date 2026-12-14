@@ -66,7 +66,7 @@ def test_fal_more_apis_image_summary():
     assert "fal.summary" in APP
     helper = (ROOT / "cianet/bots/helper.py").read_text()
     selfbot = (ROOT / "cianet/bots/self.py").read_text()
-    assert "fal_image_bytes" in helper and "fal_image_bytes" in selfbot
+    assert "fal_text_html" in helper and "fal_text_html" in selfbot  # fal text-only in bot 2026-12-14; photo only Mini App
 
 
 def test_weather_mapping_search_fallback():
@@ -115,7 +115,7 @@ def test_market_live_premium():
     import cianet.miniapp_api as m
     assert m._MARKET_TTL_SEC <= 15
     for token in ("live-dot", "tick-",
-                  "marketTimer", "5000", "convert()", "▲", "▼"):
+                  "marketTimer", "3000", "convert()", "▲", "▼"):
         assert token in APP, token
     assert "@keyframes tickUp" in CSS and "@keyframes tickDown" in CSS
     assert ".hero-price.up" in CSS and ".hero-price.down" in CSS
@@ -193,7 +193,7 @@ def test_button_editor_preview_and_toggle():
                 ".bot-btn.tone-red", ".bot-btn.tone-plain",
                 ".switch.big input:checked"):
         assert cls in CSS, cls
-    assert "?v=73" in INDEX
+    assert "?v=74" in INDEX
 
 
 if __name__ == "__main__":
