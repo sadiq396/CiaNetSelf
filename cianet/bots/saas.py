@@ -2068,16 +2068,7 @@ class SaaSBot:
                 role_label = {"OWNER": "👑", "ADMIN": "👮", "RESELLER": "🤝"}.get(
                     self._role(uid), "👤"
                 )
-                prof = self._admin_user_profile(uid)
-                uname = u.get("username") or prof.get("username")
-                username = f"@{uname}" if uname else ""
-                disp = " ".join(x for x in [u.get("first_name") or prof.get("first_name"),
-                                            prof.get("last_name")] if x).strip() or name
-                body.append(f"{role_label} {disp} {username} — `{uid}`")
-                body.append(f"   📱 شماره: `{prof.get('phone') or 'مخفی'}`"
-                            f" · 💰 موجودی: {fa_digits(get_wallet_balance(uid))} تومان")
-                if prof.get("bio"):
-                    body.append(f"   📝 بیو: {prof['bio']}")
+                body.append(f"{role_label} {name} {username} — `{uid}`")
             if len(section_users) > 30:
                 body.append(f"{UI.GRAY} ... و {fa_digits(len(section_users) - 30)} نفر دیگر")
                 body.append("از «🔎 جستجو» برای پیدا کردنشان استفاده کن")
@@ -2727,33 +2718,15 @@ class SaaSBot:
         return {"active": False, "expired": False, "nosub": True,
                 "plan": None, "days": None, "expire": None}
 
-    @staticmethod
-    def _admin_user_profile(uid: int) -> dict:
-        """پروفایل تلگرامی ذخیره‌شده؛ شماره فقط اگر خود تلگرام داده باشد."""
-        try:
-            from cianet.miniapp_api import get_tg_profile
-            return get_tg_profile(DB_PATH, int(uid)) or {}
-        except Exception:
-            return {}
-
     def _user_card_lines(self, u: dict) -> list:
         """خطوطِ کارت نمایش یک کاربر در لیست‌ها — نام/آیدی، اشتراک با روز
         باقی‌مانده (یا منقضی/بدون اشتراک)، نشانِ «اضافه‌شده‌ی دستی» و آمار
         SelfBotهایش."""
         uid = u["user_id"]
-        prof = self._admin_user_profile(uid)
-        name = " ".join(x for x in [u.get("first_name") or prof.get("first_name"),
-                                    prof.get("last_name")] if x).strip() \
-            or u.get("username") or prof.get("username") or f"کاربر {uid}"
-        username = u.get("username") or prof.get("username")
+        name = u.get("username") or f"کاربر {uid}"
         st = self._user_sub_status(uid)
         state = self._sub_ui_state(st)
-        lines = [f"{UI.state_dot(state)} **{name}**"
-                 + (f" @{username}" if username else "") + f" — `{uid}`",
-                 f"   📱 شماره: `{prof.get('phone') or 'مخفی'}`"
-                 f" · 💰 موجودی: {fa_digits(get_wallet_balance(uid))} تومان"]
-        if prof.get("bio"):
-            lines.append(f"   📝 بیو: {prof['bio']}")
+        lines = [f"{UI.state_dot(state)} **{name}** — `{uid}`"]
         if st["active"]:
             lines.append(f"   ⭐ {st['plan']} — "
                          + ("امروز آخرین روز" if st["days"] == 0
@@ -3422,11 +3395,7 @@ class SaaSBot:
             return None, None
         st = self._user_sub_status(target_user_id)
         role = self._role(target_user_id)
-        prof = self._admin_user_profile(target_user_id)
-        name = " ".join(x for x in [u.get("first_name") or prof.get("first_name"),
-                                    prof.get("last_name")] if x).strip() \
-            or u.get("username") or prof.get("username") or f"کاربر {target_user_id}"
-        username = u.get("username") or prof.get("username")
+        name = u.get("username") or f"کاربر {target_user_id}"
         # وضعیت اشتراک با همان پالتِ سراسری: سبز = فعال، زرد = رو به
         # اتمام (آخرین روز)، قرمز = منقضی، خاکستری = اصلاً ندارد.
         if st["active"]:
@@ -3447,16 +3416,13 @@ class SaaSBot:
         shown_bots = mine[:3]
 
         body = [
-            f"👤 {name}" + (f" @{username}" if username else ""),
+            f"👤 {name}",
             f"🆔 `{u['user_id']}`",
-            f"📱 شماره: `{prof.get('phone') or 'مخفی'}`",
             f"🎭 نقش: {role}",
             f"⭐ پلن: {st['plan'] if st['plan'] else '—'}",
             f"{UI.state_dot(sub_state)} اشتراک: {sub_line}",
             f"💰 کیف پول: {fa_digits(get_wallet_balance(target_user_id))} Toman",
         ]
-        if prof.get("bio"):
-            body.append(f"📝 بیو: {prof['bio']}")
         if u.get("reseller_id"):
             body.append(f"👥 زیرمجموعه‌ی نماینده: `{u['reseller_id']}`")
         # v2.17.0: وضعیت بلاک — اگر بلاک شده باشد مشخص و پررنگ باشد
@@ -4443,7 +4409,7 @@ class SaaSBot:
 
         if not update_source_configured:
             body = [
-                "🏷 نسخه نصب‌شده: `CiaNet Self ᵛ¹ˑ³`",
+                "🏷 نسخه نصب‌شده: `CiaNet Self ᵥ₁.₂`",
                 f"{UI.GREEN} انتشار فعلی از بسته ZIP انجام شده است.",
                 f"{UI.GRAY} منبع Git برای به‌روزرسانی خودکار تنظیم نشده؛ نسخه‌های بعدی باید با ZIP جدید نصب شوند.",
                 "",
@@ -5787,115 +5753,6 @@ class SaaSBot:
             buttons=[[UI.neutral(UI.L_CANCEL, NAV_BACK)]],
         )
 
-    def _ticket_user_label(self, user_id, sender=None) -> str:
-        """«نام (@یوزرنیم) — آیدی عددی» صاحب تیکت برای ادمین."""
-        name = ""
-        username = ""
-        if sender is not None:
-            name = " ".join(x for x in (
-                getattr(sender, "first_name", "") or "",
-                getattr(sender, "last_name", "") or "") if x).strip()
-            username = getattr(sender, "username", "") or ""
-        if not name or not username:
-            try:
-                row = get_user(int(user_id)) or {}
-            except Exception:
-                row = {}
-            name = name or (row.get("first_name") or "")
-            username = username or (row.get("username") or "")
-        label = name or "کاربر"
-        if username:
-            label += f" (@{username})"
-        return f"{label} — آیدی عددی: `{int(user_id)}`"
-
-    async def _notify_admins_ticket(self, ticket_id, user_id, text,
-                                    sender=None, photo_path=None):
-        """اطلاع تیکت به ادمین‌ها با اسم + آیدی عددی و دکمه پاسخ/بستن؛
-        ادمین می‌تواند روی همین پیام ریپلای بزند تا جواب به همین
-        کاربر برود، یا دکمه پاسخ را بزند."""
-        note = (f"📨 **پیام جدید در تیکت #{ticket_id}**\n"
-                f"👤 {self._ticket_user_label(user_id, sender)}\n\n"
-                f"{text or '📷 عکس'}"
-                "\n\n↩️ روی همین پیام ریپلای بزن تا جوابت به همین "
-                "کاربر بره.")
-        buttons = [[
-            UI.go(f"💬 پاسخ به #{ticket_id}",
-                  f"ticket_reply:{ticket_id}".encode()),
-            UI.go(f"🔒 بستن #{ticket_id}",
-                  f"ticket_close:{ticket_id}".encode()),
-        ]]
-        targets = [a["user_id"] for a in list_admins_and_resellers()
-                   if a["role"] == ROLE_ADMIN]
-        if OWNER_ID and OWNER_ID not in targets:
-            targets.append(OWNER_ID)
-        for target in targets:
-            try:
-                if photo_path:
-                    await self.client.send_file(
-                        target, photo_path, caption=note, buttons=buttons)
-                else:
-                    await self.client.send_message(
-                        target, note, buttons=buttons)
-            except Exception:
-                pass
-
-    async def _handle_admin_ticket_reply(self, event) -> bool:
-        """ادمین روی پیام اطلاع تیکت ریپلای می‌زند → پاسخ به همان کاربر.
-
-        فقط ادمین/مالک، فقط PV، فقط ریپلای روی پیام خود ربات که
-        نشانه «تیکت #N» دارد؛ مقصد همیشه صاحب همان تیکت است."""
-        if getattr(event, "is_private", True) is False:
-            return False
-        if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
-            return False
-        msg = getattr(event, "message", None)
-        reply_to = getattr(msg, "reply_to_msg_id", None) or getattr(
-            getattr(msg, "reply_to", None), "reply_to_msg_id", None)
-        if not reply_to:
-            return False
-        text = (event.raw_text or "").strip()
-        if not text:
-            return False
-        try:
-            replied = await event.get_reply_message()
-        except Exception:
-            return False
-        if not replied or not getattr(replied, "out", False):
-            return False
-        m = re.search(r"تیکت #(\d+)", replied.raw_text or "")
-        if not m:
-            return False
-        ticket_id = int(m.group(1))
-        trow = get_ticket(ticket_id)
-        if not trow:
-            await event.respond("❌ این تیکت پیدا نشد.")
-            return True
-        if trow["status"] != "open":
-            await event.respond("⏳ این تیکت بسته شده است.")
-            return True
-        # آخرین پیام کاربر نقل می‌شود تا نخ گفتگو روشن باشد
-        quoted = ""
-        for _m in reversed(list_ticket_messages(ticket_id)):
-            if _m.get("sender_role") == "user":
-                quoted = (_m.get("text") or "📷 عکس")[:300]
-                add_ticket_message(ticket_id, "admin", event.sender_id,
-                                   text, reply_to_message_id=_m["id"])
-                break
-        else:
-            add_ticket_message(ticket_id, "admin", event.sender_id, text)
-        body = f"📨 **پاسخ پشتیبانی — تیکت #{ticket_id}**\n"
-        if quoted:
-            body += f"\n> {quoted}\n"
-        body += f"\n{text}"
-        try:
-            await self.client.send_message(trow["user_id"], body)
-        except Exception:
-            pass
-        await event.respond(
-            f"✅ پاسخ به {self._ticket_user_label(trow['user_id'])} "
-            f"در تیکت #{ticket_id} ارسال شد.")
-        return True
-
     async def _owner_show_tickets(self, event):
         tickets = list_open_tickets()
         if not tickets:
@@ -5905,14 +5762,7 @@ class SaaSBot:
         buttons = []
         lines = ["📨 **تیکت‌های باز:**\n"]
         for t in tickets[:20]:
-            _msgs = list_ticket_messages(t["id"])
-            _last = (_msgs[-1].get("text") or "📷 عکس")[:80] if _msgs else ""
-            _wait = " ⏳ منتظر پاسخ" if _msgs and \
-                _msgs[-1].get("sender_role") == "user" else ""
-            lines.append(
-                f"🎟 تیکت #{t['id']} — "
-                f"{self._ticket_user_label(t['user_id'])}{_wait}"
-                + (f"\n   💬 {_last}" if _last else ""))
+            lines.append(f"تیکت #{t['id']} — کاربر `{t['user_id']}`")
             buttons.append([
                 UI.go(f"💬 پاسخ به #{t['id']}", f"ticket_reply:{t['id']}".encode()),
                 UI.go(f"🔒 بستن #{t['id']}", f"ticket_close:{t['id']}".encode()),
@@ -5963,15 +5813,12 @@ class SaaSBot:
     async def _owner_start_ticket_reply(self, event, ticket_id: int):
         await self._clear_admin_panel_wizard(event.sender_id)
         self._start_own_wizard(event.sender_id, WIZ_OWNER_TICKET_REPLY, {"ticket_id": ticket_id})
-        trow = get_ticket(ticket_id) or {}
         msgs = list_ticket_messages(ticket_id)
         history = "\n".join(
             f"{'👤' if m['sender_role'] == 'user' else '🛠'} {m['text']}" for m in msgs[-10:]
         )
         await event.edit(
-            f"💬 **تیکت #{ticket_id}**\n"
-            f"👤 {self._ticket_user_label(trow.get('user_id') or 0)}\n\n"
-            f"{history}\n\nپاسخت رو بفرست — به همین کاربر می‌رسد:",
+            f"💬 **تاریخچه‌ی تیکت #{ticket_id}:**\n\n{history}\n\nپاسخت رو بفرست:",
             buttons=[
                 [UI.go("🔒 بستن تیکت", f"ticket_close:{ticket_id}".encode()),
                  UI.neutral(UI.L_CANCEL, NAV_BACK)],
@@ -6268,7 +6115,7 @@ class SaaSBot:
         )
 
 
-    # ─── کدهای ردیم اشتراک (ᵛ¹ˑ³) ────────────────────────────────
+    # ─── کدهای ردیم اشتراک (ᵥ₁.₂) ────────────────────────────────
     async def _owner_show_redeem_codes(self, event):
         """🎁 کدهای ردیم — لیست + ساخت + فعال/غیرفعال + ارسال از ربات."""
         if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
@@ -8518,13 +8365,22 @@ class SaaSBot:
                 )
                 return True
             add_ticket_message(data["ticket_id"], "user", event.sender_id, text)
-            upsert_user(event.sender_id,
-                        event.sender.username if event.sender else None,
-                        getattr(event.sender, "first_name", None)
-                        if event.sender else None)
-            await self._notify_admins_ticket(
-                data["ticket_id"], event.sender_id, text,
-                sender=event.sender)
+            upsert_user(event.sender_id, event.sender.username if event.sender else None)
+            for admin_entry in list_admins_and_resellers():
+                if admin_entry["role"] == ROLE_ADMIN:
+                    try:
+                        await self.client.send_message(
+                            admin_entry["user_id"],
+                            f"📨 پیام جدید در تیکت #{data['ticket_id']} از `{event.sender_id}`:\n{text}",
+                        )
+                    except Exception:
+                        pass
+            try:
+                await self.client.send_message(
+                    OWNER_ID, f"📨 پیام جدید در تیکت #{data['ticket_id']} از `{event.sender_id}`:\n{text}"
+                )
+            except Exception:
+                pass
             await event.respond("✅ پیام شما ارسال شد. منتظر پاسخ پشتیبانی بمانید.")
             return True
 
@@ -8542,27 +8398,15 @@ class SaaSBot:
                     "⏳ این تیکت قبلاً بسته شده است؛ برای پاسخ باید تیکت جدیدی باز شود."
                 )
                 return True
-            _quoted = ""
-            for _m in reversed(list_ticket_messages(tid)):
-                if _m.get("sender_role") == "user":
-                    _quoted = (_m.get("text") or "📷 عکس")[:300]
-                    add_ticket_message(tid, "admin", event.sender_id, text,
-                                       reply_to_message_id=_m["id"])
-                    break
-            else:
-                add_ticket_message(tid, "admin", event.sender_id, text)
+            add_ticket_message(tid, "admin", event.sender_id, text)
             self.wizards.pop(event.sender_id, None)
-            _body = f"📨 **پاسخ پشتیبانی — تیکت #{tid}**\n"
-            if _quoted:
-                _body += f"\n> {_quoted}\n"
-            _body += f"\n{text}"
             try:
-                await self.client.send_message(ticket_row["user_id"], _body)
+                await self.client.send_message(
+                    ticket_row["user_id"], f"📨 **پاسخ پشتیبانی:**\n{text}"
+                )
             except Exception:
                 pass
-            await event.respond(
-                f"✅ پاسخ به "
-                f"{self._ticket_user_label(ticket_row['user_id'])} ارسال شد.")
+            await event.respond("✅ پاسخ ارسال شد.")
             return True
 
         if state == "redeem_code":
@@ -9805,7 +9649,7 @@ class SaaSBot:
                 "_abs": os.path.join(abs_dir, fname)}
 
     async def _handle_photo_wizard(self, event, wiz: dict) -> bool:
-        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵛ¹ˑ³)
+        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵥ₁.₂)
         if wiz["state"] in (WIZ_TICKET_MSG, WIZ_OWNER_TICKET_REPLY):
             wiz["_ts"] = time.time()
             data = wiz["data"]
@@ -9837,9 +9681,21 @@ class SaaSBot:
                                    event.sender_id, caption, **photo)
                 upsert_user(event.sender_id,
                             event.sender.username if event.sender else None)
-                await self._notify_admins_ticket(
-                    data["ticket_id"], event.sender_id, caption,
-                    sender=event.sender, photo_path=abs_path)
+                note = (f"📨 عکس جدید در تیکت #{data['ticket_id']} از "
+                        f"`{event.sender_id}`" + (f":\n{caption}" if caption else ""))
+                targets = [a["user_id"] for a in list_admins_and_resellers()
+                           if a["role"] == ROLE_ADMIN]
+                if OWNER_ID and OWNER_ID not in targets:
+                    targets.append(OWNER_ID)
+                for target in targets:
+                    try:
+                        if abs_path:
+                            await self.client.send_file(target, abs_path,
+                                                        caption=note)
+                        else:
+                            await self.client.send_message(target, note)
+                    except Exception:
+                        pass
                 await event.respond("✅ عکس شما در تیکت ارسال شد. منتظر پاسخ پشتیبانی بمانید.")
                 return True
             # پاسخ ادمین با عکس
@@ -10584,13 +10440,6 @@ class SaaSBot:
             except Exception as _phe:
                 print(f"⚠️ [phone-login] {type(_phe).__name__}: {_phe}")
                 return
-
-            # ادمین روی پیام اطلاع تیکت ریپلای زده → پاسخ به همان کاربر
-            try:
-                if await self._handle_admin_ticket_reply(event):
-                    return
-            except Exception as _tre:
-                print(f"⚠️ [ticket-reply] {type(_tre).__name__}: {_tre}")
 
             wiz = self.wizards.get(event.sender_id)
             if wiz:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""کدهای ردیم اشتراک (CiaNet Self ᵛ¹ˑ³).
+"""کدهای ردیم اشتراک (CiaNet Self ᵥ₁.₂).
 
 ماژول pure-stdlib روی همان دیتابیس مشترک SaaS. ادمین کد ردیم می‌سازد
 (پلن/روز اشتراک، سقف استفاده، سقف هر کاربر، تاریخ انقضا، فعال/غیرفعال،
@@ -117,32 +117,7 @@ def ensure_redeem_tables(db_path) -> None:
                 ON redeem_redemptions(user_id);
             """
         )
-        cols = {r[1] for r in conn.execute(
-            "PRAGMA table_info(redeem_codes)")}
-        if "cap_full_at" not in cols:
-            conn.execute(
-                "ALTER TABLE redeem_codes ADD COLUMN cap_full_at TEXT")
         conn.commit()
-
-
-def purge_capped_codes(db_path, now=None) -> int:
-    """حذف خودکار کدهایی که سقفشان ۱۲ ساعت پیش پر شده است.
-
-    کدهای قدیمیِ بدون cap_full_at با updated_at سنجیده می‌شوند.
-    خروجی: تعداد کد حذف‌شده. هرگز استثنا نمی‌اندازد.
-    """
-    try:
-        ensure_redeem_tables(db_path)
-        cutoff = _fmt(_now_dt(now) - timedelta(hours=12))
-        with _connect(db_path) as conn:
-            cur = conn.execute(
-                "DELETE FROM redeem_codes WHERE used_count >= max_uses"
-                " AND COALESCE(cap_full_at, updated_at, created_at) <= ?",
-                (cutoff,))
-            conn.commit()
-            return int(cur.rowcount or 0)
-    except Exception:
-        return 0
 
 
 def _row(r):
@@ -239,7 +214,6 @@ def create_code(db_path, *, created_by, is_admin, duration_days,
 
 
 def list_codes(db_path, limit=100):
-    purge_capped_codes(db_path)
     ensure_redeem_tables(db_path)
     with _connect(db_path) as conn:
         rows = conn.execute(
@@ -322,8 +296,7 @@ def update_code(db_path, code_id, *, is_admin, title=None, plan=None,
 
 
 def delete_code(db_path, code_id, *, is_admin):
-    """حذف کد توسط ادمین — حتی کد استفاده‌شده؛ بعد از حذف کد برای
-    هیچ کاربری کار نمی‌کند (اشتراک‌های فعال‌شده سر جایشان می‌مانند)."""
+    """حذف کد فقط وقتی هنوز استفاده نشده؛ کد استفاده‌شده تاریخچه دارد."""
     _require_admin(is_admin)
     ensure_redeem_tables(db_path)
     with _connect(db_path, immediate=True) as conn:
@@ -333,6 +306,9 @@ def delete_code(db_path, code_id, *, is_admin):
                 (int(code_id),)).fetchone()
             if not row:
                 raise RedeemError("کد ردیم پیدا نشد.")
+            if int(row["used_count"] or 0) > 0:
+                raise RedeemError(
+                    "این کد استفاده شده و حذف نمی‌شود؛ غیرفعالش کن.")
             conn.execute("DELETE FROM redeem_codes WHERE id=?",
                          (int(code_id),))
             conn.execute("COMMIT")
@@ -345,35 +321,25 @@ def delete_code(db_path, code_id, *, is_admin):
 def available_codes(db_path, user_id, now=None):
     """کدهای قابل دیدن در زنگوله: فعال، منقضی‌نشده، ظرفیت‌دار،
     نمایش‌درزنگوله و هنوز برای این کاربر قابل استفاده."""
-    purge_capped_codes(db_path, now=now)
     ensure_redeem_tables(db_path)
     now_dt = _now_dt(now)
     out = []
     with _connect(db_path) as conn:
         rows = conn.execute(
             "SELECT * FROM redeem_codes WHERE is_active=1 AND show_in_bell=1"
-            " ORDER BY created_at DESC").fetchall()
+            " AND used_count < max_uses ORDER BY created_at DESC").fetchall()
         for r in rows:
             d = _row(r)
             if d["expired"]:
                 continue
-            agg = conn.execute(
-                "SELECT COUNT(*), MAX(redeemed_at) FROM redeem_redemptions"
+            mine = conn.execute(
+                "SELECT COUNT(*) FROM redeem_redemptions"
                 " WHERE code_id=? AND user_id=?",
-                (d["id"], int(user_id))).fetchone()
-            mine = int(agg[0] or 0)
-            d["my_uses"] = mine
-            d["can_redeem"] = (mine < int(d["per_user_limit"])
-                               and d["used_count"] < d["max_uses"])
+                (d["id"], int(user_id))).fetchone()[0]
+            d["my_uses"] = int(mine)
+            d["can_redeem"] = mine < int(d["per_user_limit"])
             if d["can_redeem"]:
                 out.append(d)
-            elif mine:
-                # بعد از استفاده، اعلان زنگوله فقط ۱ ساعت می‌ماند و
-                # بعد از اعلان‌های مینی‌اپ گم می‌شود.
-                last = _parse_dt(agg[1])
-                if last and now_dt - last < timedelta(hours=1):
-                    d["used_recently"] = True
-                    out.append(d)
     return out
 
 
@@ -457,12 +423,9 @@ def redeem(db_path, code, user_id, username=None, now=None):
                         "message": "تو قبلاً از این کد استفاده کرده‌ای."}
             cur = conn.execute(
                 "UPDATE redeem_codes SET used_count=used_count+1,"
-                " updated_at=?, cap_full_at=CASE"
-                " WHEN used_count+1 >= max_uses THEN ?"
-                " ELSE cap_full_at END"
-                " WHERE id=? AND is_active=1"
+                " updated_at=? WHERE id=? AND is_active=1"
                 " AND used_count < max_uses",
-                (_fmt(now_dt), _fmt(now_dt), item["id"]))
+                (_fmt(now_dt), item["id"]))
             if cur.rowcount == 0:
                 conn.execute("ROLLBACK")
                 return {"ok": False, "error": "used_up",
@@ -563,6 +526,5 @@ __all__ = [
     "list_codes", "get_code", "set_active", "toggle_code",
     "set_show_in_bell", "update_code", "delete_code", "available_codes",
     "announcement_text", "queue_bot_announcement", "redeem",
-    "purge_capped_codes",
     "user_history", "code_redemptions", "stats",
 ]

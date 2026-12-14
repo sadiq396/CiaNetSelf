@@ -74,7 +74,7 @@ assert "محل ادیت" in self_src and "یوزرنیم گروه" in self_src
 assert "events.MessageEdited())" in self_src
 assert "get_presence_mode_for_ids" in self_src
 helper_src=(ROOT/"cianet/bots/helper.py").read_text()
-assert '"🕐 ساعت و زمان"' in helper_src and "clock_fonts_page" in helper_src
+assert '"🕐 تایم"' in helper_src and "clock_fonts_page" in helper_src
 assert "hf:ck:fonts" in helper_src and "hclock:now" in helper_src
 app=(ROOT/"web_static/miniapp/app.js").read_text()
 assert "'تایم'" in app and "font-grid" in app and "data-font" in app

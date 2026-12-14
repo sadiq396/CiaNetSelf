@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""cianet/user_features.py — شش قابلیت کاربر CiaNet Self ᵛ¹ˑ³.
+"""cianet/user_features.py — شش قابلیت کاربر CiaNet Self ᵥ₁.₂.
 
 ۱) پاسخ خودکار کلمه‌ای  ۲) پیام زمان‌بندی‌شده  ۳) ذخیره استوری/عکس پروفایل
 ۴) آمار گروه و اعضای فعال  ۵) بکاپ خودکار تنظیمات  ۶) پاسخ خودکار آفلاین/AFK
@@ -14,9 +14,8 @@ DB، اعتبارسنجی، صف‌ها، محدودیت نرخ و متن‌ها
   می‌شوند (ایزولاسیون بین کاربران).
 - پاسخ کلمه‌ای: cooldown ‏۸ ثانیه + سقف ۲۰ پاسخ/ساعت برای هر فرستنده
   (همان الگوی دشمن)؛ به پیام خود کاربر و دستورها هرگز جواب نمی‌دهد.
-- پاسخ آفلاین: فقط پیوی، نه ربات/خود کاربر/دستور؛ برای هر فرستنده
-  پیام ۱، بعد از ۱۰ پیام دیگر و سپس هر ۱۵ پیام دیگر یک پاسخ
-  (نه هر پیام)؛ با AFK موجود (afk_status) یکپارچه است.
+- پاسخ آفلاین: فقط پیوی، نه ربات/خود کاربر/دستور، با cooldown
+  ساعتی برای هر نفر؛ با AFK موجود (afk_status) یکپارچه است.
 - بکاپ فقط جدول‌های تنظیماتِ allowlist را می‌گیرد؛ سشن، توکن، رمز،
   کیف پول و سفارش هرگز داخل بکاپ تنظیمات نمی‌آیند.
 """
@@ -60,8 +59,7 @@ __all__ = [
     # 6 offline/AFK reply
     "offline_get_settings", "offline_set_settings", "offline_add_text",
     "offline_list_texts", "offline_delete_text", "offline_reply_decide",
-    "offline_clear_hit", "offline_reset_hits",
-    "OFFLINE_SECOND_AFTER", "OFFLINE_REPEAT_AFTER",
+    "offline_clear_hit",
     # dot commands
     "is_user_feature_command", "dispatch_user_feature_command",
     "FEATURE_COMMAND_HELP_FA",
@@ -71,9 +69,6 @@ _FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩",
                            "01234567890123456789")
 KW_COOLDOWN_SEC = 8.0
 KW_HOURLY_CAP = 20
-# پاسخ آفلاین/AFK: پیام اول، +۱۰ پیام همان نفر، بعد هر +۱۵ پیام
-OFFLINE_SECOND_AFTER = 10
-OFFLINE_REPEAT_AFTER = 15
 KW_MAX_RULES = 100
 SCHEDULE_TIMEZONES = {"kabul": "Asia/Kabul", "tehran": "Asia/Tehran"}
 _TZ_ALIASES = {
@@ -270,22 +265,9 @@ def ensure_user_feature_tables(db_path):
               user_id INTEGER NOT NULL,
               sender_id INTEGER NOT NULL,
               last_ts REAL NOT NULL,
-              msg_count INTEGER NOT NULL DEFAULT 0,
-              next_reply_at INTEGER NOT NULL DEFAULT 1,
               PRIMARY KEY(user_id, sender_id));
             """
         )
-        cols = {r[1] for r in conn.execute(
-            "PRAGMA table_info(offline_reply_hits)")}
-        if "msg_count" not in cols:
-            conn.execute("ALTER TABLE offline_reply_hits ADD COLUMN"
-                         " msg_count INTEGER NOT NULL DEFAULT 0")
-            conn.execute("ALTER TABLE offline_reply_hits ADD COLUMN"
-                         " next_reply_at INTEGER NOT NULL DEFAULT 1")
-            # ردیف قدیمی یعنی قبلاً یک پاسخ رفته؛ پاسخ بعدی بعد از
-            # ۱۰ پیام دیگر همان نفر است، نه بلافاصله بعد از آپدیت.
-            conn.execute("UPDATE offline_reply_hits SET msg_count = 1,"
-                         " next_reply_at = 11")
 
 
 def _row(row):
@@ -1295,17 +1277,6 @@ def maybe_auto_backup(db_path, user_id, now=None):
 
 # ═══ ۶) پاسخ خودکار آفلاین / AFK ══════════════════════════════════
 
-def offline_reset_hits(db_path, user_id):
-    """شمارنده همه فرستنده‌ها پاک می‌شود (شروع دوره تازه پاسخ آفلاین)."""
-    try:
-        ensure_user_feature_tables(db_path)
-        with _connect(db_path) as conn:
-            conn.execute("DELETE FROM offline_reply_hits WHERE user_id = ?",
-                         (_uid(user_id),))
-    except Exception:
-        pass
-
-
 def offline_get_settings(db_path, user_id):
     ensure_user_feature_tables(db_path)
     with _connect(db_path) as conn:
@@ -1324,7 +1295,6 @@ def offline_set_settings(db_path, user_id, enabled=None,
                          cooldown_hours=None, idle_minutes=None):
     uid = _uid(user_id)
     cur = offline_get_settings(db_path, uid)
-    _was_enabled = cur["enabled"]
     if enabled is not None:
         cur["enabled"] = bool(enabled)
     if cooldown_hours is not None:
@@ -1355,9 +1325,6 @@ def offline_set_settings(db_path, user_id, enabled=None,
             " updated_at = excluded.updated_at",
             (uid, 1 if cur["enabled"] else 0, cur["cooldown_hours"],
              cur["idle_minutes"], _now_iso()))
-    if enabled is not None and bool(enabled) != _was_enabled:
-        # روشن/خاموش‌کردن یعنی دوره تازه: پیام بعدی هر نفر «پیام اول» است.
-        offline_reset_hits(db_path, uid)
     return offline_get_settings(db_path, uid)
 
 
@@ -1379,7 +1346,6 @@ def offline_add_text(db_path, user_id, text):
         row = conn.execute(
             "SELECT * FROM offline_reply_texts WHERE id = ?",
             (cur.lastrowid,)).fetchone()
-    offline_reset_hits(db_path, uid)
     return _row(row)
 
 
@@ -1409,10 +1375,7 @@ def offline_delete_text(db_path, user_id, text_id=None, index=None):
         cur = conn.execute(
             "DELETE FROM offline_reply_texts WHERE id = ? AND user_id = ?",
             (int(text_id), uid))
-        done = cur.rowcount > 0
-    if done:
-        offline_reset_hits(db_path, uid)
-    return done
+        return cur.rowcount > 0
 
 
 def offline_edit_text(db_path, user_id, text, text_id=None, index=None):
@@ -1442,7 +1405,6 @@ def offline_edit_text(db_path, user_id, text, text_id=None, index=None):
         row = conn.execute(
             "SELECT * FROM offline_reply_texts WHERE id = ?",
             (int(text_id),)).fetchone()
-    offline_reset_hits(db_path, uid)
     return _row(row)
 
 
@@ -1463,13 +1425,12 @@ def offline_reply_decide(db_path, user_id, sender_id, text, *,
                          is_private=True, is_bot=False, afk_active=False,
                          afk_message=None, last_own_activity_ts=None,
                          now=None, record=True):
-    """تصمیم پاسخ آفلاین/AFK برای یک پیام پیوی ورودی.
+    """تصمیم پاسخ آفلاین برای یک پیام پیوی ورودی.
 
-    قانون شمارشی برای هر فرستنده جدا: پیام اول پاسخ می‌گیرد، پاسخ
-    دوم بعد از ۱۰ پیام دیگر همان نفر (پیام ۱۱)، و بعد از آن هر
-    ۱۵ پیام دیگر (۲۶، ۴۱، ...). نه هر پیام و نه بر اساس ساعت.
-    فقط پیام‌های واجد شرایط در دوره آفلاین/AFK شمرده می‌شوند.
-    AFK فعال حتی اگر «پاسخ آفلاین» خاموش باشد همین قانون را دارد.
+    شرایط: قابلیت روشن، فقط پیوی، نه ربات/خود کاربر/دستور/سرویس
+    تلگرام، و (AFK موجود فعال است یا از آخرین فعالیت خود کاربر
+    idle_minutes گذشته). برای هر نفر حداکثر یک پاسخ در cooldown_hours.
+    متن از لیست کاربر انتخاب می‌شود؛ لیست خالی → پیام AFK یا پیش‌فرض.
     """
     try:
         uid = _uid(user_id)
@@ -1481,60 +1442,41 @@ def offline_reply_decide(db_path, user_id, sender_id, text, *,
     if not str(text or "").strip() or is_command_text(text):
         return None
     settings = offline_get_settings(db_path, uid)
+    if not settings["enabled"]:
+        return None
     ts = time.time() if now is None else float(now)
     idle_ok = False
     if last_own_activity_ts is not None:
         idle_ok = (ts - float(last_own_activity_ts)
                    >= settings["idle_minutes"] * 60)
-    if afk_active:
-        pass
-    elif settings["enabled"] and idle_ok:
-        pass
-    else:
+    if not (afk_active or idle_ok):
         return None
     ensure_user_feature_tables(db_path)
     with _connect(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute(
-                "SELECT msg_count, next_reply_at FROM offline_reply_hits"
+                "SELECT last_ts FROM offline_reply_hits"
                 " WHERE user_id = ? AND sender_id = ?",
                 (uid, sid)).fetchone()
-            count = int(row["msg_count"]) if row else 0
-            next_at = int(row["next_reply_at"]) if row else 1
-            count += 1
-            if count < next_at:
-                if record:
-                    conn.execute(
-                        "INSERT INTO offline_reply_hits (user_id, sender_id,"
-                        " last_ts, msg_count, next_reply_at)"
-                        " VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id,"
-                        " sender_id) DO UPDATE SET"
-                        " msg_count = excluded.msg_count,"
-                        " next_reply_at = excluded.next_reply_at",
-                        (uid, sid, ts, count, next_at))
+            if row is not None and \
+                    ts - float(row["last_ts"]) < \
+                    settings["cooldown_hours"] * 3600:
                 conn.execute("COMMIT")
                 return None
-            # نوبت پاسخ: اول→+۱۰، بعد همیشه +۱۵
-            step = OFFLINE_SECOND_AFTER if next_at <= 1 \
-                else OFFLINE_REPEAT_AFTER
             if record:
                 conn.execute(
                     "INSERT INTO offline_reply_hits (user_id, sender_id,"
-                    " last_ts, msg_count, next_reply_at)"
-                    " VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id,"
-                    " sender_id) DO UPDATE SET last_ts = excluded.last_ts,"
-                    " msg_count = excluded.msg_count,"
-                    " next_reply_at = excluded.next_reply_at",
-                    (uid, sid, ts, count, count + step))
+                    " last_ts) VALUES (?, ?, ?) ON CONFLICT(user_id,"
+                    " sender_id) DO UPDATE SET last_ts = excluded.last_ts",
+                    (uid, sid, ts))
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
             raise
-    if settings["enabled"]:
-        texts = [t["text"] for t in offline_list_texts(db_path, uid)]
-        if texts:
-            return random.choice(texts)
+    texts = [t["text"] for t in offline_list_texts(db_path, uid)]
+    if texts:
+        return random.choice(texts)
     if afk_message:
         return f"⏰ من فعلاً غایبم ({afk_message})."
     return "⏰ در حال حاضر در دسترس نیستم؛ پیامت را دیدم و برمی‌گردم."
@@ -1882,8 +1824,8 @@ def _cmd_offline(db_path, uid, rest):
         return ("✅ پاسخ خودکار آفلاین روشن شد.\n"
                 "وقتی AFK باشی یا "
                 f"{s['idle_minutes']} دقیقه فعالیتی نداشته باشی، به "
-                "پیام‌های پیوی پاسخ می‌رود؛ برای هر نفر پیام اول، "
-                "بعد از ۱۰ پیام دیگر و سپس هر ۱۵ پیام دیگر یک پاسخ.")
+                "پیام‌های پیوی یک پاسخ می‌رود؛ برای هر نفر حداکثر "
+                f"یکی در هر {s['cooldown_hours']:g} ساعت.")
     if rest in ("خاموش", "off", "غیرفعال"):
         offline_set_settings(db_path, uid, enabled=False)
         return "✅ پاسخ خودکار آفلاین خاموش شد."
@@ -1910,9 +1852,8 @@ def _cmd_offline(db_path, uid, rest):
     if rest.startswith("فاصله "):
         arg = rest[len("فاصله "):].strip().split()[0]
         s = offline_set_settings(db_path, uid, cooldown_hours=arg)
-        return ("✅ قانون پاسخ آفلاین شمارشی است: پیام اول هر نفر، "
-                "بعد از ۱۰ پیام دیگر و سپس هر ۱۵ پیام دیگر؛ "
-                "فاصله ساعتی دیگر اعمال نمی‌شود.")
+        return (f"✅ فاصله پاسخ آفلاین برای هر نفر شد "
+                f"{s['cooldown_hours']:g} ساعت.")
     if rest.startswith("بی فعالیتی ") or rest.startswith("بیکاری "):
         arg = rest.split()[-1]
         s = offline_set_settings(db_path, uid, idle_minutes=arg)
@@ -1922,9 +1863,8 @@ def _cmd_offline(db_path, uid, rest):
     lines = [f"🌙 **پاسخ خودکار آفلاین** — "
              f"{'🟢 روشن' if s['enabled'] else '⚪ خاموش'}",
              f"وقتی AFK باشی یا {s['idle_minutes']} دقیقه فعالیتی "
-             "نداشته باشی، به پیوی‌ها پاسخ می‌رود؛ برای هر نفر پیام "
-             "اول، بعد از ۱۰ پیام دیگر و سپس هر ۱۵ پیام دیگر یک پاسخ. "
-             "به ربات‌ها و "
+             "نداشته باشی، به پیوی‌ها پاسخ می‌رود؛ هر نفر حداکثر یکی "
+             f"در هر {s['cooldown_hours']:g} ساعت. به ربات‌ها و "
              "دستورها جواب نمی‌دهد."]
     if texts:
         for i, t in enumerate(texts, 1):
@@ -1932,5 +1872,5 @@ def _cmd_offline(db_path, uid, rest):
     else:
         lines.append("متنی نیست — پیام AFK یا متن پیش‌فرض می‌رود. "
                      "افزودن: .پاسخ آفلاین افزودن الان نیستم، برمی‌گردم")
-    lines.append("\n.پاسخ آفلاین روشن · خاموش · ویرایش 1 = متن تازه · حذف 1")
+    lines.append("\n.پاسخ آفلاین روشن · خاموش · فاصله 6 · ویرایش 1 = متن تازه · حذف 1")
     return "\n".join(lines)

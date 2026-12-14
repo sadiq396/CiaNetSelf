@@ -114,7 +114,7 @@ def test_admin_panel_not_hidden_by_activation_gate():
     assert "adminCtlBtn" in APP and "paintAdminCtl" in APP
     # Profile: activation row when inactive + admin row for admin.
     profile = APP[APP.index("PAGES.profile"):APP.index("function adminGuard")]
-    assert "(!me.self_logged_in" in profile and "data-activate" in profile
+    assert "(!me.self_logged_in ? row(ICON.bolt, 'green', 'فعال‌سازی سلف'" in profile
     assert "row(ICON.crown" not in profile  # no duplicate admin entry
     # Normal users: no unconditional admin row, nav guard intact.
     for m in re.finditer(r"row\(ICON\.crown[^\n]*'admin'\)", APP):
@@ -302,7 +302,7 @@ def test_activation_shared_both_ways():
     assert "ارسال شماره" in SAAS
     assert "locked_buttons" in HELPER
     assert "رفتن به ربات اصلی و لاگین" in HELPER
-    assert "فعال‌سازی در ربات اصلی" in APP and "openMainBotStart" in APP
+    assert "فعال‌سازی سلف" in APP
     assert "needsActivation() ? 'login' : 'home'" in APP
 
 

@@ -27,28 +27,16 @@ PROVIDER_STYLED = "︎ ︎ ︎︎ ׄ𓏴︎ ︎︎ׄ︎︎︎𝑀𝑢ℎ𝑎𝑚
 # (نام منبع, آدرس) — به همین ترتیب امتحان می‌شوند
 FAL_APIS = (
     ("formessage", "https://formessage.com/api/hafez/fal"),
-    ("formessage-www", "https://www.formessage.com/api/hafez/fal"),
     ("emrani", "https://emrani.net/hafez/api/hafez/fal"),
-    ("emrani-www", "https://www.emrani.net/hafez/api/hafez/fal"),
     ("emrani-http", "http://emrani.net/hafez/api/hafez/fal"),
     ("ganjoor",
      "https://api.ganjoor.net/api/ganjoor/poem/random?poetId=2&catId=10"),
-    ("ganjoor-poet",
-     "https://api.ganjoor.net/api/ganjoor/poem/random?poetId=2"),
-    ("ganjoor-cat",
-     "https://api.ganjoor.net/api/ganjoor/cat/10/poem/random"),
     ("github-json",
      "https://raw.githubusercontent.com/amirmarandidev/"
      "fal-hafez-json/main/fal.json"),
     ("github-json-master",
      "https://raw.githubusercontent.com/amirmarandidev/"
      "fal-hafez-json/master/fal.json"),
-    ("jsdelivr-json",
-     "https://cdn.jsdelivr.net/gh/amirmarandidev/"
-     "fal-hafez-json@main/fal.json"),
-    ("githack-json",
-     "https://raw.githack.com/amirmarandidev/"
-     "fal-hafez-json/main/fal.json"),
 )
 
 # غزل‌های محلی (مطلع‌های مشهور دیوان) — آخرین fallback، بدون شبکه
@@ -251,30 +239,12 @@ def _ghazal_no(d):
 
 def _http_get_json(url, timeout=6):
     req = urllib.request.Request(url, headers={
-        "User-Agent": "CiaNet-Self/1.3 (Hafez fal)",
+        "User-Agent": "CiaNet-Self/1.2 (Hafez fal)",
         "Accept": "application/json, text/plain, */*",
     })
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read(2_000_000)
     return json.loads(raw.decode("utf-8", "replace"))
-
-
-def fal_summary(fal) -> str:
-    """خلاصه کوتاه تعبیر (۱-۲ جمله اول، حداکثر ~۲۲۰ نویسه)."""
-    text = _clean_text((fal or {}).get("interpretation"), 1500)
-    if not text:
-        return "نیتت را نگه دار و با صبر قدم بردار؛ گشایش نزدیک است."
-    parts = re.split(r"(?<=[.!؟])\s+", text.replace("\n", " "))
-    out = " ".join(parts[:2]).strip()
-    if len(out) > 220:
-        out = out[:217].rsplit(" ", 1)[0] + "…"
-    return out
-
-
-def _with_summary(fal):
-    fal = dict(fal)
-    fal["summary"] = fal_summary(fal)
-    return fal
 
 
 def fetch_fal(timeout=6, apis=None, opener=None, rng=None):
@@ -289,14 +259,14 @@ def fetch_fal(timeout=6, apis=None, opener=None, rng=None):
         if fal:
             _CACHE.append(fal)
             del _CACHE[:-_CACHE_MAX]
-            return _with_summary(fal)
+            return fal
     if _CACHE:
         fal = dict(rng.choice(_CACHE))
         fal["source"] = "cache"
-        return _with_summary(fal)
+        return fal
     fal = dict(rng.choice(LOCAL_FALS))
     fal.update({"ok": True, "source": "local"})
-    return _with_summary(fal)
+    return fal
 
 
 def fal_text(fal) -> str:
@@ -312,65 +282,10 @@ def fal_text(fal) -> str:
         # فاصله بین بیت‌ها (هر دو مصراع) برای خوانایی
         if i % 2 == 1 and i != len(verses) - 1:
             lines.append("")
-    lines += ["", "✨ **خلاصه فال:**", fal_summary(fal)]
     if fal.get("interpretation"):
         lines += ["", "📜 **تعبیر فال:**", str(fal["interpretation"]).strip()]
     lines += ["", f"✨ {BOT_USERNAME}"]
     return "\n".join(lines)[:4096]
-
-
-def fal_image_bytes(fal) -> bytes:
-    """عکس خود فال: بنر پهن افقی 720×277 (اندازه‌ی نمونه‌ی کاربر)،
-    پرمیوم و تیره با قاب طلایی؛ شعر و خلاصه زیر عکس در کپشن می‌آید
-    و هیچ تاریخ/ساعتی در فال نیست."""
-    import io
-    import math
-    from PIL import Image, ImageDraw
-    from cianet.fa_text import draw_fa, fa_font
-    W, H = 720, 277
-    img = Image.new("RGB", (W, H), (5, 6, 12))
-    d = ImageDraw.Draw(img, "RGBA")
-    for x in range(W):  # گرادیان افقی تیره‌ی شیک
-        t = x / W
-        d.line([(x, 0), (x, H)],
-               fill=(int(8 + 26 * t), int(7 + 16 * t), int(16 + 34 * t)))
-    # هاله‌ی طلایی نرم وسط
-    for r in range(190, 0, -6):
-        a = int(46 * (1 - r / 190))
-        d.ellipse([W // 2 - r, H // 2 - r // 2, W // 2 + r, H // 2 + r // 2],
-                  fill=(240, 196, 90, a // 6))
-    gold, white, muted = (240, 196, 90), (245, 245, 250), (200, 203, 220)
-    d.rounded_rectangle([14, 14, W - 14, H - 14], 26,
-                        outline=(240, 196, 90, 190), width=3)
-    d.rounded_rectangle([26, 26, W - 26, H - 26], 20,
-                        outline=(255, 255, 255, 50), width=1)
-    # ستاره‌های ریز
-    for i in range(46):
-        x = (i * 167) % (W - 70) + 35
-        y = (i * 89) % (H - 60) + 30
-        r = 1.6 if i % 3 else 2.6
-        d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 230, 170, 150))
-    # هلال ماه طلایی بالای عنوان
-    cx, cy = W // 2, 66
-    d.ellipse([cx - 26, cy - 26, cx + 26, cy + 26], fill=gold)
-    d.ellipse([cx - 8, cy - 30, cx + 34, cy + 22], fill=(16, 14, 30))
-    fonts_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             "assets", "fonts")
-    def font(size, bold=True):
-        name = "Vazirmatn-Bold.ttf" if bold else "Vazirmatn-Regular.ttf"
-        return fa_font(os.path.join(fonts_dir, name), size)
-    def center(y, text, fnt, fill):
-        draw_fa(d, (W / 2, y), text, fnt, fill, anchor="ma")
-    center(104, "فال حافظ", font(58), white)
-    center(178, str(fal.get("title") or "غزل حافظ"), font(30, False), muted)
-    d.line([(W // 2 - 90, 232), (W // 2 + 90, 232)], fill=gold, width=3)
-    for dx in (-110, 110):
-        x = W // 2 + dx
-        d.polygon([(x, 224), (x + 8, 232), (x, 240), (x - 8, 232)],
-                  fill=gold)
-    buf = io.BytesIO()
-    img.save(buf, "PNG")
-    return buf.getvalue()
 
 
 # سازگاری با صدا‌زننده‌های قدیمی: کپشن هم همان متن کامل فال است،
