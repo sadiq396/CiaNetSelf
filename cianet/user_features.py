@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""cianet/user_features.py — شش قابلیت کاربر CiaNet Self ᵥ₁.₂.
+"""cianet/user_features.py — شش قابلیت کاربر CiaNet Self 𝒗₁.₁.
 
 ۱) پاسخ خودکار کلمه‌ای  ۲) پیام زمان‌بندی‌شده  ۳) ذخیره استوری/عکس پروفایل
 ۴) آمار گروه و اعضای فعال  ۵) بکاپ خودکار تنظیمات  ۶) پاسخ خودکار آفلاین/AFK
@@ -48,10 +48,6 @@ __all__ = [
     # 4 group stats
     "gstats_enqueue", "gstats_list", "claim_next_gstats_request",
     "finish_gstats_request", "compute_group_stats", "format_group_stats_fa",
-    # 4b group admins (owner + admins)
-    "gadm_enqueue", "gadm_list", "claim_next_gadm_request",
-    "claim_gadm_request_by_id", "finish_gadm_request",
-    "format_group_admins_fa", "normalize_group_ref",
     # 5 settings backup
     "backup_get_settings", "backup_set_settings", "create_settings_backup",
     "list_settings_backups", "restore_settings_backup",
@@ -120,23 +116,6 @@ def normalize_chat_ref(ref):
     if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{2,63}", text):
         return "@" + text
     return None
-
-
-def normalize_group_ref(ref):
-    """لینک/@یوزرنیم/آیدی عددی گروه → شکل استاندارد یا None.
-
-    لینک عمومی t.me/group و telegram.me/group و @group و آیدی عددی
-    (با -100 هم) قبول است. لینک دعوت خصوصی (t.me/+… یا joinchat)
-    عمداً None است: بدون عضویت نمی‌شود ادمین‌هایش را دید و حدس هم
-    زده نمی‌شود."""
-    if ref is None:
-        return None
-    text = str(ref).strip().translate(_FA_DIGITS)
-    if not text:
-        return None
-    if re.search(r"(?:t|telegram)\.me/(?:\+|joinchat/)", text, re.I):
-        return None
-    return normalize_chat_ref(text)
 
 
 _COMMAND_HEADS = {
@@ -222,15 +201,6 @@ def ensure_user_feature_tables(db_path):
               user_id INTEGER NOT NULL,
               chat_ref TEXT NOT NULL,
               days INTEGER NOT NULL DEFAULT 7,
-              status TEXT NOT NULL DEFAULT 'pending',
-              result_json TEXT,
-              result TEXT,
-              created_at TEXT,
-              updated_at TEXT);
-            CREATE TABLE IF NOT EXISTS group_admin_requests (
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              user_id INTEGER NOT NULL,
-              chat_ref TEXT NOT NULL,
               status TEXT NOT NULL DEFAULT 'pending',
               result_json TEXT,
               result TEXT,
@@ -358,46 +328,6 @@ def kw_delete_rule(db_path, user_id, rule_id=None, keyword=None, index=None):
         else:
             return False
         return cur.rowcount > 0
-
-
-def kw_edit_rule(db_path, user_id, reply, rule_id=None, index=None,
-                 keyword=None):
-    """ویرایش متن پاسخ (و در صورت دادن، کلمه) قانون با آیدی/شماره لیست."""
-    uid = _uid(user_id)
-    reply = str(reply or "").strip()
-    if not reply or len(reply) > 1000:
-        raise ValueError("متن پاسخ را وارد کن (حداکثر ۱۰۰۰ کاراکتر)")
-    ensure_user_feature_tables(db_path)
-    with _connect(db_path) as conn:
-        if rule_id is None and index is not None:
-            rows = conn.execute(
-                "SELECT id FROM kw_reply_rules WHERE user_id = ? ORDER BY id",
-                (uid,)).fetchall()
-            i = int(index) - 1
-            if i < 0 or i >= len(rows):
-                raise ValueError("شماره قانون پیدا نشد")
-            rule_id = rows[i]["id"]
-        if rule_id is None:
-            raise ValueError("شناسه قانون لازم است")
-        if keyword:
-            keyword = str(keyword).strip()
-            if len(keyword) > 100:
-                raise ValueError("کلمه کلیدی حداکثر ۱۰۰ کاراکتر است")
-            cur = conn.execute(
-                "UPDATE kw_reply_rules SET keyword = ?, reply = ?,"
-                " is_active = 1 WHERE id = ? AND user_id = ?",
-                (keyword, reply, int(rule_id), uid))
-        else:
-            cur = conn.execute(
-                "UPDATE kw_reply_rules SET reply = ?"
-                " WHERE id = ? AND user_id = ?",
-                (reply, int(rule_id), uid))
-        if not cur.rowcount:
-            raise ValueError("قانون پیدا نشد")
-        row = conn.execute(
-            "SELECT * FROM kw_reply_rules WHERE id = ?",
-            (int(rule_id),)).fetchone()
-    return _row(row)
 
 
 def kw_set_rule_active(db_path, user_id, rule_id, active):
@@ -922,143 +852,6 @@ def format_group_stats_fa(stats, chat_title=""):
     return "\n".join(lines)
 
 
-# ═══ ۴ب) ادمین‌های گروه (مالک اول، بعد ادمین‌ها) ═══════════════
-
-def gadm_enqueue(db_path, user_id, chat_ref):
-    uid = _uid(user_id)
-    ref = normalize_group_ref(chat_ref)
-    if not ref:
-        raise ValueError(
-            "لینک عمومی، @یوزرنیم یا آیدی عددی گروه را درست وارد کن، "
-            "مثل https://t.me/group یا @group؛ لینک دعوت خصوصی "
-            "(t.me/+…) بدون عضویت قابل بررسی نیست")
-    ensure_user_feature_tables(db_path)
-    with _connect(db_path) as conn:
-        cur = conn.execute(
-            "INSERT INTO group_admin_requests (user_id, chat_ref,"
-            " status, created_at, updated_at)"
-            " VALUES (?, ?, 'pending', ?, ?)",
-            (uid, ref, _now_iso(), _now_iso()))
-        row = conn.execute(
-            "SELECT * FROM group_admin_requests WHERE id = ?",
-            (cur.lastrowid,)).fetchone()
-    return _gadm_row(row)
-
-
-def _gadm_row(row):
-    d = _row(row)
-    if d is not None:
-        raw = d.pop("result_json", None)
-        try:
-            d["admins"] = json.loads(raw) if raw else None
-        except (TypeError, ValueError):
-            d["admins"] = None
-    return d
-
-
-def gadm_list(db_path, user_id, limit=10):
-    ensure_user_feature_tables(db_path)
-    with _connect(db_path) as conn:
-        rows = conn.execute(
-            "SELECT * FROM group_admin_requests WHERE user_id = ?"
-            " ORDER BY id DESC LIMIT ?",
-            (_uid(user_id), max(1, min(int(limit), 50)))).fetchall()
-    return [_gadm_row(r) for r in rows]
-
-
-def _claim_gadm(db_path, where, params):
-    ensure_user_feature_tables(db_path)
-    with _connect(db_path) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            row = conn.execute(
-                "SELECT * FROM group_admin_requests WHERE " + where +
-                " ORDER BY id ASC LIMIT 1", params).fetchone()
-            if row is None:
-                conn.execute("COMMIT")
-                return None
-            conn.execute(
-                "UPDATE group_admin_requests SET status = 'running',"
-                " updated_at = datetime('now') WHERE id = ?", (row["id"],))
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
-    claimed = _gadm_row(row)
-    claimed["status"] = "running"
-    return claimed
-
-
-def claim_next_gadm_request(db_path, user_ids):
-    ids = [int(u) for u in (user_ids or []) if u]
-    if not ids:
-        return None
-    marks = ",".join("?" * len(ids))
-    return _claim_gadm(
-        db_path,
-        "user_id IN (%s) AND (status = 'pending' OR"
-        " (status = 'running'"
-        "  AND updated_at < datetime('now', '-15 minutes')))" % marks,
-        ids)
-
-
-def claim_gadm_request_by_id(db_path, request_id):
-    return _claim_gadm(
-        db_path,
-        "id = ? AND (status = 'pending' OR (status = 'running'"
-        " AND updated_at < datetime('now', '-15 minutes')))",
-        [int(request_id)])
-
-
-def finish_gadm_request(db_path, request_id, ok, data=None, result=""):
-    ensure_user_feature_tables(db_path)
-    with _connect(db_path) as conn:
-        conn.execute(
-            "UPDATE group_admin_requests SET status = ?,"
-            " result_json = ?, result = ?,"
-            " updated_at = datetime('now') WHERE id = ?",
-            ("done" if ok else "failed",
-             json.dumps(data, ensure_ascii=False) if data else None,
-             str(result or "")[:4000], int(request_id)))
-
-
-def _md_safe(text):
-    return re.sub(r"[*_`\[\]]", "", str(text or "")).strip()
-
-
-def format_group_admins_fa(data):
-    """مالک اول، بعد ادمین‌ها: نام + @یوزرنیم + آیدی عددی."""
-    if not data:
-        return "👑 اطلاعاتی در دسترس نیست."
-    title = _md_safe(data.get("chat_title") or data.get("chat_ref") or "")
-    uname = str(data.get("chat_username") or "").strip().lstrip("@")
-    lines = [f"👑 **ادمین‌های گروه**{(' — ' + title) if title else ''}"]
-    if uname:
-        lines.append(f"گروه: @{uname}")
-    owner = data.get("owner")
-    admins = [a for a in (data.get("admins") or []) if a]
-
-    def _who(a):
-        name = _md_safe(a.get("name")) or "بدون نام"
-        un = str(a.get("username") or "").strip().lstrip("@")
-        return (f"{name} — @{un} — آیدی: `{a.get('id')}`" if un else
-                f"{name} — بدون یوزرنیم — آیدی: `{a.get('id')}`")
-
-    if owner:
-        lines.append(f"\n👑 **مالک گروه:**\n{_who(owner)}")
-    else:
-        lines.append("\n👑 مالک گروه در لیست ادمین‌ها دیده نشد.")
-    if admins:
-        lines.append(f"\n🛡️ **ادمین‌ها ({len(admins)} نفر):**")
-        for i, a in enumerate(admins, 1):
-            lines.append(f"{i}. {_who(a)}")
-    else:
-        lines.append("\n🛡️ ادمین دیگری ندارد.")
-    if data.get("truncated"):
-        lines.append("\n… لیست خیلی بلند بود و همین‌جا بریده شد.")
-    return "\n".join(lines)
-
-
 # ═══ ۵) بکاپ خودکار تنظیمات ═══════════════════════════════════════
 # فقط جدول‌های تنظیمات کاربر؛ هیچ سشن/توکن/رمز/کیف‌پول/سفارشی این‌جا
 # نیست. همه با ستون user_id فیلتر می‌شوند.
@@ -1074,9 +867,6 @@ BACKUP_TABLES = [
     "kw_reply_settings", "kw_reply_rules",
     "offline_reply_settings", "offline_reply_texts",
     "user_backup_settings",
-    # زبان رابط + نوع اتصال + پاسخ قدیمی دشمن هم تنظیمات مشترک‌اند؛
-    # بدون این‌ها بازیابی بکاپ آن‌ها را به حالت قبل برنمی‌گرداند.
-    "user_ui_prefs", "miniapp_settings", "enemy_replies",
 ]
 BACKUP_MAX_KEEP = 10
 BACKUP_MAX_BYTES = 2 * 1024 * 1024
@@ -1378,36 +1168,6 @@ def offline_delete_text(db_path, user_id, text_id=None, index=None):
         return cur.rowcount > 0
 
 
-def offline_edit_text(db_path, user_id, text, text_id=None, index=None):
-    """ویرایش متن پاسخ آفلاین با آیدی یا شماره لیست (۱-مبنا)."""
-    uid = _uid(user_id)
-    body = str(text or "").strip()
-    if not body or len(body) > 1000:
-        raise ValueError("متن پاسخ آفلاین را وارد کن (حداکثر ۱۰۰۰ کاراکتر)")
-    ensure_user_feature_tables(db_path)
-    with _connect(db_path) as conn:
-        if text_id is None and index is not None:
-            rows = conn.execute(
-                "SELECT id FROM offline_reply_texts WHERE user_id = ?"
-                " ORDER BY id", (uid,)).fetchall()
-            i = int(index) - 1
-            if i < 0 or i >= len(rows):
-                raise ValueError("شماره متن پیدا نشد")
-            text_id = rows[i]["id"]
-        if text_id is None:
-            raise ValueError("شناسه متن لازم است")
-        cur = conn.execute(
-            "UPDATE offline_reply_texts SET text = ?"
-            " WHERE id = ? AND user_id = ?",
-            (body, int(text_id), uid))
-        if not cur.rowcount:
-            raise ValueError("متن پیدا نشد")
-        row = conn.execute(
-            "SELECT * FROM offline_reply_texts WHERE id = ?",
-            (int(text_id),)).fetchone()
-    return _row(row)
-
-
 def offline_clear_hit(db_path, user_id, sender_id):
     """وقتی خود کاربر به آن نفر پیام داد، cooldown او پاک می‌شود."""
     try:
@@ -1482,7 +1242,7 @@ def offline_reply_decide(db_path, user_id, sender_id, text, *,
     return "⏰ در حال حاضر در دسترس نیستم؛ پیامت را دیدم و برمی‌گردم."
 
 
-# ═══ دستورهای نقطه‌دار (فقط با نقطه؛ گیت در self.py) ═══════════
+# ═══ دستورهای نقطه‌دار (با نقطه و بدون نقطه) ══════════════════════
 
 FEATURE_COMMAND_HELP_FA = (
     "🧰 دستورهای تازه:\n"
@@ -1490,23 +1250,18 @@ FEATURE_COMMAND_HELP_FA = (
     "• .پاسخ کلمه‌ای لیست · حذف 1 · روشن · خاموش\n"
     "• .پیام زمان‌بندی افزودن @group 2026-12-12 21:30 تهران متن پیام\n"
     "• .پیام زمان‌بندی لیست · لغو 1\n"
-    "• .کپی استوری (در پیوی کاربر) · .کپی استوری @user · .کپی وضعیت 123456789\n"
     "• .ذخیره استوری @user · .ذخیره عکس پروفایل @user · .ذخیره استوری لیست\n"
     "• .آمار گروه (در همان گروه) · .آمار گروه @group 30\n"
-    "• .ادمین گروه (در همان گروه) · .ادمین های گروه · .ادمین گروه https://t.me/group\n"
     "• .بکاپ تنظیمات · لیست · بازیابی 1 تایید · روشن · خاموش\n"
-    "• .پاسخ آفلاین روشن · افزودن متن · لیست · ویرایش 1 = متن تازه · حذف 1 · فاصله 6 · خاموش"
+    "• .پاسخ آفلاین روشن · افزودن متن · لیست · حذف 1 · فاصله 6 · خاموش"
 )
 
 # پیشوندها با نیم‌فاصله/بدون نیم‌فاصله هر دو پذیرفته می‌شوند
 _PREFIXES = [
     ("kw", ("پاسخ کلمه ای", "پاسخ خودکار کلمه ای", "پاسخ کلمه")),
     ("sched", ("پیام زمان بندی", "زمان بندی پیام", "پیام زمانبندی")),
-    ("story", ("کپی استوری", "کپی وضعیت", "کپی وضیعت",
-               "ذخیره استوری", "ذخیره عکس پروفایل", "ذخیره پروفایل")),
+    ("story", ("ذخیره استوری", "ذخیره عکس پروفایل", "ذخیره پروفایل")),
     ("gstats", ("آمار گروه", "آمار اعضای فعال", "اعضای فعال")),
-    ("gadm", ("ادمین های گروه", "ادمینها", "ادمین گروه",
-              "مدیرهای گروه", "مدیر گروه")),
     ("backup", ("بکاپ تنظیمات", "بک آپ تنظیمات")),
     ("offline", ("پاسخ آفلاین", "پاسخ افلاین", "پاسخ غایب")),
 ]
@@ -1538,8 +1293,7 @@ def _fa_num(value):
 
 def dispatch_user_feature_command(db_path, user_id, text, *,
                                   current_chat_ref=None,
-                                  current_chat_title="",
-                                  current_peer_ref=None):
+                                  current_chat_title=""):
     """دیسپچ دستور نقطه‌دار/بدون‌نقطه‌ی شش قابلیت.
 
     برمی‌گرداند: None (دستور ما نیست) یا (متن پاسخ فارسی, action|None).
@@ -1561,11 +1315,9 @@ def dispatch_user_feature_command(db_path, user_id, text, *,
         if kind == "offline":
             return _cmd_offline(db_path, uid, rest), None
         if kind == "story":
-            return _cmd_story(db_path, uid, prefix, rest, current_peer_ref)
+            return _cmd_story(db_path, uid, prefix, rest)
         if kind == "gstats":
             return _cmd_gstats(db_path, uid, rest, current_chat_ref)
-        if kind == "gadm":
-            return _cmd_gadm(db_path, uid, rest, current_chat_ref)
     except ValueError as exc:
         return f"❌ {exc}", None
     return None
@@ -1587,15 +1339,6 @@ def _cmd_kw(db_path, uid, rest):
         keyword, reply = (p.strip() for p in body.split(sep, 1))
         kw_add_rule(db_path, uid, keyword, reply)
         return f"✅ قانون اضافه شد: «{keyword}» ← «{reply}»"
-    if rest.startswith("ویرایش "):
-        body = rest[len("ویرایش "):].strip()
-        m = re.match(r"^(\d+|[۰-۹]+)\s*=\s*(.+)$", body, re.S)
-        if not m:
-            return ("ℹ️ مثال: .پاسخ کلمه‌ای ویرایش 1 = متن تازه\n"
-                    "شماره از .پاسخ کلمه‌ای لیست است.")
-        item = kw_edit_rule(db_path, uid, m.group(2).strip(),
-                            index=int(m.group(1).translate(_FA_DIGITS)))
-        return f"✅ قانون ویرایش شد: «{item['keyword']}» ← «{item['reply']}»"
     if rest.startswith("حذف "):
         arg = rest[len("حذف "):].strip()
         arg_en = arg.translate(_FA_DIGITS)
@@ -1616,7 +1359,7 @@ def _cmd_kw(db_path, uid, rest):
     else:
         lines.append("قانونی نیست. افزودن:\n"
                      ".پاسخ کلمه‌ای افزودن سلام = سلام عزیز")
-    lines.append("\n.پاسخ کلمه‌ای روشن · خاموش · ویرایش 1 = متن تازه · حذف 1")
+    lines.append("\n.پاسخ کلمه‌ای روشن · خاموش · حذف 1")
     return "\n".join(lines)
 
 
@@ -1671,7 +1414,7 @@ def _cmd_sched(db_path, uid, rest):
     return "\n".join(lines)
 
 
-def _cmd_story(db_path, uid, prefix, rest, current_peer_ref=None):
+def _cmd_story(db_path, uid, prefix, rest):
     if rest in ("لیست", "وضعیت", "") and prefix == "ذخیره استوری":
         if rest == "":
             return ("ℹ️ مثال: .ذخیره استوری @user\n"
@@ -1698,26 +1441,9 @@ def _cmd_story(db_path, uid, prefix, rest, current_peer_ref=None):
         if not reqs and not items:
             lines.append("هنوز چیزی ذخیره نشده. مثال: .ذخیره استوری @user")
         return "\n".join(lines), None
-    is_copy_story = prefix.startswith("کپی ")
-    want = ("story" if is_copy_story else
-            "profile" if "عکس" in prefix or "پروفایل" in prefix else "both")
+    want = "profile" if "عکس" in prefix or "پروفایل" in prefix else "both"
     target = rest.split()[0] if rest.split() else ""
-    if is_copy_story and not target:
-        # در پیوی کاربر، خودِ همان کاربر هدف است؛ در گروه/پیام‌های
-        # ذخیره‌شده بدون یوزرنیم/آیدی چیزی حدس زده نمی‌شود.
-        target = str(current_peer_ref or "").strip()
-        if not target:
-            return ("ℹ️ در پیوی کاربر بنویس: `.کپی استوری` یا "
-                    "`.کپی وضعیت`\nیا یوزرنیم/آیدی عددی را کنارش "
-                    "بگذار: `.کپی استوری @user` · "
-                    "`.کپی وضعیت 123456789`", None)
     req = story_enqueue(db_path, uid, target, want)
-    if is_copy_story:
-        return (f"⏳ در حال کپی استوری/وضعیت {req['target_ref']}…\n"
-                "استوری‌های فعلی‌ای که اکانت خودت می‌بیند دانلود و "
-                "داخل پیوی ربات ارسال می‌شود؛ اگر استوری نداشته باشد "
-                "یا خصوصی باشد، همان‌جا واضح گفته می‌شود.",
-                {"kind": "story_save", "request": req})
     return (f"⏳ درخواست ذخیره برای {req['target_ref']} ثبت شد؛ "
             "سلف خودت استوری‌ها و عکس‌های پروفایلی را که اکانتت "
             "می‌بیند ذخیره می‌کند و به پیوی رباتت می‌فرستد.",
@@ -1744,29 +1470,6 @@ def _cmd_gstats(db_path, uid, rest, current_chat_ref):
         raise ValueError("آیدی عددی یا یوزرنیم گروه را درست وارد کن، مثل @group")
     return ("⏳ در حال شمردن پیام‌های گروه…",
             {"kind": "group_stats", "chat_ref": ref, "days": days})
-
-
-def _cmd_gadm(db_path, uid, rest, current_chat_ref):
-    arg = rest.split()[0] if rest.split() else ""
-    if arg:
-        # با لینک/@یوزرنیم در هرجا: نتیجه داخل پیوی ربات می‌آید
-        req = gadm_enqueue(db_path, uid, arg)
-        return (f"⏳ در حال گرفتن ادمین‌های {req['chat_ref']}…\n"
-                "مالک اول و بعد ادمین‌ها (نام، یوزرنیم و آیدی عددی) "
-                "داخل پیوی ربات ارسال می‌شود؛ فقط گروهی که اکانت "
-                "خودت به آن دسترسی دارد.",
-                {"kind": "group_admins", "deliver": "bot_pv",
-                 "request": req})
-    if current_chat_ref:
-        # بدون آرگومان در همان گروه: همان‌جا در گروه نشان داده می‌شود
-        return ("⏳ در حال گرفتن ادمین‌های گروه…",
-                {"kind": "group_admins", "deliver": "chat",
-                 "chat_ref": str(current_chat_ref)})
-    return ("ℹ️ در همان گروه بنویس: `.ادمین گروه` یا "
-            "`.ادمین های گروه`\nیا لینک/@یوزرنیم گروه را کنارش "
-            "بگذار تا نتیجه داخل پیوی ربات بیاید:\n"
-            "`.ادمین گروه https://t.me/group` · `.ادمین گروه @group`",
-            None)
 
 
 def _cmd_backup(db_path, uid, rest):
@@ -1833,16 +1536,6 @@ def _cmd_offline(db_path, uid, rest):
         body = rest[len("افزودن "):].strip()
         offline_add_text(db_path, uid, body)
         return f"✅ متن پاسخ آفلاین اضافه شد: «{body}»"
-    if rest.startswith("ویرایش "):
-        body = rest[len("ویرایش "):].strip()
-        m = re.match(r"^(\d+|[۰-۹]+)\s*=\s*(.+)$", body, re.S)
-        if not m:
-            return ("ℹ️ مثال: .پاسخ آفلاین ویرایش 1 = متن تازه\n"
-                    "شماره از .پاسخ آفلاین لیست است.")
-        item = offline_edit_text(
-            db_path, uid, m.group(2).strip(),
-            index=int(m.group(1).translate(_FA_DIGITS)))
-        return f"✅ متن پاسخ آفلاین ویرایش شد: «{item['text']}»"
     if rest.startswith("حذف "):
         arg = rest[len("حذف "):].strip().translate(_FA_DIGITS)
         if not arg.isdigit():
@@ -1872,5 +1565,5 @@ def _cmd_offline(db_path, uid, rest):
     else:
         lines.append("متنی نیست — پیام AFK یا متن پیش‌فرض می‌رود. "
                      "افزودن: .پاسخ آفلاین افزودن الان نیستم، برمی‌گردم")
-    lines.append("\n.پاسخ آفلاین روشن · خاموش · فاصله 6 · ویرایش 1 = متن تازه · حذف 1")
+    lines.append("\n.پاسخ آفلاین روشن · خاموش · فاصله 6 · حذف 1")
     return "\n".join(lines)

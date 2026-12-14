@@ -808,8 +808,7 @@ def secretary_get(db_path, user_id, body):
         out.update({"enabled": bool(d.get("enabled")),
                     "work_start": d.get("work_start") or "09:00",
                     "work_end": d.get("work_end") or "18:00",
-                    "away_message": d.get("default_reply") or "",
-                    "welcome_message": d.get("welcome_message") or ""})
+                    "away_message": d.get("default_reply") or ""})
     row = _one(db_path, "SELECT * FROM p2_secretary WHERE user_id = ?",
                (user_id,))
     if row:
@@ -836,8 +835,7 @@ def secretary_set(db_path, user_id, body):
     if _phase2() is not None:
         delegated = _delegate(
             "set_secretary_settings",
-            args=(db_path, user_id, enabled, work_start, work_end, away),
-            kwargs={"welcome_message": welcome})
+            args=(db_path, user_id, enabled, work_start, work_end, away))
         if delegated and delegated[0] == "error":
             raise ValueError(str(delegated[1]))
     with _connect(db_path) as conn:
@@ -1809,12 +1807,8 @@ def leaderboard(db_path, user_id, body):
 
 @_with_tables
 def friends_list(db_path, user_id, body):
-    """GET /friends — لیست دوست‌ها (همگام با .دوست در سلف)."""
+    """GET /friends — لیست دوست‌ها."""
     _validate_user(user_id)
-    _mirror(db_path,
-            "INSERT OR IGNORE INTO p2_friends (user_id, friend_id,"
-            " friend_name, created_at) SELECT user_id, friend_id, name,"
-            " added_at FROM friends WHERE user_id = ?", (user_id,))
     return {"ok": True, "items": _list_owned(db_path, "p2_friends", user_id)}
 
 
@@ -1866,12 +1860,8 @@ def friends_delete(db_path, user_id, body):
 
 @_with_tables
 def enemies_list(db_path, user_id, body):
-    """GET /enemies — لیست دشمن‌ها (همگام با .دشمن در سلف)."""
+    """GET /enemies — لیست دشمن‌ها."""
     _validate_user(user_id)
-    _mirror(db_path,
-            "INSERT OR IGNORE INTO p2_enemies (user_id, target_id,"
-            " created_at) SELECT user_id, enemy_id, added_at"
-            " FROM enemies WHERE user_id = ?", (user_id,))
     return {"ok": True, "items": _list_owned(db_path, "p2_enemies", user_id)}
 
 
@@ -1933,14 +1923,6 @@ def enemies_delete(db_path, user_id, body):
 def enemy_reply_get(db_path, user_id, body):
     """GET /enemy-reply — جواب خنثی فعلی دشمن."""
     _validate_user(user_id)
-    try:
-        from cianet import miniapp_api as _ma
-        _texts = _ma.list_reply_texts(db_path, user_id, "enemy")
-        if _texts:
-            return {"ok": True, "reply": _texts[0]["text"],
-                    "replies": [t["text"] for t in _texts]}
-    except Exception:
-        pass
     row = _one(db_path,
                "SELECT value FROM p2_settings WHERE user_id = ? AND key = 'enemy_reply'",
                (user_id,))
@@ -1980,15 +1962,6 @@ def enemy_reply_set(db_path, user_id, body):
             " ON CONFLICT(user_id) DO UPDATE SET reply=excluded.reply,"
             " updated_at=excluded.updated_at",
             (user_id, reply, _now()))
-    # و در لیست مشترک متن‌های دشمن (همان که سلف واقعاً می‌فرستد و
-    # مینی‌اپ/پنل/دستور ویرایش می‌کنند) تا این API جدا نماند.
-    try:
-        from cianet import miniapp_api as _ma
-        _texts = _ma.list_reply_texts(db_path, user_id, "enemy")
-        if reply not in [t["text"] for t in _texts]:
-            _ma.add_reply_text(db_path, user_id, "enemy", reply)
-    except Exception:
-        pass
     return {"ok": True, "reply": reply}
 
 
@@ -2032,23 +2005,17 @@ def stats_get(db_path, user_id, body):
         out["keyword_alerts"] = len(_ma.list_keyword_alerts(db_path, user_id))
     except Exception:
         out["keyword_alerts"] = 0
-    _xp = xp_get(db_path, user_id, {})
-    out["xp"] = int(_xp.get("xp") or 0)
-    out["level"] = int(_xp.get("level") or 1)
+    xp_row = _one(db_path, "SELECT xp FROM p2_xp WHERE user_id = ?",
+                  (user_id,))
+    out["xp"] = int(xp_row["xp"]) if xp_row else 0
+    out["level"] = _xp_level(out["xp"])[0]
     return {"ok": True, "stats": out}
 
 
 @_with_tables
 def tags_list(db_path, user_id, body):
-    """GET /tags — تگ‌های من (همگام با .تگ در سلف)."""
+    """GET /tags — تگ‌های من."""
     _validate_user(user_id)
-    _mirror(db_path,
-            "INSERT INTO p2_tags (user_id, ref_id, tag, created_at)"
-            " SELECT user_id, CAST(target_id AS TEXT), tag, created_at"
-            " FROM user_tags WHERE user_id = ? AND NOT EXISTS"
-            " (SELECT 1 FROM p2_tags WHERE p2_tags.user_id = user_tags.user_id"
-            "  AND p2_tags.ref_id = CAST(user_tags.target_id AS TEXT)"
-            "  AND p2_tags.tag = user_tags.tag)", (user_id,))
     return {"ok": True, "items": _list_owned(db_path, "p2_tags", user_id)}
 
 
@@ -2253,6 +2220,6 @@ PHASE2_ROUTES = [
     _route("GET", "/api/miniapp/p2/keyword-alerts", keyword_alerts_list),
     _route("POST", "/api/miniapp/p2/keyword-alerts", keyword_alerts_add),
     _route("POST", "/api/miniapp/p2/keyword-alerts/delete", keyword_alerts_delete),
-    _route("GET", "/api/miniapp/p2/premium-emoji", premium_emoji_get, admin=True),
+    _route("GET", "/api/miniapp/p2/premium-emoji", premium_emoji_get),
     _route("POST", "/api/miniapp/p2/premium-emoji", premium_emoji_set, admin=True),
 ]

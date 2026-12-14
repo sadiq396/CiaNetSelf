@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CiaNet Self ᵥ₁.₂ — local ZIP installer for Amazon EC2 / Ubuntu / Debian
+# CiaNet Self v1.0 — local ZIP installer for Amazon EC2 / Ubuntu / Debian
 set -Eeuo pipefail
 umask 077
 
@@ -49,7 +49,7 @@ if [[ -n "$(find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null
   ok "پشتیبان کد قبلی: $BACKUP"
 fi
 
-info "کپی فایل‌های نسخه CiaNet Self ᵥ₁.₂..."
+info "کپی فایل‌های نسخه CiaNet Self 𝒗₁.₀..."
 rsync -a \
   --exclude='.venv/' --exclude='venv/' --exclude='__pycache__/' \
   --exclude='*.pyc' --exclude='.env' --exclude='.env.*' --exclude='cianet.env' \
@@ -90,8 +90,23 @@ if [[ ! -f "$ENV_FILE" ]]; then
   [[ "$ADMIN_ID" =~ ^[0-9]+$ ]] || fail "Admin ID باید عددی باشد."
   [[ -n "$API_HASH" && -n "$ADMIN_BOT_TOKEN" ]] || fail "API Hash و توکن ربات اصلی الزامی هستند."
 
+  PANEL_ADMIN_USER="${PANEL_ADMIN_USER:-Admin}"
+  PANEL_ADMIN_PASS="${PANEL_ADMIN_PASS:-}"
+  if [[ -z "$PANEL_ADMIN_PASS" ]]; then
+    read -r -s -p "رمز اولیه پنل [پیش‌فرض Admin]: " PANEL_ADMIN_PASS; echo
+    PANEL_ADMIN_PASS="${PANEL_ADMIN_PASS:-Admin}"
+  fi
+  [[ ${#PANEL_ADMIN_PASS} -ge 8 ]] || warn "رمز پنل کمتر از ۸ کاراکتر است؛ مقدار Admin فقط برای راه‌اندازی اولیه مناسب نیست و باید بلافاصله تعویض شود."
+
+  PANEL_HASH="$(PANEL_PASS_ENV="$PANEL_ADMIN_PASS" "$INSTALL_DIR/.venv/bin/python" - <<'PY'
+import os
+from passlib.hash import bcrypt
+print(bcrypt.hash(os.environ["PANEL_PASS_ENV"]))
+PY
+)" || fail "ساخت هش امن رمز پنل شکست خورد."
+  SESSION_SECRET="$("$INSTALL_DIR/.venv/bin/python" -c 'import secrets; print(secrets.token_urlsafe(48))')"
   cat > "$ENV_FILE" <<EOF
-# CiaNet Self ᵥ₁.₂ — private server environment; do not put this file in ZIP/Git.
+# CiaNet Self v1.0 — private server environment; do not put this file in ZIP/Git.
 API_ID=$API_ID
 API_HASH=$API_HASH
 ADMIN_BOT_TOKEN=$ADMIN_BOT_TOKEN
@@ -100,8 +115,12 @@ HELPER_BOT_USERNAME=CiaNet_Self_Support_bot
 ADMIN_ID=$ADMIN_ID
 CIANET_CHANNEL=CiaNet_Self
 CIANET_SUPPORT_CONTACT=$SUPPORT_CONTACT
+PANEL_ADMIN_USER=$PANEL_ADMIN_USER
+PANEL_ADMIN_PASS_HASH=$PANEL_HASH
+PANEL_SESSION_SECRET=$SESSION_SECRET
 PANEL_URL=https://cianet-self.duckdns.org
 PANEL_CORS_ORIGINS=https://cianet-self.duckdns.org,http://localhost:8000
+PANEL_COOKIE_SECURE=1
 PANEL_DOCS_ENABLED=0
 CIANET_AUTO_UPDATE=0
 CIANET_UPDATE_REMOTE=$SOURCE_GIT_REMOTE
@@ -189,7 +208,7 @@ EOF
 
 cat > /etc/systemd/system/cianet-panel.service <<EOF
 [Unit]
-Description=CiaNet Self Mini App
+Description=CiaNet Self Web Panel
 After=network-online.target selfbot.service
 Wants=network-online.target
 
@@ -233,12 +252,12 @@ sleep 3
 ok "فایل‌های CiaNet Self روی سرور در $INSTALL_DIR قرار گرفتند."
 echo
 echo "وضعیت ربات: $(systemctl is-active selfbot 2>/dev/null || true)"
-echo "وضعیت مینی‌اپ:  $(systemctl is-active cianet-panel 2>/dev/null || true)"
-echo "مینی‌اپ داخلی:  http://127.0.0.1:8000/miniapp/"
-echo "دامنه هدف:  https://cianet-self.duckdns.org/miniapp/"
+echo "وضعیت پنل:  $(systemctl is-active cianet-panel 2>/dev/null || true)"
+echo "پنل داخلی:  http://127.0.0.1:8000/app/login.html"
+echo "دامنه هدف:  https://cianet-self.duckdns.org/app/login.html"
 echo
 echo "برای اتصال عمومی دامنه و SSL اجرا کن: sudo bash install_panel.sh"
 echo "در AWS Security Group فقط پورت‌های 22 (محدود به IP خودت)، 80 و 443 را باز کن؛ 8000 عمومی نشود."
 echo "لاگ‌ها: sudo journalctl -u selfbot -f  |  sudo journalctl -u cianet-panel -f"
 echo
-echo "مدیریت فقط داخل مینی‌اپ و ربات ادمین است؛ بدون رمز، با هویت تلگرام."
+echo "رمز پیش‌فرض در صورت خالی گذاشتن ورودی: Admin — پیش از استفاده عمومی تغییرش بده."

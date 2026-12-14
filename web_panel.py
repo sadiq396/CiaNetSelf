@@ -1,11 +1,59 @@
 """
-web_panel.py — CiaNet Self Mini App Backend (FastAPI)
+web_panel.py — CiaNet Self Web Panel Backend (FastAPI)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-بک‌اند مینی‌اپ CiaNet Self ᵥ₁.₂: فقط APIهای /api/miniapp/* (ورود با
-هویت تلگرام، بدون رمز) و /api/health. مدیریت کامل داخل مینی‌اپ
-(بخش ادمین) و ربات ادمین است. ریشه‌ی دامنه و مسیرهای قدیمی به
-/miniapp/ ریدایرکت می‌شوند.
+Backend API برای پنل وبِ CiaNet Self. از main.py توابع utility رو import می‌کنه
+(load_config, save_config, get_user, list_users, get_active_subscription, ...)
+و یه API REST روی port 8000 فراهم می‌کنه.
+
+نقاط پایانی (Endpoints):
+  POST   /api/auth/login          — ورود با username/password
+  POST   /api/auth/logout         — خروج
+  GET    /api/auth/me             — کاربر فعلی
+
+  GET    /api/dashboard           — آمار کلی
+  GET    /api/users               — لیست کاربران (با فیلتر/صفحه‌بندی)
+  GET    /api/users/{id}          — جزئیات یک کاربر
+  PATCH  /api/users/{id}          — ویرایش کاربر (role, reseller_id, ...)
+  DELETE /api/users/{id}          — حذف کامل کاربر
+  POST   /api/users/{id}/extend   — تمدید اشتراک
+
+  GET    /api/accounts            — لیست سلف‌بات‌ها (همه)
+  GET    /api/accounts/{tag}       — جزئیات یک سلف‌بات
+  POST   /api/accounts/{tag}/enable
+  POST   /api/accounts/{tag}/disable
+  DELETE /api/accounts/{tag}       — حذف
+  PATCH  /api/accounts/{tag}/proxy — تنظیم پروکسی
+
+  GET    /api/finance/payments    — لیست پرداخت‌ها
+  POST   /api/finance/payments/{id}/approve
+  POST   /api/finance/payments/{id}/reject
+  GET    /api/finance/stats       — MRR / revenue chart
+
+  GET    /api/tickets             — لیست تیکت‌ها
+  GET    /api/tickets/{id}        — جزئیات + تاریخچه
+  POST   /api/tickets/{id}/reply  — پاسخ
+
+  GET    /api/audit-log           — جدول logs (با فیلتر)
+  GET    /api/version             — اطلاعات نسخه
+  POST   /api/version/apply-update
+  GET    /api/version/rollback-list
+  POST   /api/version/rollback
+
+  GET    /api/settings            — تنظیمات سیستم
+  PATCH  /api/settings            — ویرایش
+
+  GET    /api/tools/api-creds     — همه‌ی api_id/api_hash ها
+  POST   /api/tools/api-creds     — افزودن api_id/hash جدید
+  POST   /api/tools/api-creds/rotate — rotate api_id روی همه‌ی اکانت‌ها
+
+Auth:
+  همه‌ی endpoint‌ها نیاز به session cookie دارن. ورود با
+  PANEL_ADMIN_USER / PANEL_ADMIN_PASS_HASH env var‌ها.
+  password hash با bcrypt (passlib) hash می‌شه.
+
+CORS:
+  برای localhost:3000 (Next.js dev) و production domain فعال است.
 
 Run:
   uvicorn web_panel:app --host 127.0.0.1 --port 8000
@@ -78,6 +126,26 @@ _PANEL_START_TIME = time.time()
 
 
 # ─── Configuration ────────────────────────────────────────────────────
+PANEL_ADMIN_USER = os.environ.get("PANEL_ADMIN_USER", "Admin").strip()
+# bcrypt hash. برای تولید: python3 -c "from passlib.hash import bcrypt; print(bcrypt.hash('secret'))"
+# در صورت تنظیم‌نبودن، خطا در startup لاگ می‌شه ولی پنل همچنان بالا میاد
+# (با empty-hash می‌شه لاگین به‌صورت disabled).
+PANEL_ADMIN_PASS_HASH = os.environ.get("PANEL_ADMIN_PASS_HASH", "").strip()
+# v2.12.31 (DEBUG-1 LOW-3): SESSION_SECRET قبلاً dead code بود — تعریف
+# می‌شد ولی هیچ‌جا استفاده نمی‌شد (cookie‌ها opaque token، نه signed).
+# حالا: اگر در آینده‌ی دور cookie signing خواستیم، موجود است ولی
+# warning نمی‌دهد (به‌جای رها کردن dead code misleading).
+# با docstring روشن که در حال حاضر استفاده نمی‌شود.
+SESSION_SECRET = os.environ.get("PANEL_SESSION_SECRET", "") or secrets.token_hex(32)
+# NOTE: SESSION_SECRET is reserved for future cookie signing. As of v2.12.31,
+# cookie auth uses opaque tokens stored in _sessions dict (server-side), so
+# SESSION_SECRET is NOT used — but reserved for HMAC-signed cookies in future.
+SESSION_TTL_SEC = 8 * 3600  # 8 hours
+# v2.23.6 (AUDIT-43 43-d#11): Secure cookie با env قابل تنظیم — قبلاً
+# hardcoded True با کامنتِ خلافش («در production روی True»)؛ دیپلویِ
+# HTTP-only بدونِ TLS-terminator اصلاً نمی‌توانست لاگین کند (مرورگر
+# کوکیِ Secure را روی http خاموش می‌اندازد).
+_COOKIE_SECURE = os.environ.get("PANEL_COOKIE_SECURE", "1").strip() != "0"
 
 # CORS: dev + production
 ALLOWED_ORIGINS = os.environ.get("PANEL_CORS_ORIGINS", "http://localhost:3000").split(",")
@@ -95,13 +163,328 @@ DATA_DIR = _main().DATA_DIR if hasattr(_main(), 'DATA_DIR') else (_PROJECT_DIR /
 SAAS_DB = _main().DB_PATH if hasattr(_main(), 'DB_PATH') else (DATA_DIR / "saas.db")
 
 
+# ─── Session store (in-memory) ───────────────────────────────────────
+# در production به‌تر است در Redis ذخیره بشه ولی برای single-instance اون
+# پنل کافیه. در صورت restart، session‌ها expire می‌شن (کاربر دوباره login کنه).
+_sessions: Dict[str, float] = {}  # token -> created_at
+
+# v2.13.0 (DEBUG-2 CSRF): per-session CSRF tokens for double-submit cookie pattern.
+# جلسات جدید (بعد از پچ) هم در _sessions و هم در این dict هستند. legacy
+# session‌ها (قبل از پچ) فقط در _sessions هستند — v2.14.2 (BUG-11w/§13.3):
+# require_csrf برایشان 403 برمی‌گرداند (چون cianet_csrf_token cookie ندارند).
+_sessions_with_csrf: Dict[str, dict] = {}  # token -> {"created_at": float, "csrf": str}
+
+
+def _create_session() -> str:
+    # v2.23.5 (AUDIT-43 43-d#4): session همیشه با CSRF ساخته می‌شود — قبلاً
+    # فقط در _sessions می‌نوشت و auth_login جداگانه در _sessions_with_csrf
+    # می‌گذاشت؛ هر فراخوانِ آیندهٔ _create_session بدونِ آن بخشِ دوم، شاخهٔ
+    # legacy را «مسلح» می‌کرد (توکن معتبر بدونِ csrf → str(None) با هدرِ
+    # literal «None» پاس می‌شد). حالا هر دو store اتمیک پر می‌شوند.
+    token = secrets.token_urlsafe(32)
+    csrf_token = secrets.token_urlsafe(32)
+    _sessions[token] = time.time()
+    _sessions_with_csrf[token] = {"created_at": time.time(), "csrf": csrf_token}
+    return token
+
+
+def _valid_session(request: Request) -> bool:
+    token = request.cookies.get("cianet_panel_session")
+    if not token:
+        return False
+    created = _sessions.get(token)
+    if not created:
+        return False
+    if time.time() - created > SESSION_TTL_SEC:
+        _sessions.pop(token, None)
+        return False
+    return True
+
+
+def _valid_session_with_csrf(request: Request) -> tuple:
+    """Returns (valid: bool, csrf_token: str or None).
+
+    v2.13.0 (DEBUG-2 CSRF): برای state-changing endpoints که نیاز به CSRF
+    validation دارند. هم در _sessions_with_csrf (جلسات جدید با CSRF) و هم
+    در _sessions (legacy session‌های بدون CSRF) رو چک می‌کنه تا backward-compat
+    حفظ بشه. اگه session جدید بود، csrf token ذخیره‌شده برمی‌گرده. اگه legacy
+    بود، None برمی‌گرده و require_csrf با 403 رد می‌کنه (§13.3 — v2.14.2).
+    """
+    token = request.cookies.get("cianet_panel_session")
+    if not token:
+        return False, None
+    # Check CSRF-enabled session store first (new sessions after patch)
+    sess = _sessions_with_csrf.get(token)
+    if sess:
+        if time.time() - sess["created_at"] > SESSION_TTL_SEC:
+            _sessions_with_csrf.pop(token, None)
+            _sessions.pop(token, None)
+            return False, None
+        return True, sess.get("csrf")
+    # v2.23.5 (AUDIT-43 43-d#4): شاخهٔ legacy حذف شد — قبلاً توکنِ فقط-در
+    # _sessions به‌صورتِ (True, None) قبول می‌شد و require_csrf با هدرِ
+    # literal «None» + هر cookie ای عبور می‌کرد (fail-open اثبات‌شدهٔ ممیزی؛
+    # امروز غیرقابل‌دسترس چون auth_login هر دو store را می‌نویسد ولی
+    # یک caller آیندهٔ _create_session کافی بود). حالا چنین توکنی
+    # fail-closed رد می‌شود: هر session معتبر باید csrf داشته باشد.
+    _sessions.pop(token, None)  # بقایای legacy — پاک و رد
+    return False, None
+
+
+def _invalidate_session(request: Request) -> None:
+    token = request.cookies.get("cianet_panel_session")
+    if token:
+        _sessions.pop(token, None)
+        # v2.13.0 (DEBUG-2 CSRF): also drop the CSRF-enabled session entry
+        _sessions_with_csrf.pop(token, None)
+
+
+# ─── License-based user auth (separate from admin) ─────────────
+# برای GitHub Pages site: کاربر با کد لایسنس لاگین می‌کنه (نه یوزر/پسورد).
+# این session جداست از admin session تا تداخل نداشته باشند.
+_user_sessions: Dict[str, dict] = {}  # token -> {user_id, created_at}
+USER_SESSION_TTL_SEC = 24 * 3600  # 24 hours
+
+def _create_user_session(user_id: int) -> str:
+    token = secrets.token_urlsafe(32)
+    _user_sessions[token] = {"user_id": user_id, "created_at": time.time()}
+    return token
+
+
+def _get_user_id_from_session(request: Request) -> Optional[int]:
+    token = request.cookies.get("cianet_user_session")
+    if not token:
+        return None
+    s = _user_sessions.get(token)
+    if not s or time.time() - s["created_at"] > USER_SESSION_TTL_SEC:
+        return None
+    uid = s["user_id"]
+    # v2.23.5 (AUDIT-43 43-d#7): بلاک‌شدنِ کاربر در طولِ session بلافاصله
+    # اعمال می‌شود — قبلاً is_blocked فقط موقعِ لاگین چک می‌شد و کاربرِ
+    # بلاک‌شده تا ۲۴ ساعت (TTL) به پنلِ کاربری (کیف پول/پرداخت/سشنِ زنده)
+    # دسترسی داشت. این یک SELECT ارزان روی PK است (core.is_user_blocked).
+    try:
+        from cianet.core import is_user_blocked
+        if is_user_blocked(uid):
+            _user_sessions.pop(token, None)
+            return None
+    except Exception:
+        pass  # خطای لحظه‌ای DB نباید session را بیاندازد (fail-open نرم)
+    return uid
+
+def _invalidate_user_session(request: Request) -> None:
+    token = request.cookies.get("cianet_user_session")
+    if token:
+        _user_sessions.pop(token, None)
+
+def require_user_auth(request: Request) -> int:
+    """Returns user_id if authenticated, else raises 401."""
+    uid = _get_user_id_from_session(request)
+    if uid is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized — user login required",
+        )
+    return uid
+
+
+# v2.14.2 (BUG-11w / §13.2): CSRF برای session کاربر — الگوی double-submit
+# مثل require_csrf ادمین، ولی برای cianet_user_session و cookieی
+# cianet_user_csrf_token (نام cookie با فرانت‌اند هماهنگ شده — تغییر نده).
+# - فقط POST/PATCH/DELETEهای /api/user/* (به‌جز login/logout) این dependency
+#   را دارند؛ GETها طبق §13.2 CSRF ندارند.
+# - token هنگام لاگین موفق در _user_sessions[token]["csrf"] ذخیره می‌شود
+#   و به‌عنوان cookie غیر-HttpOnly ست می‌شود تا JS در X-CSRF-Token بفرستد.
+def require_user_csrf(request: Request, x_csrf_token: Optional[str] = _Header(None)):
+    """Returns True اگر user session + CSRF double-submit معتبر باشد.
+
+    Semantics (§13.3):
+      - session معتبر نیست → 401
+      - session هست ولی cookieی cianet_user_csrf_token نیست → 403 (force re-login)
+      - cookie هست ولی header X-CSRF-Token مفقود/نامعتبر → 403
+    """
+    uid = _get_user_id_from_session(request)
+    if uid is None:
+        # هیچ session معتبری نیست → 401 (§13.3)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized — user login required",
+        )
+    token = request.cookies.get("cianet_user_session")
+    expected_csrf = (_user_sessions.get(token) or {}).get("csrf")
+    csrf_cookie = request.cookies.get("cianet_user_csrf_token")
+    if not csrf_cookie or not expected_csrf:
+        # session هست ولی CSRF cookie نیست → 403 (force re-login) (§13.3)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="CSRF token missing — refresh the page",
+        )
+    # v2.14.2 (P2-10 / §20.11): مقایسه‌ی توکن CSRF هم constant-time باشد.
+    if not x_csrf_token or not hmac.compare_digest(str(x_csrf_token), str(expected_csrf)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="CSRF token invalid — refresh the page",
+        )
+    return True
+
+
+def require_auth(request: Request):
+    if not _valid_session(request):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized — login required",
+        )
+
+
+# v2.13.0 (DEBUG-2 CSRF): double-submit cookie CSRF protection.
+# - یک CSRF token به‌عنوان cookie (httponly=False تا JS بخواند) set می‌شه.
+# - همان token در سرور در _sessions_with_csrf ذخیره می‌شه.
+# - state-changing endpoints (POST/PATCH/DELETE) باید X-CSRF-Token header
+#   ارسال کنند که باید با cookie match کنه.
+# - GET endpoints نیازی به CSRF ندارن (طبق spec).
+# - v2.14.2 (BUG-11w / §13.3): session cookie هست ولی CSRF cookie نیست →
+#   403 (force re-login). legacy bypass (عبور بدون چک CSRF) حذف شد.
+def require_csrf(request: Request, x_csrf_token: Optional[str] = _Header(None)):
+    valid, expected_csrf = _valid_session_with_csrf(request)
+    if not valid:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized — login required",
+        )
+    # v2.14.2 (BUG-11w / §13.3 + §20.16): اگه cianet_csrf_token cookie
+    # وجود نداره (legacy session قبل از پچ)، 403 برگردون (force re-login).
+    # قبلاً fail-open bypass بود که با policy «require_csrf no bypass»
+    # (v2.14.0 changelog) ناسازگار بود.
+    csrf_cookie = request.cookies.get("cianet_csrf_token")
+    if not csrf_cookie:
+        # Session cookie هست ولی CSRF cookie نیست → 403 (force re-login)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="CSRF token missing — refresh the page",
+        )
+    # v2.14.2 (P2-10 / §20.11): مقایسه‌ی توکن CSRF هم constant-time باشد.
+    if not x_csrf_token or not hmac.compare_digest(str(x_csrf_token), str(expected_csrf)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="CSRF token invalid — refresh the page",
+        )
+    return True
+
+
+def _persist_rate_limit_db(key: str, now_ts: float, window_sec: float = 900.0) -> int:
+    try:
+        m = _main()
+        with m._conn_immediate() as c:
+            c.execute("CREATE TABLE IF NOT EXISTS login_rate_limits (k TEXT, ts REAL)")
+            c.execute("DELETE FROM login_rate_limits WHERE ts < ?", (now_ts - window_sec,))
+            c.execute("INSERT INTO login_rate_limits (k, ts) VALUES (?, ?)", (key, now_ts))
+            return int(c.execute("SELECT COUNT(*) FROM login_rate_limits WHERE k = ?", (key,)).fetchone()[0])
+    except Exception:
+        return 0
+
+
+def _count_rate_limit_db(key: str, now_ts: float, window_sec: float = 300.0) -> int:
+    """F-03: شمارش فقط-خواندنی شکست‌های لاگین در DB (بدون INSERT) — برای
+    چکِ آغاز تلاش، تا ثبتِ هر تلاش موفق/ناموفق در DB نیفتد."""
+    try:
+        m = _main()
+        with m._conn() as c:
+            c.execute("CREATE TABLE IF NOT EXISTS login_rate_limits (k TEXT, ts REAL)")
+            return int(c.execute(
+                "SELECT COUNT(*) FROM login_rate_limits WHERE k = ? AND ts > ?",
+                (key, now_ts - window_sec),
+            ).fetchone()[0])
+    except Exception:
+        return 0
+
+
+# ─── Password verification (bcrypt) ──────────────────────────────────
+def _verify_password(plain: str, hashed: str) -> bool:
+    """
+    Verify password against hash. Supports:
+      - bcrypt (default): $2b$... hash format from passlib
+      - sha256 fallback: "sha256:hexdigest" format from install_panel.sh
+        when passlib/bcrypt C extension fails to install
+    """
+    if not hashed:
+        return False
+    if hashed.startswith("sha256:"):
+        return False
+    # default: bcrypt
+    try:
+        from passlib.hash import bcrypt
+        return bcrypt.verify(plain, hashed)
+    except Exception:
+        return False
+
+
+# ─── Pydantic models ──────────────────────────────────────────────────
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class UserUpdate(BaseModel):
+    role: Optional[str] = None
+    reseller_id: Optional[int] = None
+    reseller_max_users: Optional[int] = None
+    is_active: Optional[bool] = None
+
+
+class ExtendRequest(BaseModel):
+    days: int
+    plan: Optional[str] = None
+
+
+class ProxyUpdate(BaseModel):
+    proxy_type: Optional[str] = None  # "socks5" | "http" | "mtproto" | None
+    proxy_host: Optional[str] = None
+    proxy_port: Optional[int] = None
+    proxy_user: Optional[str] = None
+    proxy_pass: Optional[str] = None
+    # برای mtproto:
+    proxy_secret: Optional[str] = None
+
+
+class ApiCredAdd(BaseModel):
+    api_id: int
+    api_hash: str
+    label: Optional[str] = None
+
+
+class TicketReply(BaseModel):
+    text: str
+
+
+class SettingsUpdate(BaseModel):
+    maintenance_mode: Optional[bool] = None
+    channel_username: Optional[str] = None
+    wallet_address_usdt: Optional[str] = None
+    min_commit_hash: Optional[str] = None
+
+
+# ─── v2.8.0: License auth + wallet request models ─────────────
+class LicenseLoginRequest(BaseModel):
+    license_code: str
+
+class WalletCreditRequest(BaseModel):
+    amount: int
+    reason: Optional[str] = ""
+
+class WalletDebitRequest(BaseModel):
+    amount: int
+    reason: Optional[str] = ""
+
+class WalletPayRequest(BaseModel):
+    amount: int
+    ref: Optional[str] = ""
 
 
 # ─── FastAPI app ─────────────────────────────────────────────────────
 app = FastAPI(
-    title="CiaNet Self Mini App API",
-    description="Backend API for the CiaNet Self Mini App",
-    version="1.2.0",
+    title="CiaNet Self Web Panel API",
+    description="Backend REST API for the CiaNet Self selfbot management panel",
+    version="1.1.0",
     # v2.14.2 (T4 deviation / §13.8): کنترلِ مستندِ PANEL_DOCS_ENABLED که
     # در v2.14.0 ادعا شده بود ولی پیاده نشده بود — حالا با 0 شدنِ env،
     # docs/redoc/openapi همه غیرفعال می‌شوند.
@@ -189,13 +572,23 @@ async def _price_alert_checker():
 
 @app.on_event("startup")
 async def _startup():
-    print("🌐 CiaNet Self Mini App API on http://127.0.0.1:8000/miniapp/", flush=True)
+    print(f"🌐 CiaNet Self Web Panel API on http://127.0.0.1:8000", flush=True)
+    print(f"   PANEL_ADMIN_USER={PANEL_ADMIN_USER!r}", flush=True)
+    if not PANEL_ADMIN_PASS_HASH:
+        print("   ⚠️  PANEL_ADMIN_PASS_HASH not set — login disabled!", flush=True)
+        print("   Run: python3 -c \"from passlib.hash import bcrypt; print(bcrypt.hash('yourpass'))\"",
+              flush=True)
+    elif PANEL_ADMIN_PASS_HASH.startswith("sha256:"):
+        # F-02: هش sha256 دیگر پشتیبانی نمی‌شود — بدون این هشدار، ادمینِ
+        # نصب‌های قدیمی بی‌پیام از لاگین رد می‌شد.
+        print("   ⛔ PANEL_ADMIN_PASS_HASH از نوع sha256 است و دیگر پشتیبانی نمی‌شود!", flush=True)
+        print("   پسورد پنل را با bcrypt بازتولید کنید (install_panel.sh جدید) و در env جایگزین کنید.", flush=True)
     print(f"   CORS origins: {ALLOWED_ORIGINS}", flush=True)
     print(f"   Data dir: {DATA_DIR}", flush=True)
     # Price-alert checker (Mini App market): every 3 minutes compare
     # open alerts with the cached market snapshot and notify the user
     # through the main bot. Fully guarded — a failure here must never
-    # affect the Mini App.
+    # affect the panel.
     try:
         asyncio.create_task(_price_alert_checker())
     except Exception:
@@ -259,10 +652,1763 @@ def _get_client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _check_login_rate_limit(ip: str, bucket: str = "login") -> tuple:
+    """F-03: شمارش شکست‌های لاگین (در-memory + DB-persisted).
+
+    v2.23.6 (AUDIT-43 43-d#12): bucket جدا برای ادمین و کاربر — قبلاً هر دو
+    از یک کلید «login:{ip}» استفاده می‌کردند: ۵ شکستِ لاگینِ کاربرِ عادی
+    (لایسنس) از یک NAT/اداره، لاگینِ ادمینِ همان IP را هم ۱۵ دقیقه قفل
+    می‌کرد (cross-user lockout).
+    """
+    now = time.time()
+    _key = f"{bucket}:{ip}"  # v2.23.6: کلیدِ ترکیبی — حافظهٔ درون‌بازی هم
+    #                          bucket-aware است (نه فقط DB)، وگرنه ۵ شکستِ
+    #                          کاربر همان IP باز هم ادمین را می‌بست.
+    # Check if blocked
+    block_until = _login_blocks.get(_key)
+    if block_until and now < block_until:
+        return False, int(block_until - now)
+    if block_until and now >= block_until:
+        _login_blocks.pop(_key, None)
+        _login_failures.pop(_key, None)
+    # Check recent failures
+    failures = _login_failures.get(_key, [])
+    failures = [t for t in failures if now - t < _LOGIN_FAIL_WINDOW]
+    _login_failures[_key] = failures
+    if len(failures) >= _LOGIN_FAIL_THRESHOLD:
+        _login_blocks[_key] = now + _LOGIN_BLOCK_DURATION
+        return False, _LOGIN_BLOCK_DURATION
+    # F-03: شمارش DB-persisted — ری‌استارت پنل شمارنده‌های brute-force را
+    # صفر نمی‌کند؛ در-memory و DB با هم (max) ارزیابی می‌شوند.
+    db_n = _count_rate_limit_db(f"{bucket}:{ip}", now, window_sec=_LOGIN_FAIL_WINDOW)
+    if db_n >= _LOGIN_FAIL_THRESHOLD:
+        _login_blocks[_key] = now + _LOGIN_BLOCK_DURATION
+        return False, _LOGIN_BLOCK_DURATION
+    return True, 0
 
 
+def _record_login_failure(ip: str, bucket: str = "login"):
+    now = time.time()
+    _key = f"{bucket}:{ip}"
+    failures = _login_failures.get(_key, [])
+    failures.append(now)
+    _login_failures[_key] = failures
+    # F-03: ثبت پایدار شکست در DB (پنجرهٔ همان _LOGIN_FAIL_WINDOW)
+    try:
+        _persist_rate_limit_db(f"{bucket}:{ip}", now, window_sec=_LOGIN_FAIL_WINDOW)
+    except Exception:
+        pass
 
 
+# v2.14.2 (BUG-27w): session storeها + login-failure dictها قبلاً هیچ‌وقت
+# پاک نمی‌شدند و برای همیشه رشد می‌کردند (memory DoS). این sweep فقط
+# entryهای منقضی‌شده (بر اساس همان TTLهایی که validation استفاده می‌کند)
+# حذف می‌کند — رفتار sessionهای زنده هیچ تغییری نمی‌کند.
+def _sweep_expired_sessions() -> None:
+    now = time.time()
+    # admin sessionها (legacy store + CSRF-enabled store)
+    for tok in [t for t, ts in _sessions.items() if now - ts > SESSION_TTL_SEC]:
+        _sessions.pop(tok, None)
+    for tok in [t for t, s in _sessions_with_csrf.items()
+                if now - s["created_at"] > SESSION_TTL_SEC]:
+        _sessions_with_csrf.pop(tok, None)
+    # user sessionها
+    for tok in [t for t, s in _user_sessions.items()
+                if now - s["created_at"] > USER_SESSION_TTL_SEC]:
+        _user_sessions.pop(tok, None)
+    # login failureها/blockهای منقضی (خارج از پنجره/مدت دیگر اثر ندارند)
+    for ip in [ip for ip, ts_list in _login_failures.items()
+               if not ts_list or all(now - t >= _LOGIN_FAIL_WINDOW for t in ts_list)]:
+        _login_failures.pop(ip, None)
+    for ip in [ip for ip, until in _login_blocks.items() if now >= until]:
+        _login_blocks.pop(ip, None)
+
+
+_session_sweep_count = 0
+_SESSION_SWEEP_EVERY = 50  # هر ۵۰ تلاش لاگین یک‌بار sweep اجرا شود
+
+
+def _maybe_sweep_sessions() -> None:
+    """Sweep فرصت‌طلبانه — counter-gated تا روی hot path سنگین نباشد (BUG-27w)."""
+    global _session_sweep_count
+    _session_sweep_count += 1
+    if _session_sweep_count >= _SESSION_SWEEP_EVERY:
+        _session_sweep_count = 0
+        _sweep_expired_sessions()
+
+
+@app.post("/api/auth/login")
+async def auth_login(req: LoginRequest, request: Request, response: Response):
+    if not PANEL_ADMIN_PASS_HASH:
+        raise HTTPException(503, "Login disabled — set PANEL_ADMIN_PASS_HASH env var")
+    # v2.14.2 (BUG-27w): sweep فرصت‌طلبانه‌ی entryهای منقضی هر N لاگین
+    _maybe_sweep_sessions()
+    # v2.12.31 (DEBUG-1 MEDIUM-5): rate-limiting
+    client_ip = _get_client_ip(request)
+    allowed, retry_after = _check_login_rate_limit(client_ip, bucket="admin-login")
+    if not allowed:
+        raise HTTPException(429, f"Too many failed attempts. Try again in {retry_after//60} min.")
+    # PATCH (v2.1.5): case-insensitive و trim — قبلاً «Admin» و «admin»
+    # متفاوت محسوب می‌شدند و کاربر گیج می‌شد.
+    if (req.username or "").strip().lower() != PANEL_ADMIN_USER.strip().lower():
+        _record_login_failure(client_ip, bucket="admin-login")
+        raise HTTPException(401, "Invalid credentials")
+    if not _verify_password(req.password, PANEL_ADMIN_PASS_HASH):
+        _record_login_failure(client_ip, bucket="admin-login")
+        raise HTTPException(401, "Invalid credentials")
+    # Clear failures on successful login
+    _login_failures.pop(f"admin-login:{client_ip}", None)  # v2.23.6: bucket-keyed
+    _login_blocks.pop(f"admin-login:{client_ip}", None)
+    token = _create_session()
+    # v2.13.0 (DEBUG-2 CSRF): generate CSRF token, store in _sessions_with_csrf,
+    # set as separate non-HttpOnly cookie so JS can read and include in
+    # X-CSRF-Token header on state-changing requests (double-submit pattern).
+    csrf_token = secrets.token_urlsafe(32)
+    _sessions_with_csrf[token] = {"created_at": time.time(), "csrf": csrf_token}
+    response.set_cookie(
+        key="cianet_panel_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=SESSION_TTL_SEC,
+        secure=_COOKIE_SECURE,  # v2.23.6: PANEL_COOKIE_SECURE (پیش‌فرض روشن)
+    )
+    response.set_cookie(
+        key="cianet_csrf_token",
+        value=csrf_token,
+        httponly=False,  # JS must read this to include in X-CSRF-Token header
+        samesite="lax",
+        max_age=SESSION_TTL_SEC,
+        secure=_COOKIE_SECURE,
+    )
+    return {"ok": True, "user": {"username": req.username, "role": "OWNER"}}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request, response: Response, _: None = Depends(require_csrf)):
+    _invalidate_session(request)
+    response.delete_cookie("cianet_panel_session")
+    # v2.13.0 (DEBUG-2 CSRF): also drop the CSRF cookie
+    response.delete_cookie("cianet_csrf_token")
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+async def auth_me(request: Request):
+    if not _valid_session(request):
+        raise HTTPException(401, "Not authenticated")
+    return {"user": {"username": PANEL_ADMIN_USER, "role": "OWNER"}}
+
+
+# ─── Dashboard ───────────────────────────────────────────────────────
+@app.get("/api/dashboard")
+async def dashboard(request: Request, _: None = Depends(require_auth)):
+    m = _main()
+    cfg = m.load_config()
+    total_accounts = len(cfg)
+    enabled_accounts = sum(1 for a in cfg.values() if isinstance(a, dict) and not a.get("disabled"))
+    running_accounts = len(m.ACCOUNTS)  # accounts actually running
+    # users in DB
+    try:
+        with m._conn() as c:
+            total_users = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            active_subs = c.execute(
+                "SELECT COUNT(*) FROM subscriptions WHERE status='active'"
+            ).fetchone()[0]
+            expired_subs = c.execute(
+                "SELECT COUNT(*) FROM subscriptions WHERE status='expired'"
+            ).fetchone()[0]
+            open_tickets = c.execute(
+                "SELECT COUNT(*) FROM tickets WHERE status='open'"
+            ).fetchone()[0]
+            # PATCH (TEST-G9-ANALYTICS FIX-A): جدولِ saas.db واقعاً `payments`
+            # است (نه `purchases` که فقط تو bot_data.db وجود داره). ستون‌ها:
+            #   payments (amount, status, reviewed_at, created_at)
+            # قبلاً `purchases.approved_at` استفاده می‌شد که در saas.db وجود
+            # نداشت → هر بار `/api/dashboard` با OperationalError: no such
+            # table: purchases می‌افتاد و کل داشبورد از کار می‌افتاد.
+            # MRR rough estimate: sum از همه‌ی payments با status='approved'
+            mrr_row = c.execute(
+                "SELECT COALESCE(SUM(amount),0) FROM payments WHERE status='approved'"
+            ).fetchone()
+            mrr = mrr_row[0] if mrr_row else 0
+            # revenue 30d
+            rev_30d = c.execute(
+                "SELECT COALESCE(SUM(amount),0) FROM payments "
+                "WHERE status='approved' AND (reviewed_at IS NOT NULL AND reviewed_at >= date('now','-30 days'))"
+            ).fetchone()[0]
+            # 30-day chart (simple daily revenue)
+            daily_rev = c.execute(
+                "SELECT date(reviewed_at) as d, SUM(amount) as v FROM payments "
+                "WHERE status='approved' AND reviewed_at IS NOT NULL "
+                "AND reviewed_at >= date('now','-30 days') "
+                "GROUP BY date(reviewed_at) ORDER BY d"
+            ).fetchall()
+    except sqlite3.OperationalError as e:
+        # PATCH (TEST-G9-ANALYTICS FIX-A): don't leak DB schema to client
+        print(f"❌ [dashboard] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+    except Exception as e:
+        print(f"❌ [dashboard] error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای سمت سرور — با پشتیبانی تماس بگیرید.")
+
+    return {
+        "accounts": {
+            "total": total_accounts,
+            "enabled": enabled_accounts,
+            "running": running_accounts,
+            "stopped": total_accounts - enabled_accounts,
+        },
+        "users": {"total": total_users},
+        "subscriptions": {"active": active_subs, "expired": expired_subs},
+        "tickets": {"open": open_tickets},
+        "finance": {
+            "mrr_toman": mrr,
+            "revenue_30d_toman": rev_30d,
+            "daily_revenue": [{"date": r["d"], "amount": r["v"]} for r in (daily_rev or [])],
+        },
+        "version": {
+            "local_commit": _get_local_commit(),
+            "remote_commit": _get_remote_commit(),
+            "build": m.BUILD_VERSION if hasattr(m, "BUILD_VERSION") else "CiaNet Self 𝒗₁.₁",
+            "update_source_configured": _has_configured_update_source(),
+        },
+    }
+
+
+# ─── Users endpoints ─────────────────────────────────────────────────
+@app.get("/api/users")
+async def users_list(
+    request: Request,
+    q: str = "",
+    role: str = "",
+    page: int = 1,
+    page_size: int = 50,
+    _: None = Depends(require_auth),
+):
+    m = _main()
+    # PATCH (v2.14.2 BUG-28w): clamp pagination params — page_size نامحدود
+    # می‌توانست کل جدول را یک‌جا برگرداند (DoS). محدوده‌ی مجاز: [1, 200].
+    page = max(1, int(page))
+    page_size = max(1, min(int(page_size), 200))
+    offset = (max(1, page) - 1) * page_size
+    where = []
+    params = []
+    if q:
+        try:
+            uid_int = int(q)
+            where.append("(user_id = ? OR username LIKE ? OR first_name LIKE ?)")
+            params.extend([uid_int, f"%{q}%", f"%{q}%"])
+        except ValueError:
+            where.append("(username LIKE ? OR first_name LIKE ?)")
+            params.extend([f"%{q}%", f"%{q}%"])
+    if role:
+        where.append("user_id IN (SELECT user_id FROM admins WHERE role=?)")
+        params.append(role)
+    where_clause = ("WHERE " + " AND ".join(where)) if where else ""
+    try:
+        with m._conn() as c:
+            total = c.execute(f"SELECT COUNT(*) FROM users {where_clause}", params).fetchone()[0]
+            rows = c.execute(
+                f"SELECT * FROM users {where_clause} ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                params + [page_size, offset],
+            ).fetchall()
+            # join با admins برای role
+            # v2.23.8 (AUDIT-47 51-a#4): r_dict های غنی‌شده قبلاً ساخته می‌شدند
+            # ولی خروجی [dict(r) for r in rows] دوباره Row خام را برمی‌گرداند —
+            # یعنی role/plan/sub_status/expire_date هرگز به ادمین نمی‌رسید و
+            # همهٔ کاربران «USER بدون پلن» دیده می‌شدند.
+            items = []
+            for r in rows:
+                ar = c.execute(
+                    "SELECT role, reseller_max_users FROM admins WHERE user_id=?",
+                    (r["user_id"],),
+                ).fetchone()
+                r_dict = dict(r)
+                r_dict["role"] = ar["role"] if ar else "USER"
+                r_dict["reseller_max_users"] = ar["reseller_max_users"] if ar else None
+                # sub info
+                sub = c.execute(
+                    "SELECT plan, status, expire_date FROM subscriptions "
+                    "WHERE user_id=? ORDER BY id DESC LIMIT 1",
+                    (r["user_id"],),
+                ).fetchone()
+                r_dict["plan"] = sub["plan"] if sub else None
+                r_dict["sub_status"] = sub["status"] if sub else None
+                r_dict["expire_date"] = sub["expire_date"] if sub else None
+                items.append(r_dict)
+            return {
+                "items": items,
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+            }
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details (DB schema,
+        # file paths, stack traces) to client — log server-side only.
+        print(f"❌ [endpoint] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+@app.get("/api/users/{user_id}")
+async def user_detail(user_id: int, request: Request, _: None = Depends(require_auth)):
+    m = _main()
+    try:
+        with m._conn() as c:
+            row = c.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "User not found")
+            r = dict(row)
+            ar = c.execute(
+                "SELECT role, added_by, reseller_max_users, created_at FROM admins WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+            r["role"] = ar["role"] if ar else "USER"
+            r["reseller_max_users"] = ar["reseller_max_users"] if ar else None
+            subs = c.execute(
+                "SELECT * FROM subscriptions WHERE user_id=? ORDER BY id DESC",
+                (user_id,),
+            ).fetchall()
+            r["subscriptions"] = [dict(s) for s in subs]
+            # user's accounts
+            cfg = m.load_config()
+            r["accounts"] = [
+                {"tag": tag, **acc}
+                for tag, acc in cfg.items()
+                if isinstance(acc, dict) and acc.get("owner_user_id") == user_id
+            ]
+            return r
+    except HTTPException:
+        raise
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details (DB schema,
+        # file paths, stack traces) to client — log server-side only.
+        print(f"❌ [endpoint] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+@app.patch("/api/users/{user_id}")
+async def user_update(user_id: int, update: UserUpdate, request: Request, _: None = Depends(require_csrf)):
+    m = _main()
+    try:
+        with m._conn() as c:
+            existing = c.execute("SELECT 1 FROM users WHERE user_id=?", (user_id,)).fetchone()
+            if not existing:
+                raise HTTPException(404, "User not found")
+            if update.role:
+                if update.role not in ("ADMIN", "RESELLER", "USER"):
+                    raise HTTPException(400, "Invalid role")
+                if update.role == "USER":
+                    c.execute("DELETE FROM admins WHERE user_id=?", (user_id,))
+                else:
+                    c.execute(
+                        "INSERT OR REPLACE INTO admins (user_id, role, added_by, reseller_max_users, created_at) "
+                        "VALUES (?, ?, ?, ?, datetime('now'))",
+                        (user_id, update.role, m.ADMIN_ID, update.reseller_max_users or 0),
+                    )
+            if update.reseller_id is not None:
+                c.execute("UPDATE users SET reseller_id=? WHERE user_id=?", (update.reseller_id, user_id))
+            c.commit()
+        return {"ok": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details (DB schema,
+        # file paths, stack traces) to client — log server-side only.
+        print(f"❌ [endpoint] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+@app.delete("/api/users/{user_id}")
+async def user_delete(user_id: int, request: Request, _: None = Depends(require_csrf)):
+    m = _main()
+    if user_id == m.ADMIN_ID:
+        raise HTTPException(400, "Cannot delete OWNER")
+    try:
+        # v2.23.8 (AUDIT-47 51-a#3): نسخهٔ دستی قبلی DELETE FROM purchases داشت —
+        # جدولی که فقط در bot_data.db وجود دارد نه saas.db → هر حذف کاربر از
+        # پنل با OperationalError → rollback → 500 شکست می‌خورد. حالا همان
+        # تابعِ اتمیکِ مسیر ربات (PRECHECK → تراکنش واحد → bot_data → config)
+        # استفاده می‌شود؛ سیاستِ اکانت‌های سلف نیز one‌شده با ربات است (یتیم
+        # عمدی برای مدیریت OWNER، نه حذف سشن).
+        ok = await _core().delete_user_completely_async(user_id)
+        if not ok:
+            raise HTTPException(400, "حذف کاربر ناموفق بود (کاربر وجود ندارد یا OWNER است)")
+        return {"ok": True, "mode": "complete"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details (DB schema,
+        # file paths, stack traces) to client — log server-side only.
+        print(f"❌ [endpoint] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+@app.post("/api/users/{user_id}/extend")
+async def user_extend(user_id: int, req: ExtendRequest, request: Request, _: None = Depends(require_csrf)):
+    m = _main()
+    if req.days <= 0 or req.days > 3650:
+        raise HTTPException(400, "days must be 1-3650")
+    try:
+        with m._conn() as c:
+            # آخرین اشتراک فعال/منقضی‌شده رو extension کن، یا یکی بساز
+            # PATCH (v2.1.5): status رو هم SELECT کن تا در شرط استفاده بشه
+            sub = c.execute(
+                "SELECT id, expire_date, plan, status FROM subscriptions "
+                "WHERE user_id=? ORDER BY id DESC LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            from datetime import datetime, timedelta
+            if sub and sub["status"] == "active":
+                # extend از expire_date فعلی
+                try:
+                    base = datetime.fromisoformat(sub["expire_date"])
+                except Exception:
+                    base = datetime.now()
+                new_expire = base + timedelta(days=req.days)
+                c.execute(
+                    "UPDATE subscriptions SET expire_date=? WHERE id=?",
+                    (new_expire.isoformat(), sub["id"]),
+                )
+            else:
+                # ساب جدید
+                new_expire = datetime.now() + timedelta(days=req.days)
+                # اگه sub بود ولی status != active، plan قبلی رو نگه دار
+                plan_name = "basic"
+                if sub and sub["plan"]:
+                    plan_name = sub["plan"]
+                if req.plan:
+                    plan_name = req.plan
+                # v2.23.3 (AUDIT-45/MED-2 — ②): ستونِ created_at NOT NULL
+                # بدون default است و همهٔ INSERTهای core.py آن را می‌دهند —
+                # قبلاً این INSERT ستون را نداشت و هر extendِ کاربرِ بدونِ
+                # اشتراکِ فعال (None یا expired) با «NOT NULL constraint
+                # failed» به ۵۰۰ منجر می‌شد — یعنی دقیقاً همان کاربرانی
+                # که تمدید برایشان معنای «ساخت اشتراک جدید» داشت.
+                c.execute(
+                    "INSERT INTO subscriptions (user_id, plan, start_date, expire_date, status, created_at) "
+                    "VALUES (?, ?, ?, ?, 'active', ?)",
+                    (user_id, plan_name,
+                     datetime.now().isoformat(), new_expire.isoformat(),
+                     m._now()),
+                )
+            c.commit()
+        # v2.12.31 (DEBUG-1 LOW-AUDIT): audit log برای extend subscription
+        try:
+            with m._conn() as c:
+                c.execute(
+                    "INSERT INTO logs (actor_id, action, details, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (m.ADMIN_ID, "subscription_extended_web",
+                     f"user={user_id} days={req.days} plan={req.plan or 'inherit'}",
+                     m._now()),
+                )
+        except Exception:
+            pass
+        return {"ok": True, "new_expire": new_expire.isoformat()}
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details (DB schema,
+        # file paths, stack traces) to client — log server-side only.
+        print(f"❌ [endpoint] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+# ─── Accounts (selfbots) endpoints ───────────────────────────────────
+@app.get("/api/accounts")
+async def accounts_list(
+    request: Request,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 50,
+    _: None = Depends(require_auth),
+):
+    m = _main()
+    # PATCH (v2.14.2 BUG-28w): clamp pagination params [1, 200]
+    page = max(1, int(page))
+    page_size = max(1, min(int(page_size), 200))
+    cfg = m.load_config()
+    items = []
+    for tag, acc in cfg.items():
+        if not isinstance(acc, dict):
+            continue
+        if q:
+            q_l = q.lower()
+            if q_l not in tag.lower() and q_l not in (acc.get("phone") or "").lower():
+                continue
+        entry = m.ACCOUNTS.get(tag)
+        is_running = entry is not None
+        items.append({
+            "tag": tag,
+            "phone": acc.get("phone"),
+            "type": acc.get("type", "user"),
+            "owner_user_id": acc.get("owner_user_id"),
+            "disabled": bool(acc.get("disabled")),
+            "disabled_reason": acc.get("disabled_reason"),
+            "proxy_set": bool(acc.get("proxy")),
+            "provision_source": acc.get("provision_source"),
+            "running": is_running,
+            "runtime_status": m.BOT_STATUS.get(tag, "stopped") if is_running else "stopped",
+        })
+    total = len(items)
+    # pagination
+    offset = (max(1, page) - 1) * page_size
+    paged = items[offset:offset+page_size]
+    return {"items": paged, "total": total, "page": page, "page_size": page_size}
+
+
+@app.get("/api/accounts/{tag}")
+async def account_detail(tag: str, request: Request, _: None = Depends(require_auth)):
+    m = _main()
+    cfg = m.load_config()
+    if tag not in cfg:
+        raise HTTPException(404, "Account not found")
+    acc = cfg[tag]
+    entry = m.ACCOUNTS.get(tag)
+    return {
+        "tag": tag,
+        "acc": acc,
+        "running": entry is not None,
+        "runtime_status": m.BOT_STATUS.get(tag, "stopped") if entry else "stopped",
+        "ban_count": getattr(entry.bot, "ban_count", 0) if entry and hasattr(entry, "bot") else 0,
+        "fatal_auth_error": getattr(entry.bot, "_fatal_auth_error", False) if entry and hasattr(entry, "bot") else False,
+    }
+
+
+@app.post("/api/accounts/{tag}/enable")
+async def account_enable(tag: str, request: Request, _: None = Depends(require_csrf)):
+    m = _main()
+    cfg = m.load_config()
+    if tag not in cfg:
+        raise HTTPException(404, "Account not found")
+    if not cfg[tag].get("disabled"):
+        return {"ok": True, "message": "Already enabled"}
+    cfg[tag]["disabled"] = False
+    cfg[tag].pop("disabled_reason", None)
+    m.save_config(cfg)
+    # schedule runtime start (async) — اما چون sync، فقط flag رو ست می‌کنیم
+    # سرویس خودش در next restart یا تله‌گرام callback اکانت رو start می‌کنه
+    # v2.14.2 (P2-10 / §20.7): قبلاً loop.create_task خامِ fire-and-forget بود —
+    # بدون ارجاعِ قوی، GC می‌توانست استارتِ اکانت را وسط کار جمع کند و خطا
+    # بی‌صدا می‌شد. حالا m._spawn_bg (ارجاع قوی در main._BG_TASKS + لاگ خطا)
+    # مطابق الگوی مستند §10.4/§20.7.
+    try:
+        m._spawn_bg(
+            m.ensure_started(tag, cfg[tag], caller="web_panel.enable"),
+            "web_panel.enable",
+        )
+    except Exception:
+        pass
+    return {"ok": True}
+
+
+@app.post("/api/accounts/{tag}/disable")
+async def account_disable(tag: str, request: Request, _: None = Depends(require_csrf)):
+    m = _main()
+    cfg = m.load_config()
+    if tag not in cfg:
+        raise HTTPException(404, "Account not found")
+    cfg[tag]["disabled"] = True
+    cfg[tag]["disabled_reason"] = "manual_web_panel"
+    m.save_config(cfg)
+    # v2.14.2 (P2-10 / §20.7): مثل enable بالا — _spawn_bg به‌جای
+    # loop.create_task خام fire-and-forget (GC-safe + لاگ خطا).
+    try:
+        m._spawn_bg(
+            m.ensure_stopped(tag, "web_panel.disable"),
+            "web_panel.disable",
+        )
+    except Exception:
+        pass
+    return {"ok": True}
+
+
+# v2.12.31 (DEBUG-1 MEDIUM-3): login_guard OFF endpoint — recovery path
+# برای OWNER self-lockout. قبلاً اگر OWNER خودش login_guard را روی اکانت
+# خودش روشن می‌کرد و بعد گوشی‌اش رو گم می‌کرد، هیچ راه recovery از داخل
+# ربات نبود (login_guard هر کد ورود را invalidate می‌کرد). حالا: OWNER
+# می‌تواند از پنل وب (با PANEL_ADMIN_PASS_HASH) login_guard را خاموش کند.
+@app.post("/api/accounts/{tag}/login_guard")
+async def account_login_guard(tag: str, request: Request, _: None = Depends(require_csrf)):
+    """Toggle login_guard on/off via web panel.
+
+    Body: {"enabled": false}  → disable login_guard
+    Body: {"enabled": true}   → enable login_guard
+
+    این endpoint برای recovery از lockout طراحی شده — وقتی OWNER در
+    اکانت تلگرام خودش login_guard را روشن کرده ولی دسترسی‌اش رو از دست داده.
+    """
+    m = _main()
+    cfg = m.load_config()
+    if tag not in cfg:
+        raise HTTPException(404, "Account not found")
+    # v2.23.9 (AUDIT-47 51-a#8): بدنهٔ خراب/ناقص → 400 نه 500 (الگوی
+    # toggle_auto_renew).
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "بدنهٔ درخواست باید JSON معتبر باشد")
+    enabled = bool(body.get("enabled", False))
+    cfg[tag]["login_code_guard"] = enabled
+    m.save_config(cfg)
+    # Log to audit
+    try:
+        with m._conn() as c:
+            c.execute(
+                "INSERT INTO logs (actor_id, action, details, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (m.ADMIN_ID, "login_guard_toggled_web",
+                 f"tag={tag} state={'on' if enabled else 'off'}",
+                 m._now()),
+            )
+    except Exception:
+        pass
+    return {"ok": True, "tag": tag, "login_code_guard": enabled}
+
+
+@app.delete("/api/accounts/{tag}")
+async def account_delete(tag: str, request: Request, _: None = Depends(require_csrf)):
+    m = _main()
+    cfg = m.load_config()
+    if tag not in cfg:
+        raise HTTPException(404, "Account not found")
+    # stop runtime first
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            await loop.run_in_executor(
+                None,
+                lambda: asyncio.run(m.ensure_stopped(tag, "web_panel.delete"))
+            )
+    except Exception:
+        pass
+    cfg.pop(tag, None)
+    m.save_config(cfg)
+    # remove session files
+    for suffix in ("", "-journal", "-shm", "-wal"):
+        p = os.path.join(m.SESSIONS_DIR, f"{tag}.session{suffix}")
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    return {"ok": True}
+
+
+@app.patch("/api/accounts/{tag}/proxy")
+async def account_proxy_update(tag: str, update: ProxyUpdate, request: Request, _: None = Depends(require_csrf)):
+    m = _main()
+    cfg = m.load_config()
+    if tag not in cfg:
+        raise HTTPException(404, "Account not found")
+    if update.proxy_type is None:
+        cfg[tag].pop("proxy", None)
+    else:
+        # v2.23.3 (AUDIT-45/MED-2 — ③): فرمتِ نوشتنی باید دقیقاً همان
+        # اسکیمای Telethon (python-socks) باشد که ویزاردِ پروکسیِ پنلِ
+        # تلگرام می‌نویسد (admin.py _finish_proxy) و self.py مستقیم به
+        # TelegramClient(proxy=...) پاس می‌دهد. قبلاً این اندپوینت
+        # کلیدهای type/host/user/pass می‌نوشت — telethon کلیدهای
+        # proxy_type/addr/username/password را می‌فهمد، پس پروکسیِ ست‌شده
+        # از وب به‌صورتِ خاموش کار نمی‌کرد. secret فقط برای mtproto.
+        ptype = (update.proxy_type or "").strip().lower()
+        if ptype not in ("socks5", "socks4", "http", "mtproto"):
+            raise HTTPException(400, "نوع پروکسی نامعتبر است (socks5/socks4/http/mtproto)")
+        proxy_cfg: Dict[str, Any] = {
+            "proxy_type": ptype,
+            "rdns": True,
+        }
+        if update.proxy_host:
+            if not m._is_safe_proxy_host(update.proxy_host):
+                raise HTTPException(400, "آدرس پروکسی نامعتبر است (SSRF محافظت‌شده)")
+            proxy_cfg["addr"] = update.proxy_host
+        if update.proxy_port:
+            # v2.23.9 (AUDIT-47 51-a#9): بازهٔ ۱-۶۵۵۳۵ — قبلاً منفی/صفر/
+            # بزرگ‌تر از ۶۵۵۳۵ در config نوشته می‌شد و telethon موقعِ connect
+            # با خطای گیج‌کننده شکست می‌خورد (گارد SSRF فقط روی host بود).
+            _port = int(update.proxy_port)
+            if not (1 <= _port <= 65535):
+                raise HTTPException(400, "پورت پروکسی باید بین ۱ و ۶۵۵۳۵ باشد")
+            proxy_cfg["port"] = _port
+        if ptype == "mtproto":
+            if not update.proxy_secret:
+                raise HTTPException(400, "پروکسی mtproto به secret نیاز دارد")
+            proxy_cfg["secret"] = update.proxy_secret
+        else:
+            if update.proxy_user:
+                proxy_cfg["username"] = update.proxy_user
+                proxy_cfg["password"] = update.proxy_pass or ""
+        cfg[tag]["proxy"] = proxy_cfg
+    m.save_config(cfg)
+    return {"ok": True}
+
+
+# ─── Finance endpoints ───────────────────────────────────────────────
+@app.get("/api/finance/payments")
+async def finance_payments(
+    request: Request,
+    status_filter: str = "",
+    page: int = 1,
+    page_size: int = 50,
+    _: None = Depends(require_auth),
+):
+    m = _main()
+    where = []
+    params = []
+    if status_filter:
+        where.append("status=?")
+        params.append(status_filter)
+    where_clause = ("WHERE " + " AND ".join(where)) if where else ""
+    # PATCH (v2.14.2 BUG-28w): clamp pagination params [1, 200]
+    page = max(1, int(page))
+    page_size = max(1, min(int(page_size), 200))
+    offset = (max(1, page) - 1) * page_size
+    try:
+        with m._conn() as c:
+            # v2.23.8 (AUDIT-47 51-a#2): جدولِ واقعی saas.db `payments` است
+            # (نه `purchases` که فقط در bot_data.db ساخته می‌شود) — TEST-G9
+            # داشبورد/stats را اصلاح کرد ولی این سه اندپوینت جا ماندند و همیشه
+            # ۵۰۰ می‌دادند. ستون‌ها با alias به همان شکلِ فرانت‌اند برمی‌گردند
+            # (plan→plan_id · reviewed_at→approved_at).
+            total = c.execute(
+                f"SELECT COUNT(*) FROM payments {where_clause}", params
+            ).fetchone()[0]
+            rows = c.execute(
+                f"SELECT id, user_id, plan AS plan_id, amount, receipt_ref, "
+                f"status, reviewed_by, created_at, reviewed_at AS approved_at "
+                f"FROM payments {where_clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+                params + [page_size, offset],
+            ).fetchall()
+            return {"items": [dict(r) for r in rows], "total": total, "page": page, "page_size": page_size}
+    except Exception as e:
+        # v2.14.2 (BUG-23w / §20.5): اگر جدول purchases وجود نداشت، قبلاً
+        # متنِ استثنا (str(e)) به کلاینت برمی‌گشت — حالا فقط لاگ سرور-side
+        # + پیام عمومی فارسی (خطای schema دیتابیس لو نره).
+        print(f"❌ [finance_payments] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+@app.post("/api/finance/payments/{pay_id}/approve")
+async def finance_approve(pay_id: int, request: Request, _: None = Depends(require_csrf)):
+    m = _main()
+    try:
+        # v2.23.8 (AUDIT-47 51-a#2): همان تابعِ اتمیکِ مسیر ربات — تاییدِ وب
+        # حالا اثر تجاری کامل دارد (payment→approved + اشتراک فعال + فاکتور
+        # →paid در یک تراکنش) و idempotent است؛ قبلاً UPDATE purchases روی
+        # جدولِ ناموجود = ۵۰۰.
+        res = _core().approve_card_payment_atomic(pay_id, m.ADMIN_ID)
+        if res["user_id"] is None:
+            raise HTTPException(404, "Payment not found")
+        return {"ok": True, "applied": bool(res["applied"])}
+    except HTTPException:
+        raise
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details (DB schema,
+        # file paths, stack traces) to client — log server-side only.
+        print(f"❌ [endpoint] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+@app.post("/api/finance/payments/{pay_id}/reject")
+async def finance_reject(pay_id: int, request: Request, _: None = Depends(require_csrf)):
+    m = _main()
+    try:
+        # v2.23.8 (AUDIT-47 51-a#2): review_payment_atomic — اتمیک + فاکتورِ
+        # متصل در reject همان‌جا cancelled می‌شود (وگرنه expiry_loop هر ۷ روز
+        # «در صف بررسی» پیام می‌داد)؛ قبلاً UPDATE purchases = ۵۰۰.
+        ok = _core().review_payment_atomic(pay_id, approve=False, reviewed_by=m.ADMIN_ID)
+        if not ok:
+            # یا پرداخت نیست یا از قبل بررسی شده — برای UX همان 404 مسیر قبل
+            with m._conn() as c:
+                exists = c.execute(
+                    "SELECT 1 FROM payments WHERE id=?", (pay_id,)).fetchone()
+            if not exists:
+                raise HTTPException(404, "Payment not found")
+        return {"ok": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details (DB schema,
+        # file paths, stack traces) to client — log server-side only.
+        print(f"❌ [endpoint] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+@app.get("/api/finance/stats")
+async def finance_stats(request: Request, _: None = Depends(require_auth)):
+    m = _main()
+    try:
+        with m._conn() as c:
+            # PATCH (TEST-G9-ANALYTICS FIX-B): جدولِ واقعیِ saas.db `payments`
+            # است (نه `purchases` که فقط تو bot_data.db هست). ستونِ تاریخِ
+            # تایید `reviewed_at` نام دارد (نه `approved_at`). قبلاً هر فراخوانی
+            # با OperationalError: no such table: purchases می‌افتاد.
+            mrr = c.execute(
+                "SELECT COALESCE(SUM(amount),0) FROM payments WHERE status='approved'"
+            ).fetchone()[0]
+            rev_30d = c.execute(
+                "SELECT COALESCE(SUM(amount),0) FROM payments "
+                "WHERE status='approved' AND reviewed_at IS NOT NULL "
+                "AND reviewed_at >= date('now','-30 days')"
+            ).fetchone()[0]
+            daily = c.execute(
+                "SELECT date(reviewed_at) as d, SUM(amount) as v FROM payments "
+                "WHERE status='approved' AND reviewed_at IS NOT NULL "
+                "AND reviewed_at >= date('now','-30 days') "
+                "GROUP BY date(reviewed_at) ORDER BY d"
+            ).fetchall()
+            return {
+                "mrr_total_toman": mrr,
+                "revenue_30d_toman": rev_30d,
+                "daily": [{"date": r["d"], "amount": r["v"]} for r in daily],
+            }
+    except sqlite3.OperationalError as e:
+        # PATCH (TEST-G9-ANALYTICS FIX-B): don't leak DB schema to client
+        print(f"❌ [finance_stats] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+    except Exception as e:
+        print(f"❌ [finance_stats] error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای سمت سرور — با پشتیبانی تماس بگیرید.")
+
+
+# ─── Tickets ─────────────────────────────────────────────────────────
+@app.get("/api/tickets")
+async def tickets_list(
+    request: Request,
+    status_filter: str = "open",
+    page: int = 1,
+    page_size: int = 50,
+    _: None = Depends(require_auth),
+):
+    m = _main()
+    where = []
+    params = []
+    if status_filter:
+        where.append("status=?")
+        params.append(status_filter)
+    where_clause = ("WHERE " + " AND ".join(where)) if where else ""
+    # PATCH (v2.14.2 BUG-28w): clamp pagination params [1, 200]
+    page = max(1, int(page))
+    page_size = max(1, min(int(page_size), 200))
+    offset = (max(1, page) - 1) * page_size
+    try:
+        with m._conn() as c:
+            total = c.execute(
+                f"SELECT COUNT(*) FROM tickets {where_clause}", params
+            ).fetchone()[0]
+            rows = c.execute(
+                f"SELECT * FROM tickets {where_clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+                params + [page_size, offset],
+            ).fetchall()
+            return {"items": [dict(r) for r in rows], "total": total, "page": page, "page_size": page_size}
+    except Exception as e:
+        # v2.14.2 (BUG-23w / §20.5): str(e) به کلاینت برنمی‌گشت — فقط لاگ
+        # سرور-side + پیام عمومی فارسی.
+        print(f"❌ [tickets_list] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+@app.get("/api/tickets/{ticket_id}")
+async def ticket_detail(ticket_id: int, request: Request, _: None = Depends(require_auth)):
+    m = _main()
+    try:
+        with m._conn() as c:
+            t = c.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+            if not t:
+                raise HTTPException(404, "Ticket not found")
+            msgs = c.execute(
+                "SELECT * FROM ticket_messages WHERE ticket_id=? ORDER BY id",
+                (ticket_id,),
+            ).fetchall()
+            return {"ticket": dict(t), "messages": [dict(m_) for m_ in msgs]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details (DB schema,
+        # file paths, stack traces) to client — log server-side only.
+        print(f"❌ [endpoint] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+@app.post("/api/tickets/{ticket_id}/reply")
+async def ticket_reply(ticket_id: int, reply: TicketReply, request: Request, _: None = Depends(require_csrf)):
+    m = _main()
+    try:
+        with m._conn() as c:
+            t = c.execute("SELECT 1 FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+            if not t:
+                raise HTTPException(404, "Ticket not found")
+            # PATCH (v2.1.5): ticket_messages schema:
+            #   (ticket_id, sender_role, sender_id, text, created_at)
+            # قبلاً body و sent_at استفاده می‌شد که وجود ندارن.
+            c.execute(
+                "INSERT INTO ticket_messages (ticket_id, sender_role, sender_id, text, created_at) "
+                "VALUES (?, 'admin', ?, ?, datetime('now'))",
+                (ticket_id, m.ADMIN_ID, reply.text),
+            )
+            # PATCH (v2.1.5): tickets status enum: open/closed (نه answered)
+            c.execute("UPDATE tickets SET status='closed' WHERE id=?", (ticket_id,))
+            c.commit()
+        return {"ok": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details (DB schema,
+        # file paths, stack traces) to client — log server-side only.
+        print(f"❌ [endpoint] DB error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+# ─── Audit log ────────────────────────────────────────────────────────
+@app.get("/api/audit-log")
+async def audit_log(
+    request: Request,
+    actor_id: int = 0,
+    action: str = "",
+    page: int = 1,
+    page_size: int = 100,
+    _: None = Depends(require_auth),
+):
+    m = _main()
+    # PATCH (TEST-G9-ANALYTICS FIX-C): clamp page_size to prevent DoS
+    # (a client could pass page_size=10_000_000 to dump all rows at once).
+    page_size = max(1, min(int(page_size), 500))
+    page = max(1, int(page))
+    where = []
+    params = []
+    if actor_id:
+        where.append("actor_id=?")
+        params.append(actor_id)
+    if action:
+        where.append("action LIKE ?")
+        params.append(f"%{action}%")
+    where_clause = ("WHERE " + " AND ".join(where)) if where else ""
+    offset = (page - 1) * page_size
+    try:
+        with m._conn() as c:
+            # جدول logs وجود نداشت → table info
+            try:
+                total = c.execute(
+                    f"SELECT COUNT(*) FROM logs {where_clause}", params
+                ).fetchone()[0]
+                rows = c.execute(
+                    f"SELECT * FROM logs {where_clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+                    params + [page_size, offset],
+                ).fetchall()
+                return {"items": [dict(r) for r in rows], "total": total,
+                        "page": page, "page_size": page_size}
+            except sqlite3.OperationalError as e:
+                # PATCH (TEST-G9-ANALYTICS FIX-C): log server-side, generic msg
+                print(f"❌ [audit_log] OperationalError: {e}")
+                return {"items": [], "total": 0, "page": page, "page_size": page_size,
+                        "error": "logs table not found"}
+    except Exception as e:
+        print(f"❌ [audit_log] error: {type(e).__name__}: {e}")
+        # PATCH (TEST-G9-ANALYTICS FIX-C): don't leak DB details to client
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+
+
+# ─── Version management ──────────────────────────────────────────────
+def _get_local_commit() -> str:
+    try:
+        import subprocess
+        r = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=str(_PROJECT_DIR),
+            capture_output=True, text=True, timeout=5,
+        )
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _get_remote_commit() -> str:
+    """Remoteها فقط وقتی خوانده شوند که مخزن اختصاصی صریحاً تنظیم شده باشد.
+
+    بسته ZIP در نصب پیش‌فرض .git ندارد؛ در این حالت نباید origin قدیمی یا
+    هر remote ناشناخته‌ای fetch شود. به‌روزرسانی این انتشار از ZIP انجام می‌شود.
+    """
+    remote_url = os.environ.get("CIANET_UPDATE_REMOTE", "").strip()
+    if not remote_url:
+        return ""
+    branch = os.environ.get("CIANET_BRANCH", "main").strip() or "main"
+    try:
+        import subprocess
+        origin = subprocess.run(
+            ["git", "remote", "get-url", "origin"], cwd=str(_PROJECT_DIR),
+            capture_output=True, text=True, timeout=5,
+        )
+        # از fetch کردن origin ناشناس یا باقی‌مانده از نصب دیگر جلوگیری کن.
+        if origin.returncode != 0 or origin.stdout.strip() != remote_url:
+            return ""
+        fetched = subprocess.run(
+            ["git", "fetch", "origin", branch, "--quiet"],
+            cwd=str(_PROJECT_DIR), capture_output=True, text=True, timeout=15,
+        )
+        if fetched.returncode != 0:
+            return ""
+        r = subprocess.run(
+            ["git", "rev-parse", f"origin/{branch}"], cwd=str(_PROJECT_DIR),
+            capture_output=True, text=True, timeout=5,
+        )
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _has_configured_update_source() -> bool:
+    """True only when a configured remote matches this checkout's origin."""
+    remote_url = os.environ.get("CIANET_UPDATE_REMOTE", "").strip()
+    if not remote_url:
+        return False
+    try:
+        import subprocess
+        r = subprocess.run(
+            ["git", "remote", "get-url", "origin"], cwd=str(_PROJECT_DIR),
+            capture_output=True, text=True, timeout=5,
+        )
+        return r.returncode == 0 and r.stdout.strip() == remote_url
+    except Exception:
+        return False
+
+
+def _collect_git_version_info() -> tuple:
+    """v2.23.2 (AUDIT-45/④ — MED): کلِ پرس‌وجویِ git نسخه به‌صورتِ یک
+    کارِ همگامِ یکپارچه — برای اجرا با asyncio.to_thread از روترِ async.
+
+    سه فراخوانیِ ساب‌پروسسِ sync (از جمله git fetch با timeout=15s)
+    قبلاً مستقیم روی event-loop اجرا می‌شدند؛ در حالتِ embed (پنلِ وب در
+    همان پروسهٔ سلف‌بات) هر بازدیدِ صفحهٔ نسخه، کلِ ربات را تا ~۲۰ ثانیه
+    فریز می‌کرد — همان مشکلی که AUDIT-36 H7 در check_for_update آپدیتر
+    رفع کرده بود ولی این اندپوینت جا مانده بود."""
+    local = _get_local_commit()
+    remote = _get_remote_commit()
+    pending = []
+    if local and remote and local != remote:
+        try:
+            import subprocess
+            branch = os.environ.get("CIANET_BRANCH", "main").strip() or "main"
+            r = subprocess.run(
+                ["git", "log", "--oneline", f"{local}..origin/{branch}"],
+                cwd=str(_PROJECT_DIR), capture_output=True, text=True, timeout=5,
+            )
+            pending = [l for l in r.stdout.strip().split("\n") if l]
+        except Exception:
+            pass
+    return local, remote, pending
+
+
+@app.get("/api/version")
+async def version_info(request: Request, _: None = Depends(require_auth)):
+    # v2.23.2 (AUDIT-45/④): gitها در thread جدا — event-loop (و کلِ ربات
+    # در حالتِ embed) دیگر روی کندی/قطعیِ شبکه فریز نمی‌شود.
+    local, remote, pending = await asyncio.to_thread(_collect_git_version_info)
+    # rollback candidates
+    rollback_files = []
+    versions_dir = _PROJECT_DIR / "versions"
+    if versions_dir.exists():
+        # v2.23.8 (AUDIT-47 51-f#1): سایدکارهای .commit (SHA خام) از لیست
+        # حذف شدند — انتخابشان main.py را با SHA جایگزین می‌کرد → NameError
+        # → crash-loop سرویس.
+        for f in sorted(versions_dir.glob("main.py.pre-*"), reverse=True)[:10]:
+            if f.name.endswith(".commit"):
+                continue
+            rollback_files.append(f.name)
+        for f in sorted(versions_dir.glob("v*.py"), reverse=True)[:10]:
+            rollback_files.append(f.name)
+    update_source_configured = _has_configured_update_source()
+    main_module = _main()
+    return {
+        "local_commit": local,
+        "remote_commit": remote,
+        "pending_commits": pending,
+        "is_up_to_date": bool(update_source_configured and local and remote and local == remote),
+        "update_source_configured": update_source_configured,
+        "build_version": getattr(main_module, "BUILD_VERSION", "CiaNet Self 𝒗₁.₁"),
+        "update_method": "git" if update_source_configured else "zip",
+        "rollback_files": rollback_files,
+    }
+
+
+@app.post("/api/version/apply-update")
+async def version_apply(request: Request, _: None = Depends(require_csrf)):
+    # این endpoint از cianet_updater.apply_update استفاده می‌کنه
+    # و در thread executor اجرا می‌شه تا event loop block نشه
+    try:
+        from cianet_updater import apply_update
+        import functools
+        # v2.14.2 (P2-9 FLOW-5 / §14.1 step-7): main_loop پاس شود تا هوکِ
+        # restart از run_coroutine_threadsafe به‌صورت graceful اجرا شود —
+        # قبلاً این مسیر main_loop را پاس نمی‌داد (wiring مرده) و اکانت‌ها
+        # با SIGTERM کشته می‌شدند.
+        loop = asyncio.get_running_loop()
+        success, msg = await loop.run_in_executor(
+            None, functools.partial(apply_update, main_loop=loop))
+        if success:
+            return {"ok": True, "message": msg, "note": "Service will restart automatically"}
+        else:
+            return {"ok": False, "message": msg}
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details to client.
+        print(f"❌ [endpoint] Update failed: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطا در به‌روزرسانی — با پشتیبانی تماس بگیرید.")
+
+
+def _detect_restart_service() -> str:
+    """نامِ سرویسِ systemd برای restart — v2.23.3 (AUDIT-45/MED-2 — ④).
+
+    الگوی cianet_updater (v2.5.0 CRITICAL FIX):
+      ۱) env var CIANET_SERVICE_NAME (اگه تنظیم شده)
+      ۲) وگرنه auto-detect با `systemctl is-enabled` روی cianet → selfbot
+         (install_service.sh سرویس «selfbot.service» می‌سازد)
+      ۳) وگرنه هیچ‌کدام نبود، «cianet» به‌عنوان fallback
+    """
+    svc = os.environ.get("CIANET_SERVICE_NAME", "").strip()
+    if svc:
+        return svc
+    import subprocess
+    for cand in ("cianet", "selfbot"):
+        try:
+            r = subprocess.run(
+                ["systemctl", "is-enabled", cand],
+                capture_output=True, text=True, timeout=3,
+            )
+            if r.returncode == 0:
+                return cand
+        except Exception:
+            continue
+    return "cianet"
+
+
+@app.post("/api/version/rollback")
+async def version_rollback(request: Request, body: dict, _: None = Depends(require_csrf)):
+    """Body: {"filename": "main.py.pre-rollback.1727..."}"""
+    filename = body.get("filename")
+    if not filename:
+        raise HTTPException(400, "filename required")
+    # security: filename نباید path traversal داشته باشه
+    if "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(400, "Invalid filename")
+    # v2.23.8 (AUDIT-47 51-f#1): سایدکار .commit هیچ‌وقت قابل rollback نیست —
+    # محتوایش SHA خام است و در مسیر legacy از AST هم عبور می‌کند.
+    if filename.endswith(".commit"):
+        raise HTTPException(400, "Invalid filename")
+    main_py = _PROJECT_DIR / "main.py"
+    versions_dir = _PROJECT_DIR / "versions"
+    src = versions_dir / filename
+    if not src.is_file():
+        raise HTTPException(404, f"Version file not found: {filename}")
+    # v2.23.5 (AUDIT-43 43-d#8): rollback از placebo به واقعی — بعد از
+    # تفکیکِ v2.16، main.py یک shim است و تعویضِ تنها آن هیچ کدی را
+    # برنمی‌گرداند. بکاپ‌های تازه سایدکارِ <name>.commit دارند (HEAD لحظهٔ
+    # بکاپ — cianet_updater._backup_main_py): اگر سایدکار هست، کلِ درختِ
+    # tracked پروژه با «git checkout <commit> -- .» به همان لحظه برمی‌گردد
+    # (main.py + cianet/ + web_panel.py + cianet_updater.py). بکاپ‌های
+    # legacyِ بدونِ سایدکار همان مسیرِ قدیمیِ تعویضِ main.py را می‌گیرند.
+    sidecar = versions_dir / (filename + ".commit")
+    if sidecar.is_file():
+        commit = sidecar.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"[0-9a-f]{7,40}", commit or ""):
+            # v2.23.9 (AUDIT-47 51-a#10): پیام دقیق — فایل سالم است، محتوای
+            # sidecar (hash کامیت) نامعتبر است؛ «Invalid filename» گمراه‌کننده بود.
+            raise HTTPException(400, "سایدکارِ کامیت این نسخه خراب است (hash نامعتبر) — rollback ممکن نیست")
+        import subprocess as _sp
+        # v2.23.7 (AUDIT-46 #1): بکاپِ pre-rollback باید قبل از checkout
+        # گرفته شود — قبلاً بعد از checkout نوشته می‌شد و محتوایش کدِ
+        # رول‌بک‌شده بود نه وضعیتِ قبل؛ اگر نوشتن sidecar شکست می‌خورد
+        # (rev-parse ناموفق)، «واگردانیِ» آن بکاپ از مسیرِ legacy دقیقاً
+        # همان کدِ قدیمی را دوباره اعمال می‌کرد (undo عملاً no-op).
+        import time as _time
+        ts = int(_time.time())
+        backup = versions_dir / f"main.py.pre-rollback.{ts}"
+        shutil.copy2(main_py, backup)
+        _cur = _sp.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(_PROJECT_DIR), capture_output=True, text=True, timeout=5,
+        )
+        if _cur.returncode == 0:
+            try:
+                (versions_dir / (backup.name + ".commit")).write_text(
+                    _cur.stdout.strip(), encoding="utf-8")
+            except Exception:
+                pass
+        _co = _sp.run(
+            ["git", "checkout", commit, "--", "."],
+            cwd=str(_PROJECT_DIR), capture_output=True, text=True, timeout=30,
+        )
+        if _co.returncode != 0:
+            print(f"❌ [version_rollback] git checkout failed: {_co.stderr[:300]}")
+            raise HTTPException(500, "خطا در بازیابی نسخه — با پشتیبانی تماس بگیرید.")
+        # پاکسازی __pycache__ تا کدِ قدیمیِ کش‌شده اجرا نشود
+        # (v2.23.7: shutil/os از سطح ماژول — import محلیِ «as _sh» قبلاً
+        # فقط _sh را bind می‌کرد و shutil.copy2 بالاتر UnboundLocalError می‌داد)
+        for _pc_root, _pc_dirs, _pc_files in os.walk(_PROJECT_DIR):
+            if "__pycache__" in _pc_dirs:
+                _pc_dirs.remove("__pycache__")
+                try:
+                    shutil.rmtree(os.path.join(_pc_root, "__pycache__"))
+                except Exception:
+                    pass
+    else:
+        try:
+            import ast as _ast
+            _ast.parse(src.read_text(encoding="utf-8"))
+        except Exception:
+            raise HTTPException(400, "فایل نسخه نامعتبر است (AST parse failed)")
+        # backup current
+        # (v2.23.7: import محلیِ shutil حذف شد — همین اسمِ محلی بود که
+        # «shutil» را برای کل تابع local می‌کرد و شاخهٔ sidecar را می‌شکست)
+        ts = int(time.time())
+        backup = versions_dir / f"main.py.pre-rollback.{ts}"
+        shutil.copy2(main_py, backup)
+        # replace
+        shutil.copy2(src, main_py)
+    # restart
+    # v2.23.3 (AUDIT-45/MED-2 — ④): قبلاً hardcoded «cianet» بود؛
+    # install_service.sh سرویسِ «selfbot.service» می‌سازد و env file هم
+    # CIANET_SERVICE_NAME را ست نمی‌کند — پس systemctl restart cianet
+    # بی‌صدا شکست می‌خورد: فایل rollback می‌شد ولی پروسهٔ قدیمی به
+    # اجرایِ ادامهٔ نسخهٔ قبل می‌داد تا ری‌استارتِ دستی. حالا همان
+    # الگوی cianet_updater (v2.5.0 CRITICAL FIX): env → auto-detect
+    # (is-enabled روی cianet/selfbot) → fallback؛ و سه مرحلهٔ اجرا:
+    # sudo -n systemctl (non-root + sudoers) → plain systemctl (polkit)
+    # → SIGTERM به خودِ پروسه (systemd با Restart=always دوباره
+    # می‌سازدش — پنل و بات هر دو داخلِ همین سرویس‌اند).
+    try:
+        import subprocess
+        _svc = _detect_restart_service()
+        _is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+        _restarted = False
+        if not _is_root:
+            try:
+                _rc = subprocess.run(
+                    ["sudo", "-n", "systemctl", "restart", _svc],
+                    capture_output=True, text=True, timeout=10,
+                )
+                if _rc.returncode == 0:
+                    _restarted = True
+            except Exception:
+                pass
+        if not _restarted:
+            try:
+                _rc = subprocess.run(
+                    ["systemctl", "restart", _svc],
+                    capture_output=True, text=True, timeout=10,
+                )
+                if _rc.returncode == 0:
+                    _restarted = True
+            except Exception:
+                pass
+        if not _restarted:
+            # مرحلهٔ آخر: SIGTERM — systemd سرویس را دوباره می‌سازد
+            import signal as _signal
+            os.kill(os.getpid(), _signal.SIGTERM)
+            return {"ok": True, "backup": backup.name,
+                    "message": "Rollback applied — restarting via SIGTERM"}
+        return {"ok": True, "backup": backup.name, "message": "Rollback applied, restarting"}
+    except Exception as e:
+        # v2.14.2 (BUG-23w / §20.5): جزئیات خطای systemctl/مسیر فایل به
+        # کلاینت نشت نکنه — پیام عمومی فارسی؛ جزئیات فقط در لاگ سرور.
+        print(f"❌ [version_rollback] restart failed: {type(e).__name__}: {e}")
+        return {"ok": True, "warning": "راه‌اندازی مجدد دستی لازم است — با پشتیبانی تماس بگیرید.", "backup": backup.name}
+
+
+# ─── Settings ─────────────────────────────────────────────────────────
+@app.get("/api/settings")
+async def settings_get(request: Request, _: None = Depends(require_auth)):
+    return {
+        # v2.22.2 (AUDIT-40 — فیکس placebo): قبلاً از namespace شیمِ main.py
+        # خوانده می‌شد — یک کپیِ لحظه‌ی import که هیچ‌وقت تغییر نمی‌کرد و
+        # گیتِ واقعی (cianet.core._MAINTENANCE_MODE در ensure_started)
+        # آن را نمی‌دید. حالا مستقیم از ماژولِ زنده‌ی cianet.core خوانده
+        # می‌شود (uvicorn در همان پروسه/همان module-instance اجرا می‌شود).
+        "maintenance_mode": bool(getattr(_core(), "_MAINTENANCE_MODE", False)),
+        "channel_username": os.environ.get("CIANET_CHANNEL", ""),
+        "wallet_address_usdt": os.environ.get("CIANET_WALLET_USDT", ""),
+        "min_commit_hash": os.environ.get("CIANET_MIN_COMMIT", ""),
+        "panel_user": PANEL_ADMIN_USER,
+        "owner_id": _main().ADMIN_ID,
+        "owner_ids": list(_main().OWNER_IDS) if hasattr(_main(), 'OWNER_IDS') else [_main().ADMIN_ID],
+    }
+
+
+@app.patch("/api/settings")
+async def settings_update(update: SettingsUpdate, request: Request, _: None = Depends(require_csrf)):
+    if update.maintenance_mode is not None:
+        # v2.22.2 (AUDIT-40 — فیکس placebo): نوشتن روی شیمِ main.py هیچ
+        # اثری روی گیتِ واقعی نداشت (گیت، global خودِ cianet.core را
+        # می‌خواند). حالا مستقیم روی همان ماژول نوشته می‌شود — یعنی
+        # سوییچ واقعاً استارتِ سلف‌بات‌های جدید را می‌بندد/باز می‌کند
+        # (ensure_started در core.py همین global را چک می‌کند).
+        _core()._MAINTENANCE_MODE = bool(update.maintenance_mode)
+        print(f"🟡 [web_panel] maintenance_mode → {update.maintenance_mode} "
+              f"(روی cianet.core اعمال شد)")
+    # برای env-based settings، نمی‌تونیم در runtime عوض کنیم — این فقط read-only نمایش می‌ده
+    return {
+        "ok": True,
+        "note": "Env-based settings require server restart to take effect",
+        "applied": {"maintenance_mode": update.maintenance_mode},
+    }
+
+
+# ─── Tools: api_id / api_hash ────────────────────────────────────────
+@app.get("/api/tools/api-creds")
+async def tools_api_creds(request: Request, _: None = Depends(require_auth)):
+    m = _main()
+    cfg = m.load_config()
+    seen = {}
+    for tag, acc in cfg.items():
+        if not isinstance(acc, dict):
+            continue
+        api_id = acc.get("api_id")
+        api_hash = acc.get("api_hash")
+        if api_id and api_hash:
+            key = (api_id, api_hash)
+            if key not in seen:
+                seen[key] = {"api_id": api_id, "api_hash": (str(api_hash)[:4] + "****") if api_hash else None, "used_by": []}
+            seen[key]["used_by"].append(tag)
+    return {"items": list(seen.values())}
+
+
+@app.post("/api/tools/api-creds")
+async def tools_api_creds_add(cred: ApiCredAdd, request: Request, _: None = Depends(require_csrf)):
+    """Add a new api_id/api_hash pair — applied to newly-added accounts going forward."""
+    # در حال حاضر، api_id/api_hash به‌صورت per-account در config.json ذخیره می‌شه.
+    # این endpoint فقط در یک جدول جدا ذخیره می‌کنه برای استفاده‌ی آینده.
+    # در v1.1 می‌تونیم api_id pool رو پیاده‌سازی کنیم.
+    try:
+        creds_file = _PROJECT_DIR / "data" / "api_creds.json"
+        creds_file.parent.mkdir(parents=True, exist_ok=True)
+        existing = []
+        if creds_file.exists():
+            existing = json.loads(creds_file.read_text() or "[]")
+        existing.append({
+            "api_id": cred.api_id,
+            "api_hash": cred.api_hash,
+            "label": cred.label,
+            "added_at": int(time.time()),
+        })
+        creds_file.write_text(json.dumps(existing, indent=2))
+        # v2.12.31 (DEBUG-1 HIGH-4): chmod 0600 — قبلاً بدون chmod بود و روی
+        # default umask 022 با mode 0644 روی دیسک ذخیره می‌شد. این فایل شامل
+        # api_id + api_hash در plaintext است که هر کسی روی همون VPS بتونه
+        # بخونه، می‌تونه با Telegram API لاگین کنه. حالا: همیشه chmod 0600.
+        try:
+            os.chmod(creds_file, 0o600)
+        except OSError:
+            pass  # best-effort
+        return {"ok": True, "total": len(existing)}
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details to client.
+        print(f"❌ [endpoint] Save failed: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطا در ذخیره‌سازی — با پشتیبانی تماس بگیرید.")
+
+
+@app.post("/api/tools/api-creds/rotate")
+async def tools_api_creds_rotate(request: Request, _: None = Depends(require_csrf)):
+    """Rotate api_id/api_hash on ALL accounts to the next one in the pool."""
+    creds_file = _PROJECT_DIR / "data" / "api_creds.json"
+    if not creds_file.exists():
+        raise HTTPException(400, "No api creds pool — add one first via POST /api/tools/api-creds")
+    pool = json.loads(creds_file.read_text() or "[]")
+    if len(pool) < 2:
+        raise HTTPException(400, "Need at least 2 creds in pool to rotate")
+    m = _main()
+    cfg = m.load_config()
+    rotated = 0
+    for tag, acc in cfg.items():
+        if not isinstance(acc, dict):
+            continue
+        # انتخاب pool[i % len(pool)] بر اساس hash tag
+        # v2.23.9 (AUDIT-47 51-a#12): import ماژول-سطحی (خط ۶۳) — import
+        # داخل حلقه دقیقاً همان الگوی سایه‌اندازی است که طبق درس AUDIT-46 #3
+        # rollback را دو نسخه کشت.
+        idx = int(hashlib.md5(tag.encode()).hexdigest(), 16) % len(pool)
+        new = pool[idx]
+        if acc.get("api_id") != new["api_id"]:
+            acc["api_id"] = new["api_id"]
+            acc["api_hash"] = new["api_hash"]
+            rotated += 1
+    m.save_config(cfg)
+    return {"ok": True, "rotated_count": rotated, "pool_size": len(pool)}
+
+
+# ─── User License-Auth API (for GitHub Pages site) ────────────────
+# این endpoint‌ها با cookie جدا (cianet_user_session) کار می‌کنند
+# تا با session ادمین تداخل نداشته باشند. کاربر با کد لایسنس لاگین
+# می‌کند — فقط لایسنس‌های فعال‌شده (که user_id دارند) پذیرفته می‌شوند.
+
+@app.post("/api/user/login")
+async def user_license_login(req: LicenseLoginRequest, request: Request, response: Response):
+    """ورود با کد لایسنس — فقط لایسنس‌های فعال‌شده قابل‌استفاده.
+
+    اگر لایسنس قبلاً فعال‌شده (در جدول subscriptions با status='active'
+    یا 'expired')، user_id صاحب‌اش پیدا می‌شود و session ساخته می‌شود.
+    اگر لایسنس هنوز فعال‌نشده (used_count=0) یا منقضی شده/is_active=0،
+    ورود رد می‌شود.
+
+    v2.14.2 (BUG-12w / §13.4): rate-limiting مثل admin login — ۵ تلاش
+    ناموفق از هر IP در پنجره → ۱۵ دقیقه block. فقط روی همین endpoint
+    (طبق §4.4 هیچ endpoint دیگری rate-limit ندارد).
+    """
+    m = _main()
+    # v2.14.2 (BUG-27w): sweep فرصت‌طلبانه‌ی entryهای منقضی هر N لاگین
+    _maybe_sweep_sessions()
+    # v2.14.2 (BUG-12w): rate-limiting — همان machinery ادمین (share شده)
+    client_ip = _get_client_ip(request)
+    allowed, retry_after = _check_login_rate_limit(client_ip, bucket="user-login")
+    if not allowed:
+        raise HTTPException(429, f"Too many failed attempts. Try again in {retry_after//60} min.")
+    code = (req.license_code or "").strip().upper()
+    if not code:
+        raise HTTPException(400, "کد لایسنس خالی است")
+    with m._conn() as c:
+        lic = c.execute("SELECT * FROM licenses WHERE code = ?", (code,)).fetchone()
+        if lic is None:
+            _record_login_failure(client_ip, bucket="user-login")
+            raise HTTPException(404, "چنین لایسنسی وجود ندارد")
+        lic = dict(lic)
+        if not lic.get("is_active"):
+            _record_login_failure(client_ip, bucket="user-login")
+            raise HTTPException(403, "این لایسنس غیرفعال است")
+        if lic.get("used_count", 0) < 1:
+            _record_login_failure(client_ip, bucket="user-login")
+            raise HTTPException(403, "این لایسنس هنوز فعال نشده — اول در ربات /start بزن و فعالش کن")
+        # user_id از طریق subscriptions پیدا می‌شود (آخرین اشتراکِ ساخته‌شده با این license_id)
+        sub = c.execute(
+            "SELECT user_id FROM subscriptions WHERE license_id = ? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (lic["id"],),
+        ).fetchone()
+        if sub is None:
+            _record_login_failure(client_ip, bucket="user-login")
+            raise HTTPException(403, "این لایسنس فعال شده ولی کاربرش پیدا نشد — با پشتیبانی تماس بگیر")
+        user_id = int(sub["user_id"])
+    # v2.14.2 (BUG-12w): ورود موفق — failureهای این IP پاک شوند (مثل admin login)
+    _login_failures.pop(f"user-login:{client_ip}", None)  # v2.23.6: bucket-keyed
+    _login_blocks.pop(f"user-login:{client_ip}", None)
+    token = _create_user_session(user_id)
+    # v2.14.2 (BUG-11w / §13.2): CSRF token برای session کاربر — الگوی
+    # double-submit مثل admin login: در session dict ذخیره می‌شود و
+    # به‌عنوان cookie غیر-HttpOnly ست می‌شود تا JS بتواند آن را در headerی
+    # X-CSRF-Token برای state-changing endpointها بفرستد.
+    user_csrf_token = secrets.token_urlsafe(32)
+    _user_sessions[token]["csrf"] = user_csrf_token
+    response.set_cookie(
+        key="cianet_user_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=USER_SESSION_TTL_SEC,
+        secure=_COOKIE_SECURE,  # v2.23.6: PANEL_COOKIE_SECURE (پیش‌فرض روشن)
+    )
+    response.set_cookie(
+        key="cianet_user_csrf_token",
+        value=user_csrf_token,
+        httponly=False,  # JS باید بخواندش تا در X-CSRF-Token بفرستد
+        samesite="lax",
+        max_age=USER_SESSION_TTL_SEC,
+        secure=_COOKIE_SECURE,
+    )
+    return {"ok": True, "user_id": user_id}
+
+
+@app.post("/api/user/logout")
+async def user_logout(request: Request, response: Response, _: None = Depends(require_user_csrf)):
+    _invalidate_user_session(request)
+    response.delete_cookie("cianet_user_session")
+    # v2.14.2 (BUG-11w): CSRF cookie کاربر هم پاک شود
+    response.delete_cookie("cianet_user_csrf_token")
+    return {"ok": True}
+
+
+@app.get("/api/user/me")
+async def user_me(request: Request):
+    """اطلاعات کاربر فعلی — موجودی، اشتراک فعال، تعداد سلف‌بات‌ها."""
+    uid = require_user_auth(request)
+    m = _main()
+    u = m.get_user(uid)
+    if not u:
+        raise HTTPException(404, "کاربر پیدا نشد")
+    balance = m.get_wallet_balance(uid)
+    # v2.9.4: استفاده از get_active_subscription (module-level) — قبلاً
+    # m.SaaSBot._user_sub_status_static فراخوانی می‌شد که وجود نداشت
+    # و همیشه {"active": False} برمی‌گردوند.
+    sub = m.get_active_subscription(uid)
+    cfg = m.load_config()
+    n_bots = len(m.accounts_of_user(cfg, uid))
+    return {
+        "user_id": uid,
+        "username": u.get("username"),
+        "first_name": u.get("first_name"),
+        "role": m.get_role(uid, m.OWNER_ID),
+        "wallet_balance": balance,
+        "subscription": {
+            "active": bool(sub and sub.get("status") == "active"),
+            "days_left": _calc_days_left(sub) if sub else 0,
+            "plan": sub.get("plan") if sub else None,
+        },
+        "n_selfbots": n_bots,
+    }
+
+
+@app.get("/api/user/wallet")
+async def user_wallet(request: Request):
+    """موجودی + ۱۰ تراکنش آخر کاربر."""
+    uid = require_user_auth(request)
+    m = _main()
+    balance = m.get_wallet_balance(uid)
+    txs = m.list_wallet_transactions(uid, limit=10)
+    return {
+        "balance": balance,
+        "transactions": [
+            {
+                "id": t["id"],
+                "amount": int(t["amount"]),
+                "balance_after": int(t["balance_after"]),
+                "type": t["type"],
+                "reason": t.get("reason") or t.get("ref") or "",
+                "created_at": t["created_at"],
+            }
+            for t in txs
+        ],
+    }
+
+
+@app.get("/api/user/wallet/transactions")
+async def user_wallet_transactions(request: Request, limit: int = 50):
+    """تاریخچه‌ی کامل‌تر — تا ۱۰۰ تراکنش آخر."""
+    uid = require_user_auth(request)
+    # PATCH (v2.14.2 BUG-28w): clamp کامل limit — قبلاً فقط سقف بالا بود؛
+    # limit صفر/منفی در SQLite یعنی «بدون محدودیت» (DoS). سقف ۱۰۰ طبق
+    # docstring همین endpoint حفظ شد.
+    limit = max(1, min(int(limit), 100))
+    m = _main()
+    txs = m.list_wallet_transactions(uid, limit=limit)
+    return {
+        "transactions": [
+            {
+                "id": t["id"],
+                "amount": int(t["amount"]),
+                "balance_after": int(t["balance_after"]),
+                "type": t["type"],
+                "reason": t.get("reason") or t.get("ref") or "",
+                "created_at": t["created_at"],
+            }
+            for t in txs
+        ],
+    }
+
+
+@app.post("/api/user/pay-from-wallet")
+async def user_pay_from_wallet(req: WalletPayRequest, request: Request,
+                              _: None = Depends(require_user_csrf)):
+    """پرداخت از کیف پول — برای تکمیل سفارش.
+
+    این endpoint پول را از کیف پول کاربر کم می‌کند و در audit log ثبت
+    می‌کند، ولی سفارش را خودش تأیید نمی‌کند (owner باید بعد از webhook
+    سفارش را به‌صورت دستی تأیید کند). در نسخه‌ی بعدی می‌توان آن را به
+    یک webhook داخلی وصل کرد که سفارش را همزمان تأیید کند.
+    """
+    uid = require_user_auth(request)
+    raise HTTPException(400, "پرداخت فقط با ارز دیجیتال (تتر) انجام می‌شود.")
+    m = _main()
+    if req.amount <= 0:
+        raise HTTPException(400, "مبلغ باید مثبت باشد")
+    r = m.wallet_pay_from_balance(uid, req.amount, ref=req.ref or "")
+    if r.get("ok"):
+        return {"ok": True, "balance": r["balance"], "tx_id": r["tx_id"]}
+    err_map = {
+        "insufficient_balance": (400, f"موجودی کافی نیست — موجودی فعلی: {r.get('balance', 0)} Toman"),
+        "user_not_found": (404, "کاربر پیدا نشد"),
+        "invalid_amount": (400, "مبلغ نامعتبر"),
+    }
+    code, msg = err_map.get(r.get("error"), (500, "خطای ناشناخته"))
+    raise HTTPException(code, msg)
+
+
+# ─── Admin wallet endpoints (added to admin API) ─────────────────
+
+# v2.9.0: User orders API
+@app.get("/api/user/orders")
+async def user_list_orders(request: Request):
+    """لیست سفارش‌های کاربر (با تخفیف + وضعیت)."""
+    uid = require_user_auth(request)
+    m = _main()
+    orders = m.list_user_orders(uid, limit=50)
+    return {
+        "orders": [
+            {
+                "id": o["id"],
+                "order_no": o["order_no"],
+                "plan": o["plan"],
+                "amount_toman": int(o["amount_toman"]),
+                "original_amount_toman": int(o.get("original_amount_toman") or o["amount_toman"]),
+                "amount_usdt": float(o["amount_usdt"]),
+                "discount_code": o.get("discount_code"),
+                "discount_percent": int(o.get("discount_percent") or 0),
+                "status": o["status"],
+                "pay_method": o.get("pay_method"),
+                "created_at": o["created_at"],
+                "expires_at": o.get("expires_at"),
+                "paid_at": o.get("paid_at"),
+            }
+            for o in orders
+        ]
+    }
+
+@app.post("/api/user/orders/{order_id}/pay-wallet")
+async def user_pay_order_with_wallet(order_id: int, request: Request,
+                                     _: None = Depends(require_user_csrf)):
+    """پرداخت فاکتور از موجودی کیف پول — خودکار تأیید می‌شه."""
+    uid = require_user_auth(request)
+    raise HTTPException(400, "پرداخت فقط با ارز دیجیتال (تتر) انجام می‌شود.")
+    m = _main()
+    # v2.23.1 (AUDIT-43 #3 — MONEY): قبلاً این اندپوینت نسخه‌ی غیراتمیکِ
+    # خودش را داشت: debit کیف پول در یک تراکنش، UPDATE سفارش در تراکنشی
+    # دیگر — دابل‌کلیک = دو برداشت (با پراب همزمانی اثبات شد)، رقابت با
+    # expiry-sweeper یا شکستِ ساخت اشتراک = پول کم‌شده بدون سرویس و بدون
+    # بازگشت، و فاکتورِ «ربات اختصاصی» اشتراکِ الکیِ ۳۰روزه می‌ساخت.
+    # حالا همان تابعِ اتمیکِ مسیرِ ربات (pay_order_wallet_atomic) استفاده
+    # می‌شود: کلِ عملیات در یک تراکنشِ واحدِ BEGIN IMMEDIATE.
+    pay_result = m.pay_order_wallet_atomic(uid, order_id)
+    if not pay_result.get("ok"):
+        err = pay_result.get("error")
+        if err == "order_not_found":
+            raise HTTPException(404, "فاکتور پیدا نشد")
+        if err == "user_not_found":
+            raise HTTPException(404, "کاربر پیدا نشد")
+        if err == "insufficient_balance":
+            raise HTTPException(400, f"موجودی کافی نیست — موجودی: {pay_result.get('balance', 0)} Toman")
+        raise HTTPException(400, "این فاکتور قابل پرداخت نیست")
+    # v2.23.1: اقداماتِ پس از پرداخت — همسان با مسیرِ ربات
+    # (_pay_order_from_wallet): پلنِ «ربات اختصاصی» اشتراک نمی‌سازد و
+    # درخواستِ در انتظار فعال می‌شود؛ در غیر این صورت سلف‌بات‌هایِ
+    # کاربر (که شاید موقعِ انقضا متوقف شده‌اند) از سر گرفته می‌شوند.
+    bot_ref = getattr(m, "_SAAS_BOT_REF", None)
+    if bot_ref is not None:
+        try:
+            if pay_result.get("plan") == m.DEDICATED_BOT_PLAN:
+                # دیک سینتتیک: payment_id نال‌پذیر است (COALESCE) — این
+                # پرداختِ کیف‌پولی ردیفِ payments ندارد.
+                await bot_ref._activate_dedicated_bot({"id": None, "user_id": uid})
+            else:
+                await bot_ref._resume_user_selfbots(uid)
+        except Exception as _pe:
+            print(f"⚠️ [pay-wallet] post-pay action failed: {_pe}")
+    return {"ok": True, "balance": pay_result["balance"],
+            "subscription_days": pay_result.get("days"),
+            "plan": pay_result.get("plan")}
+
+# v2.9.0: Reseller dashboard
+@app.get("/api/user/reseller-dashboard")
+async def user_reseller_dashboard(request: Request):
+    """داشبورد RESELLER: لیست مشتری‌ها + آمار فروش."""
+    uid = require_user_auth(request)
+    m = _main()
+    role = m.get_role(uid, m.OWNER_ID)
+    if role != m.ROLE_RESELLER:
+        raise HTTPException(403, "فقط نماینده‌ها")
+    # لیست مشتری‌های این نماینده
+    customers = m.list_users_for_reseller(uid)
+    # آمار فروش: تعداد اشتراک‌های فعال + کل درآمد (تقریبی)
+    n_active = 0
+    total_revenue = 0
+    for c in customers:
+        # v2.9.4: استفاده از get_active_subscription به‌جای متد ناموجود
+        _sub = m.get_active_subscription(c["user_id"])
+        if _sub and _sub.get("status") == "active":
+            n_active += 1
+        # درآمد تقریبی = مجموع پرداخت‌های تایید شده از این کاربر
+        try:
+            with m._conn() as conn:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(amount_toman), 0) AS rev FROM orders WHERE user_id = ? AND status = 'paid'",
+                    (c["user_id"],),
+                ).fetchone()
+                if row:
+                    total_revenue += int(row["rev"])
+        except Exception:
+            pass
+    return {
+        "customers": customers,
+        "stats": {
+            "total_customers": len(customers),
+            "active_subscriptions": n_active,
+            "total_revenue_toman": total_revenue,
+        }
+    }
+
+@app.get("/api/users/{user_id}/wallet")
+async def admin_get_user_wallet(user_id: int, request: Request, _: None = Depends(require_auth)):
+    """موجودی + ۲۰ تراکنش آخر یک کاربر — فقط برای ادمین."""
+    m = _main()
+    u = m.get_user(user_id)
+    if not u:
+        raise HTTPException(404, "کاربر پیدا نشد")
+    balance = m.get_wallet_balance(user_id)
+    txs = m.list_wallet_transactions(user_id, limit=20)
+    return {
+        "user_id": user_id,
+        "username": u.get("username"),
+        "balance": balance,
+        "transactions": [
+            {
+                "id": t["id"],
+                "amount": int(t["amount"]),
+                "balance_after": int(t["balance_after"]),
+                "type": t["type"],
+                "reason": t.get("reason") or t.get("ref") or "",
+                "created_by": t.get("created_by"),
+                "created_at": t["created_at"],
+            }
+            for t in txs
+        ],
+    }
+
+
+@app.post("/api/users/{user_id}/wallet/credit")
+async def admin_credit_user_wallet(user_id: int, req: WalletCreditRequest,
+                                  request: Request, _: None = Depends(require_csrf)):
+    """شارژ کیف پول کاربر — فقط OWNER/ADMIN.
+
+    توجه: این endpoint از session ادمین استفاده می‌کند، ولی نقش
+    سازنده در main.py از DB خوانده می‌شود تا اعتماد به claim سمت
+    کلاینت کافی نباشد. اگر session ادمین معتبر باشد ولی نقش او در
+    DB تغییر کرده باشد (مثلاً از ADMIN به RESELLER)، این endpoint
+    permission_denied برمی‌گرداند.
+    """
+    m = _main()
+    # actor_id را از session می‌گیریم — ولی نقش را از DB می‌خوانیم.
+    # session ادمین همیشه OWNER است در حال حاضر (single-admin panel).
+    # در آینده‌ی multi-admin، باید actor_id واقعی از session استخراج شود.
+    actor_id = m.OWNER_ID  # single-admin فرض می‌شود
+    r = m.wallet_credit(user_id, req.amount, actor_id, reason=req.reason or "")
+    if r.get("ok"):
+        return {"ok": True, "balance": r["balance"], "tx_id": r["tx_id"]}
+    err_map = {
+        "permission_denied": (403, "شما مجاز به این عمل نیستید"),
+        "user_not_found": (404, "کاربر پیدا نشد"),
+        "invalid_amount": (400, "مبلغ نامعتبر"),
+    }
+    code, msg = err_map.get(r.get("error"), (500, "خطای ناشناخته"))
+    raise HTTPException(code, msg)
+
+
+@app.post("/api/users/{user_id}/wallet/debit")
+async def admin_debit_user_wallet(user_id: int, req: WalletDebitRequest,
+                                  request: Request, _: None = Depends(require_csrf)):
+    """کسر از کیف پول کاربر — فقط OWNER/ADMIN."""
+    m = _main()
+    actor_id = m.OWNER_ID
+    r = m.wallet_debit(user_id, req.amount, actor_id, reason=req.reason or "")
+    if r.get("ok"):
+        return {"ok": True, "balance": r["balance"], "tx_id": r["tx_id"]}
+    err_map = {
+        "permission_denied": (403, "شما مجاز به این عمل نیستید"),
+        "user_not_found": (404, "کاربر پیدا نشد"),
+        "invalid_amount": (400, "مبلغ نامعتبر"),
+        "insufficient_balance": (400, f"موجودی کاربر کافی نیست — موجودی فعلی: {r.get('balance', 0)} Toman"),
+    }
+    code, msg = err_map.get(r.get("error"), (500, "خطای ناشناخته"))
+    raise HTTPException(code, msg)
 
 
 # ─── Health check (public) ───────────────────────────────────────────
@@ -296,14 +2442,275 @@ def _calc_days_left(sub: dict) -> int:
         return 0
 
 
+
 # ─── v2.9.7: Phase 3 — Analytics API ────────────────────────────────────
 
+@app.get("/api/analytics/overview")
+async def analytics_overview(request: Request, _: None = Depends(require_auth)):
+    """آمار کلی — MRR، ARPU، نرخ churn، رشد."""
+    m = _main()
+    with m._conn() as c:
+        # MRR: مجموع پرداخت‌های تاییدشده در ۳۰ روز اخیر
+        mrr_row = c.execute(
+            "SELECT COALESCE(SUM(amount_toman),0) FROM orders WHERE status='paid' "
+            "AND paid_at >= date('now','-30 days')"
+        ).fetchone()
+        mrr = int(mrr_row[0]) if mrr_row else 0
+        # تعداد کل کاربران
+        total_users = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        # اشتراک‌های فعال
+        active_subs = c.execute(
+            "SELECT COUNT(*) FROM subscriptions WHERE status='active'"
+        ).fetchone()[0]
+        # اشتراک‌های منقضی شده در ۳۰ روز اخیر
+        expired_30d = c.execute(
+            "SELECT COUNT(*) FROM subscriptions WHERE status='expired' "
+            "AND (expire_date IS NOT NULL AND expire_date >= date('now','-30 days'))"
+        ).fetchone()[0]
+        # کل درآمد (همه‌ی زمان‌ها)
+        total_revenue = c.execute(
+            "SELECT COALESCE(SUM(amount_toman),0) FROM orders WHERE status='paid'"
+        ).fetchone()[0]
+        # تعداد سفارش‌های ۳۰ روز اخیر
+        orders_30d = c.execute(
+            "SELECT COUNT(*) FROM orders WHERE created_at >= date('now','-30 days')"
+        ).fetchone()[0]
+    arpu = (mrr / active_subs) if active_subs > 0 else 0
+    churn_rate = (expired_30d / total_users * 100) if total_users > 0 else 0
+    return {
+        "mrr_toman": mrr,
+        "total_revenue_toman": total_revenue,
+        "total_users": total_users,
+        "active_subscriptions": active_subs,
+        "expired_30d": expired_30d,
+        "orders_30d": orders_30d,
+        "arpu_toman": int(arpu),
+        "churn_rate_percent": round(churn_rate, 2),
+    }
+
+@app.get("/api/analytics/daily-revenue")
+async def analytics_daily_revenue(request: Request, _: None = Depends(require_auth)):
+    """درآمد روزانه ۳۰ روز اخیر — برای نمودار."""
+    m = _main()
+    with m._conn() as c:
+        rows = c.execute(
+            "SELECT date(paid_at) AS day, SUM(amount_toman) AS rev, COUNT(*) AS cnt "
+            "FROM orders WHERE status='paid' AND paid_at >= date('now','-30 days') "
+            "GROUP BY date(paid_at) ORDER BY day"
+        ).fetchall()
+    return {
+        "labels": [r[0] for r in rows],
+        "revenue": [int(r[1] or 0) for r in rows],
+        "orders": [int(r[2] or 0) for r in rows],
+    }
+
+@app.get("/api/analytics/subscription-stats")
+async def analytics_sub_stats(request: Request, _: None = Depends(require_auth)):
+    """تفکیک اشتراک‌ها."""
+    m = _main()
+    with m._conn() as c:
+        active = c.execute("SELECT COUNT(*) FROM subscriptions WHERE status='active'").fetchone()[0]
+        expired = c.execute("SELECT COUNT(*) FROM subscriptions WHERE status='expired'").fetchone()[0]
+        pending = c.execute("SELECT COUNT(*) FROM subscriptions WHERE status='pending'").fetchone()[0]
+        total_users = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    nosub = max(0, total_users - active - expired - pending)
+    return {
+        "active": active,
+        "expired": expired,
+        "pending": pending,
+        "no_subscription": nosub,
+        "total_users": total_users,
+    }
+
+@app.get("/api/analytics/audit-log")
+async def analytics_audit_log(request: Request, limit: int = 100, offset: int = 0,
+                              action: str = None, _: None = Depends(require_auth)):
+    """لاگ فعالیت‌ها با فیلتر و صفحه‌بندی."""
+    m = _main()
+    # PATCH (TEST-G9-ANALYTICS FIX-D): clamp limit/offset to prevent DoS
+    # (negative limit would mean "no limit" in SQLite — return ALL rows).
+    limit = max(1, min(int(limit), 500))
+    offset = max(0, int(offset))
+    try:
+        with m._conn() as c:
+            # PATCH (TEST-G9-ANALYTICS FIX-D): use `action LIKE ?` (substring
+            # match) for consistency with `/api/audit-log` (which uses LIKE).
+            # Previously `action = ?` meant exact match — a UI typo or partial
+            # action name returned 0 results, surprising the user.
+            if action:
+                rows = c.execute(
+                    "SELECT * FROM logs WHERE action LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?",
+                    (f"%{action}%", limit, offset)
+                ).fetchall()
+                total = c.execute("SELECT COUNT(*) FROM logs WHERE action LIKE ?",
+                                  (f"%{action}%",)).fetchone()[0]
+            else:
+                rows = c.execute(
+                    "SELECT * FROM logs ORDER BY id DESC LIMIT ? OFFSET ?",
+                    (limit, offset)
+                ).fetchall()
+                total = c.execute("SELECT COUNT(*) FROM logs").fetchone()[0]
+    except sqlite3.OperationalError as e:
+        # PATCH (TEST-G9-ANALYTICS FIX-D): defensive like `/api/audit-log`
+        print(f"❌ [analytics_audit_log] OperationalError: {e}")
+        return {"logs": [], "total": 0, "limit": limit, "offset": offset,
+                "error": "logs table not found"}
+    except Exception as e:
+        print(f"❌ [analytics_audit_log] error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+    return {
+        "logs": [
+            {
+                "id": r["id"],
+                "actor_id": r["actor_id"],
+                "action": r["action"],
+                "details": r["details"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+@app.get("/api/analytics/export")
+async def analytics_export(request: Request, format: str = "csv",
+                           _: None = Depends(require_auth)):
+    """خروجی CSV یا JSON از درآمد.
+
+    PATCH (TEST-G9-ANALYTICS FIX-E): قبلاً فقط CSV خروجی می‌داد. حالا
+    پارامتر `format=csv|json` رو هم پشتیبانی می‌کنه. JSON شامل overview
+    stats هم هست (MRR, total_users, active_subscriptions, daily_revenue)
+    تا با توضیحات task «Export CSV/JSON of stats» هماهنگ باشه.
+    """
+    import csv, io
+    import json as _json
+    from fastapi.responses import StreamingResponse, JSONResponse
+    m = _main()
+    fmt = (format or "csv").strip().lower()
+    if fmt not in ("csv", "json"):
+        raise HTTPException(400, "format باید csv یا json باشد.")
+    try:
+        with m._conn() as c:
+            rows = c.execute(
+                "SELECT order_no, user_id, plan, amount_toman, amount_usdt, status, "
+                "discount_code, discount_percent, pay_method, created_at, paid_at "
+                "FROM orders ORDER BY id DESC LIMIT 10000"
+            ).fetchall()
+            # PATCH (TEST-G9-ANALYTICS FIX-E): also gather overview stats for JSON
+            if fmt == "json":
+                mrr_row = c.execute(
+                    "SELECT COALESCE(SUM(amount_toman),0) FROM orders WHERE status='paid' "
+                    "AND paid_at >= date('now','-30 days')"
+                ).fetchone()
+                total_revenue = c.execute(
+                    "SELECT COALESCE(SUM(amount_toman),0) FROM orders WHERE status='paid'"
+                ).fetchone()[0]
+                total_users = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+                active_subs = c.execute(
+                    "SELECT COUNT(*) FROM subscriptions WHERE status='active'"
+                ).fetchone()[0]
+                daily_rev = c.execute(
+                    "SELECT date(paid_at) AS day, SUM(amount_toman) AS rev, COUNT(*) AS cnt "
+                    "FROM orders WHERE status='paid' AND paid_at >= date('now','-30 days') "
+                    "GROUP BY date(paid_at) ORDER BY day"
+                ).fetchall()
+    except sqlite3.OperationalError as e:
+        print(f"❌ [analytics_export] OperationalError: {e}")
+        raise HTTPException(500, "خطای پایگاه داده — با پشتیبانی تماس بگیرید.")
+    except Exception as e:
+        print(f"❌ [analytics_export] error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطای سمت سرور — با پشتیبانی تماس بگیرید.")
+
+    orders = [dict(r) for r in rows]
+
+    if fmt == "json":
+        payload = {
+            "generated_at": time.time(),
+            "overview": {
+                "mrr_30d_toman": int(mrr_row[0] if mrr_row else 0),
+                "total_revenue_toman": int(total_revenue),
+                "total_users": total_users,
+                "active_subscriptions": active_subs,
+                "daily_revenue": [
+                    {"day": r["day"], "revenue": int(r["rev"] or 0), "orders": int(r["cnt"] or 0)}
+                    for r in daily_rev
+                ],
+            },
+            "orders": orders,
+        }
+        return JSONResponse(
+            payload,
+            headers={"Content-Disposition": "attachment; filename=cianet_stats.json"},
+        )
+
+    # CSV path (default)
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["order_no", "user_id", "plan", "amount_toman", "amount_usdt",
+                     "status", "discount_code", "discount_percent", "pay_method",
+                     "created_at", "paid_at"])
+    for r in orders:
+        safe_row = []
+        for val in r.values():
+            s = str(val) if val is not None else ""
+            if s.startswith(("=", "+", "-", "@")):
+                s = "'" + s
+            safe_row.append(s)
+        writer.writerow(safe_row)
+    output.seek(0)
+    # v2.10.0: UTF-8 BOM برای Excel (Persian text درست نشون داده بشه)
+    csv_data = "\ufeff" + output.getvalue()
+    return StreamingResponse(
+        iter([csv_data]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=cianet_orders.csv"}
+    )
 
 # ─── End Phase 3 ────────────────────────────────────────────────────────
 
 
 # ─── v2.9.8: Phase 4 — Iranian payment gateway (Zarinpal) ──────────────
 
+def _safe_gateway_error(err: str, endpoint: str) -> str:
+    """v2.14.2 (BUG-23w sweep / §17.3): errorهای درگاه پرداخت ممکن است متنِ
+    استثنا یا پاسخِ خام API را داشته باشند (مثل «zarinpal_request_failed:
+    ...» یا «zarinpal_error: {...}» که از main.py می‌آیند). اینها نباید به
+    کلاینت برسند — جزئیات فقط در لاگ سرور، پیام عمومی فارسی به کلاینت."""
+    if err and any(k in err for k in ("request_failed", "zarinpal_error:", "zibal_error:")):
+        print(f"❌ [{endpoint}] gateway error: {err}")
+        return "خطا در ارتباط با درگاه پرداخت — با پشتیبانی تماس بگیرید."
+    return err
+
+
+@app.post("/api/payment/zarinpal/create/{order_id}")
+async def zarinpal_create_payment(order_id: int, request: Request,
+                                 _: None = Depends(require_user_csrf)):
+    """غیرفعال: پرداخت فقط کریپتویی است."""
+    uid = require_user_auth(request)
+    raise HTTPException(400, "پرداخت فقط با ارز دیجیتال (تتر) انجام می‌شود.")
+    m = _main()
+    order = m.get_order(order_id)
+    if not order or order["user_id"] != uid:
+        raise HTTPException(404, "فاکتور پیدا نشد")
+    if order["status"] != "pending":
+        raise HTTPException(400, "این فاکتور قابل پرداخت نیست")
+    # v2.10.0: اگه PANEL_URL ست شده، از اون استفاده کن (برای reverse proxy)
+    import os as _os
+    panel_url = (_os.environ.get("PANEL_URL") or "").strip().rstrip("/")
+    if panel_url:
+        callback_url = f"{panel_url}/api/payment/zarinpal/callback"
+    else:
+        callback_url = str(request.url_for("zarinpal_callback"))
+    result = await asyncio.to_thread(m.create_zarinpal_payment, order_id, callback_url)
+    # v2.23.9 (AUDIT-47 51-b#3): توابع درگاه sync اند (urlopen با timeout=15)
+    # و پنلِ embed روی همان event loopِ بات اجرا می‌شود — فراخوانیِ مستقیم
+    # کلِ بات را تا ۱۵ ثانیه فریز می‌کرد (همان کلاسِ Task 45).
+    if result.get("ok"):
+        return {"ok": True, "url": result["url"]}
+    # v2.14.2 (BUG-23w): جزئیات استثنا/پاسخ خام درگاه به detail نچکه
+    raise HTTPException(400, _safe_gateway_error(result.get("error", "zarinpal_failed"), "zarinpal_create"))
 
 # v2.12.9 (QA-USER): صفحات فارسی HTML به‌جای JSON خام برای کاربرِ غیرتکنیکال.
 # قبل از این patch، کاربر بعد از پرداخت Zarinpal/Zibal یه صفحه‌ی سفید با
@@ -315,19 +2722,704 @@ def _calc_days_left(sub: dict) -> int:
 from starlette.responses import HTMLResponse as _HTMLResponse
 import html as _html_module
 
+def _safe_ref(ref_id) -> str:
+    """v2.12.10: ref_id رو به‌صورت امن برای HTML escape کن."""
+    if ref_id is None:
+        return "-"
+    return _html_module.escape(str(ref_id), quote=True)
+
+def _safe_reason(reason) -> str:
+    """v2.12.10: reason رو به‌صورت امن برای HTML escape کن."""
+    if reason is None:
+        return ""
+    return _html_module.escape(str(reason), quote=True)
+
+def _payment_success_html(ref_id: str) -> _HTMLResponse:
+    _ref = _safe_ref(ref_id)
+    return _HTMLResponse(f"""<!DOCTYPE html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>پرداخت موفق — CiaNet Self</title>
+<style>
+body {{ font-family: 'Vazirmatn', Tahoma, sans-serif; background: #f0f4f8;
+  display: flex; min-height: 100vh; align-items: center; justify-content: center; margin: 0; }}
+.card {{ background: white; padding: 40px; border-radius: 16px; max-width: 420px;
+  text-align: center; box-shadow: 0 4px 20px rgba(0,0,0,0.08); }}
+.ok {{ width: 80px; height: 80px; background: #10b981; border-radius: 50%;
+  margin: 0 auto 20px; display: flex; align-items: center; justify-content: center;
+  color: white; font-size: 48px; font-weight: bold; }}
+h1 {{ color: #10b981; margin: 0 0 12px; font-size: 24px; }}
+p {{ color: #475569; line-height: 1.7; margin: 8px 0; }}
+.ref {{ background: #f1f5f9; padding: 12px; border-radius: 8px; font-family: monospace;
+  font-size: 14px; color: #1e293b; margin: 16px 0; direction: ltr; }}
+.note {{ color: #64748b; font-size: 13px; margin-top: 20px; }}
+</style></head><body><div class="card">
+<div class="ok">✓</div>
+<h1>پرداخت شما با موفقیت ثبت شد</h1>
+<p>اشتراک شما فعال شد.</p>
+<div class="ref">کد پیگیری: {_ref}</div>
+<p class="note">می‌توانید این صفحه را ببندید و به ربات تلگرام برگردید.<br>
+پیام تایید نیز برای شما در تلگرام ارسال شد.</p>
+</div></body></html>""")
+
+def _payment_failed_html(reason: str) -> _HTMLResponse:
+    _r = _safe_reason(reason)
+    return _HTMLResponse(f"""<!DOCTYPE html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>پرداخت ناموفق — CiaNet Self</title>
+<style>
+body {{ font-family: 'Vazirmatn', Tahoma, sans-serif; background: #f0f4f8;
+  display: flex; min-height: 100vh; align-items: center; justify-content: center; margin: 0; }}
+.card {{ background: white; padding: 40px; border-radius: 16px; max-width: 420px;
+  text-align: center; box-shadow: 0 4px 20px rgba(0,0,0,0.08); }}
+.x {{ width: 80px; height: 80px; background: #ef4444; border-radius: 50%;
+  margin: 0 auto 20px; display: flex; align-items: center; justify-content: center;
+  color: white; font-size: 48px; font-weight: bold; }}
+h1 {{ color: #ef4444; margin: 0 0 12px; font-size: 24px; }}
+p {{ color: #475569; line-height: 1.7; margin: 8px 0; }}
+.reason {{ background: #fef2f2; padding: 12px; border-radius: 8px; color: #991b1b;
+  margin: 16px 0; }}
+.note {{ color: #64748b; font-size: 13px; margin-top: 20px; }}
+</style></head><body><div class="card">
+<div class="x">✕</div>
+<h1>پرداخت ناموفق</h1>
+<div class="reason">{_r}</div>
+<p class="note">اگر مبلغ از حسابتان کسر شده، در سریع‌ترین زمان ممکن بازمی‌گردد.<br>
+در صورت نیاز با پشتیبانی در تلگرام تماس بگیرید.</p>
+</div></body></html>""", status_code=400)
+
+def _payment_already_processed_html() -> _HTMLResponse:
+    return _HTMLResponse("""<!DOCTYPE html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>پرداخت قبلاً ثبت شده — CiaNet Self</title>
+<style>
+body { font-family: 'Vazirmatn', Tahoma, sans-serif; background: #f0f4f8;
+  display: flex; min-height: 100vh; align-items: center; justify-content: center; margin: 0; }
+.card { background: white; padding: 40px; border-radius: 16px; max-width: 420px;
+  text-align: center; box-shadow: 0 4px 20px rgba(0,0,0,0.08); }
+.i { width: 80px; height: 80px; background: #3b82f6; border-radius: 50%;
+  margin: 0 auto 20px; display: flex; align-items: center; justify-content: center;
+  color: white; font-size: 48px; font-weight: bold; }
+h1 { color: #3b82f6; margin: 0 0 12px; font-size: 24px; }
+p { color: #475569; line-height: 1.7; }
+</style></head><body><div class="card">
+<div class="i">i</div>
+<h1>این پرداخت قبلاً ثبت شده</h1>
+<p>لازم نیست دوباره پرداخت کنید.<br>اشتراک شما از قبل فعال است.</p>
+</div></body></html>""")
+
+
+def _payment_overpay_credited_html(amount_toman: int, ref_id: str) -> _HTMLResponse:
+    """v2.23.2 (AUDIT-45/②): پرداختِ دوم روی فاکتورِ تسویه‌شده — مبلغ به
+    کیف پول کاربر واریز شده (نه گم‌شده)."""
+    try:
+        amt = f"{amount_toman:,}".replace(",", "،")
+    except Exception:
+        amt = str(amount_toman)
+    return _HTMLResponse(f"""<!DOCTYPE html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>پرداخت به کیف پول شما واریز شد — CiaNet Self</title>
+<style>
+body {{ font-family: 'Vazirmatn', Tahoma, sans-serif; background: #f0f4f8;
+  display: flex; min-height: 100vh; align-items: center; justify-content: center; margin: 0; }}
+.card {{ background: white; padding: 40px; border-radius: 16px; max-width: 460px;
+  text-align: center; box-shadow: 0 4px 20px rgba(0,0,0,0.08); }}
+.i {{ width: 80px; height: 80px; background: #16a34a; border-radius: 50%;
+  margin: 0 auto 20px; display: flex; align-items: center; justify-content: center;
+  color: white; font-size: 44px; font-weight: bold; }}
+h1 {{ color: #16a34a; margin: 0 0 12px; font-size: 22px; }}
+p {{ color: #475569; line-height: 1.8; }}
+.code {{ direction: ltr; font-family: monospace; background: #f1f5f9;
+  border-radius: 8px; padding: 4px 10px; display: inline-block; }}
+</style></head><body><div class="card">
+<div class="i">✓</div>
+<h1>پرداخت شما به کیف پول واریز شد</h1>
+<p>این فاکتور قبلاً پرداخت شده بود، ولی پرداخت دوم شما دریافت شد.<br>
+مبلغ <b>{amt} تومان</b> به کیف پول حساب شما اضافه شد و برای
+تمدید یا خرید بعدی قابل استفاده است.<br>
+<span class="code">{_html_module.escape(str(ref_id or "-"))}</span></p>
+</div></body></html>""")
+
+@app.get("/api/payment/zarinpal/callback")
+async def zarinpal_callback(request: Request, Authority: str = "", Status: str = ""):
+    """callback Zarinpal بعد از پرداخت."""
+    m = _main()
+    if Status != "OK":
+        # v2.12.9 (QA-USER): صفحه‌ی فارسی HTML به‌جای JSON خام
+        return _payment_failed_html("پرداخت لغو شد یا ناموفق بود.")
+    # پیدا کردن سفارش با authority
+    with m._conn() as c:
+        row = c.execute("SELECT * FROM orders WHERE txid = ?", (Authority,)).fetchone()
+    if not row:
+        return _payment_failed_html("سفارش پیدا نشد. لطفاً با پشتیبانی تماس بگیرید.")
+    order = dict(row)
+    amount = int(order["amount_toman"])
+    verify_result = await asyncio.to_thread(m.verify_zarinpal_payment, Authority, amount)
+    # v2.23.9 (AUDIT-47 51-b#3): verify هم sync است — to_thread مثل create.
+    if verify_result.get("ok"):
+        # v2.10.0: idempotent — WHERE status='pending' برای جلوگیری از double-callback
+        with m._conn_immediate() as c:
+            cur = c.execute(
+                "UPDATE orders SET status = 'paid', pay_method = 'zarinpal', paid_at = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (m._now(), order["id"]),
+            )
+            if cur.rowcount == 0:
+                # v2.23.2 (AUDIT-45/② — MED): پولِ کاربر در درگاه قبض
+                # (verify موفق) شده ولی فاکتور دیگر pending نیست — قبلاً
+                # فقط صفحهٔ «قبلاً پرداخت شده» می‌داد و پول هیچ‌جا واریز
+                # نمی‌شد (capture-but-never-credited). حالا مبلغ اتمیک به
+                # کیف پول کاربر واریز می‌شود (idempotent روی authority)
+                # تا برای تمدید/خرید بعدی قابل مصرف باشد.
+                _cred = m.credit_gateway_capture(
+                    int(order["user_id"]), amount, "zarinpal",
+                    tx_ref=str(Authority or ""),
+                )
+                if _cred.get("ok"):
+                    try:
+                        await m._notify_user_async(int(order["user_id"]),
+                            f"💳 این فاکتور قبلاً پرداخت شده بود، ولی پرداخت دوم شما از درگاه دریافت شد.\n\n"
+                            f"💰 {m.fa_digits(amount)} تومان به کیف پول شما واریز شد "
+                            f"(کد پیگیری: {verify_result.get('ref_id', '-')}).\n"
+                            f"موجودی برای تمدید/خرید بعدی قابل استفاده است.")
+                    except Exception as _e:
+                        print(f"⚠️ [zarinpal_callback] overpay notify failed: {_e}", flush=True)
+                    return _payment_overpay_credited_html(
+                        amount, str(verify_result.get("ref_id", "-")))
+                return _payment_already_processed_html()
+        plan_name = order["plan"]
+        pricing = m.get_pricing(plan_name)
+        days = int(pricing["duration_days"] or 30) if pricing else 30
+        if plan_name == getattr(m, "DEDICATED_BOT_PLAN", "ربات اختصاصی"):
+            m.log_action(order["user_id"], "dedicated_bot_paid_gateway", f"order={order['id']}")
+        else:
+            # v2.23.9 (AUDIT-47 51-a#6): تحویلِ جبران‌پذیر — فاکتور بالای این
+            # نقطه paid/کامیت شده؛ اگر create_subscription شکست بخورد قبلاً
+            # کاربر بعد از کسرِ پول ۵۰۰ می‌دید و فاکتورِ paid بدونِ اشتراک
+            # می‌ماند. حالا مبلغ با همان tx_ref درگاه به کیف پول واریز می‌شود
+            # (credit_gateway_capture روی ref اتمیک است؛ re-callback هم‌زمان
+            # با این مسیر دوباره واریز نمی‌کند — همان ref).
+            try:
+                m.create_subscription(order["user_id"], plan_name, days)
+            except Exception as _se:
+                print(f"⚠️ [zarinpal_callback] create_subscription failed: {_se}", flush=True)
+                _cred = m.credit_gateway_capture(
+                    int(order["user_id"]), amount, "zarinpal",
+                    tx_ref=str(Authority or ""),
+                )
+                try:
+                    await m._notify_user_async(int(order["user_id"]),
+                        "✅ پرداخت شما دریافت شد ولی فعال‌سازیِ خودکارِ اشتراک موقتاً ناموفق بود.\n\n"
+                        f"💰 {m.fa_digits(amount)} تومان به کیف پول شما واریز شد "
+                        f"(کد پیگیری: {verify_result.get('ref_id', '-')}) — می‌توانید همین "
+                        "مبلغ را برای فعال‌سازی/تمدید از کیف پول خرج کنید. از دردسر "
+                        "واقع‌آمده پوزش می‌خواهیم.")
+                except Exception as _ne:
+                    print(f"⚠️ [zarinpal_callback] subfail notify failed: {_ne}", flush=True)
+                return _payment_success_html(verify_result.get("ref_id", "-"))
+        # v2.17.0: اگر فاکتورِ دسته‌جمعی بود، لایسنس‌های اعضا را بساز/بفرست
+        try:
+            m.maybe_fulfill_group_order(order_id=order["id"])
+        except Exception as _ge:
+            print(f"⚠️ [zarinpal_callback] group fulfill failed: {_ge}")
+        # v2.12.9 (QA-USER): تاییدِ تلگرامیِ فارسی به کاربر
+        try:
+            plan_label = pricing.get("label") if pricing else plan_name
+            await m._notify_user_async(int(order["user_id"]),
+                f"✅ پرداخت شما با موفقیت ثبت شد!\n\n"
+                f"🧾 پلن: {plan_label or plan_name}\n"
+                f"📅 مدت: {days} روز\n"
+                f"💳 روش: Zarinpal\n"
+                f"🔢 کد پیگیری: {verify_result.get('ref_id', '-')}\n\n"
+                f"اشتراک شما فعال شد. لطفاً در ربات دوباره /start بزنید.")
+        except Exception as _e:
+            print(f"⚠️ [zarinpal_callback] notify user failed: {_e}", flush=True)
+        return _payment_success_html(verify_result.get("ref_id", "-"))
+    # v2.14.2 (BUG-23w): متن استثنای verify به صفحه‌ی HTML کاربر نچکه
+    return _payment_failed_html(_safe_gateway_error(verify_result.get("error", "verify_failed"), "zarinpal_callback"))
+
+@app.post("/api/user/auto-renew")
+async def toggle_auto_renew(request: Request, _: None = Depends(require_user_csrf)):
+    """فعال/غیرفعال‌کردن تمدید خودکار از کیف پول.
+    v2.12.10: این endpoint فقط فلگ auto_renew_enabled رو toggle می‌کنه —
+    خودِ تمدید در _expiry_loopِ ربات (ساعتی) انجام می‌شه. قبلاً این endpoint
+    همون لحظه auto_renew_subscription رو صدا می‌زد که یعنی کاربر با فعال‌کردن،
+    بلافاصله پول می‌داد و یه اشتراک جدید می‌ساخت — یعنی toggle واقعاً
+    "buy now" بود. حالا درست شده.
+    """
+    uid = require_user_auth(request)
+    m = _main()
+    try:
+        req = await request.json()
+    except Exception:
+        req = {}
+    enable = bool(req.get("enable", True))
+    if enable:
+        raise HTTPException(400, "تمدید خودکار از موجودی کیف پول غیرفعال است — پرداخت فقط با تتر (کریپتو) انجام می‌شود.")
+    ok = m.set_auto_renew_enabled(uid, enable)
+    enabled = m.get_auto_renew_enabled(uid)
+    return {
+        "ok": ok,
+        "auto_renew_enabled": enabled,
+        "message": (
+            "تمدید خودکار فعال شد" if enabled
+            else "تمدید خودکار غیرفعال شد"
+        ),
+    }
+
+@app.get("/api/user/auto-renew")
+async def get_auto_renew(request: Request):
+    """v2.12.10: گرفتن وضعیت auto-renewal."""
+    uid = require_user_auth(request)
+    m = _main()
+    return {"auto_renew_enabled": m.get_auto_renew_enabled(uid)}
 
 # ─── End Phase 4 ────────────────────────────────────────────────────────
 
 
 # ─── v2.9.9: Phase 5 — Scheduling + Auto-reply + Affiliate ──────────────
 
+@app.get("/api/user/scheduled-messages")
+async def list_sched_msgs(request: Request):
+    """لیست پیام‌های زمان‌بندی‌شده‌ی کاربر."""
+    uid = require_user_auth(request)
+    m = _main()
+    msgs = m.list_scheduled_messages(uid)
+    return {"messages": msgs}
+
+@app.post("/api/user/scheduled-messages")
+async def create_sched_msg(request: Request, _: None = Depends(require_user_csrf)):
+    """ساخت پیام زمان‌بندی‌شده."""
+    from pydantic import BaseModel
+    uid = require_user_auth(request)
+    m = _main()
+    # v2.23.9 (AUDIT-47 51-a#8): بدنهٔ خراب/ناقص → 400 نه 500 (الگوی
+    # toggle_auto_renew) — این اندپوینت‌ها با curl قابل فراخوانی‌اند.
+    try:
+        req = await request.json()
+    except Exception:
+        raise HTTPException(400, "بدنهٔ درخواست باید JSON معتبر باشد")
+    missing = [k for k in ("tag", "chat_id", "text", "scheduled_at") if k not in req]
+    if missing:
+        raise HTTPException(400, f"فیلدهای الزام در بدنه نیست: {missing}")
+    # v2.14.2 (BUG-2w): مالکیت tag قبل از create چک شود — قبلاً req["tag"]
+    # بدون هیچ چکی به create_scheduled_message پاس می‌شد و هر دارنده‌ی
+    # لایسنس می‌توانست از سلف‌بات دیگران پیام زمان‌بندی‌شده بسازد
+    # (cross-tenant impersonation). الگوی چک مثل live-session (user_start_live_session).
+    cfg = m.load_config()
+    acc = cfg.get(req["tag"])
+    if not acc:
+        raise HTTPException(404, "اکانت پیدا نشد")
+    # v2.14.2 (P2-1 flag / §20.1): OWNER طبق قوانین هرگز بلاک نمی‌شود —
+    # درست مثل چکِ داخل main.create_scheduled_message/create_auto_reply.
+    if not (m.account_belongs_to(acc, req["tag"], uid) or m.is_owner_bypass(uid)):
+        raise HTTPException(403, "این اکانت متعلق به شما نیست")
+    result = m.create_scheduled_message(uid, req["tag"], req["chat_id"],
+                                          req["text"], req["scheduled_at"])
+    return result
+
+@app.delete("/api/user/scheduled-messages/{msg_id}")
+async def delete_sched_msg(msg_id: int, request: Request, _: None = Depends(require_user_csrf)):
+    """حذف پیام زمان‌بندی‌شده."""
+    uid = require_user_auth(request)
+    m = _main()
+    ok = m.delete_scheduled_message(msg_id, uid)
+    return {"ok": ok}
+
+@app.get("/api/user/auto-replies")
+async def list_auto_replies_api(request: Request):
+    """لیست auto-replies."""
+    uid = require_user_auth(request)
+    m = _main()
+    return {"replies": m.list_auto_replies(uid)}
+
+@app.post("/api/user/auto-replies")
+async def create_auto_reply_api(request: Request, _: None = Depends(require_user_csrf)):
+    """ساخت auto-reply."""
+    uid = require_user_auth(request)
+    m = _main()
+    # v2.23.9 (AUDIT-47 51-a#8): بدنهٔ خراب/ناقص → 400 نه 500.
+    try:
+        req = await request.json()
+    except Exception:
+        raise HTTPException(400, "بدنهٔ درخواست باید JSON معتبر باشد")
+    missing = [k for k in ("tag", "keyword", "reply") if k not in req]
+    if missing:
+        raise HTTPException(400, f"فیلدهای الزام در بدنه نیست: {missing}")
+    # v2.14.2 (BUG-2w): مالکیت tag قبل از create چک شود — مثل scheduled-messages.
+    cfg = m.load_config()
+    acc = cfg.get(req["tag"])
+    if not acc:
+        raise HTTPException(404, "اکانت پیدا نشد")
+    # v2.14.2 (P2-1 flag / §20.1): OWNER طبق قوانین هرگز بلاک نمی‌شود —
+    # درست مثل چکِ داخل main.create_scheduled_message/create_auto_reply.
+    if not (m.account_belongs_to(acc, req["tag"], uid) or m.is_owner_bypass(uid)):
+        raise HTTPException(403, "این اکانت متعلق به شما نیست")
+    return m.create_auto_reply(uid, req["tag"], req["keyword"], req["reply"])
+
+@app.delete("/api/user/auto-replies/{reply_id}")
+async def delete_auto_reply_api(reply_id: int, request: Request, _: None = Depends(require_user_csrf)):
+    """حذف auto-reply."""
+    uid = require_user_auth(request)
+    m = _main()
+    ok = m.delete_auto_reply(reply_id, uid)
+    return {"ok": ok}
+
+@app.get("/api/user/affiliate/stats")
+async def affiliate_stats_api(request: Request):
+    """آمار affiliate کاربر."""
+    uid = require_user_auth(request)
+    m = _main()
+    return m.affiliate_stats(uid)
+
+@app.get("/api/user/affiliate/commissions")
+async def affiliate_commissions_api(request: Request):
+    """لیست کمیسیون‌های affiliate."""
+    uid = require_user_auth(request)
+    m = _main()
+    return {"commissions": m.list_affiliate_commissions(uid)}
 
 # ─── End Phase 5 ────────────────────────────────────────────────────────
 
 
+# v2.10.2: Zibal gateway
+@app.post("/api/payment/zibal/create/{order_id}")
+async def zibal_create_payment(order_id: int, request: Request,
+                               _: None = Depends(require_user_csrf)):
+    uid = require_user_auth(request)
+    raise HTTPException(400, "پرداخت فقط با ارز دیجیتال (تتر) انجام می‌شود.")
+    m = _main()
+    order = m.get_order(order_id)
+    if not order or order["user_id"] != uid:
+        raise HTTPException(404, "فاکتور پیدا نشد")
+    if order["status"] != "pending":
+        raise HTTPException(400, "قابل پرداخت نیست")
+    import os as _os
+    panel_url = (_os.environ.get("PANEL_URL") or "").strip().rstrip("/")
+    cb = f"{panel_url}/api/payment/zibal/callback" if panel_url else str(request.url_for("zibal_callback"))
+    result = await asyncio.to_thread(m.create_zibal_payment, order_id, cb)
+    # v2.23.9 (AUDIT-47 51-b#3): مثل زرین‌پال — شبکهٔ blocking خارج از loop.
+    if result.get("ok"):
+        return {"ok": True, "url": result["url"]}
+    # v2.14.2 (BUG-23w): جزئیات استثنا/پاسخ خام درگاه به detail نچکه
+    raise HTTPException(400, _safe_gateway_error(result.get("error", "zibal_failed"), "zibal_create"))
+
+@app.get("/api/payment/zibal/callback")
+async def zibal_callback(request: Request, trackId: str = "", status: str = ""):
+    m = _main()
+    if status not in ("1", "100"):
+        # v2.12.9 (QA-USER): صفحه‌ی فارسی HTML به‌جای JSON خام
+        return _payment_failed_html("پرداخت لغو شد یا ناموفق بود.")
+    with m._conn() as c:
+        row = c.execute("SELECT * FROM orders WHERE txid = ?", (trackId,)).fetchone()
+    if not row:
+        return _payment_failed_html("سفارش پیدا نشد. لطفاً با پشتیبانی تماس بگیرید.")
+    order = dict(row)
+    amount = int(order["amount_toman"])
+    verify_result = await asyncio.to_thread(m.verify_zibal_payment, trackId, amount)
+    # v2.23.9 (AUDIT-47 51-b#3): مثل زرین‌پال — شبکهٔ blocking خارج از loop.
+    if verify_result.get("ok"):
+        with m._conn_immediate() as c:
+            cur = c.execute(
+                "UPDATE orders SET status = 'paid', pay_method = 'zibal', paid_at = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (m._now(), order["id"]),
+            )
+            if cur.rowcount == 0:
+                # v2.23.2 (AUDIT-45/② — MED): همان فیکس زرین‌پال — پولِ
+                # قبض‌شده در درگاه نباید گم شود؛ به کیف پول واریز می‌شود.
+                _cred = m.credit_gateway_capture(
+                    int(order["user_id"]), amount, "zibal",
+                    tx_ref=str(trackId or ""),
+                )
+                if _cred.get("ok"):
+                    try:
+                        await m._notify_user_async(int(order["user_id"]),
+                            f"💳 این فاکتور قبلاً پرداخت شده بود، ولی پرداخت دوم شما از درگاه دریافت شد.\n\n"
+                            f"💰 {m.fa_digits(amount)} تومان به کیف پول شما واریز شد "
+                            f"(کد پیگیری: {verify_result.get('ref_id', '-')}).\n"
+                            f"موجودی برای تمدید/خرید بعدی قابل استفاده است.")
+                    except Exception as _e:
+                        print(f"⚠️ [zibal_callback] overpay notify failed: {_e}", flush=True)
+                    return _payment_overpay_credited_html(
+                        amount, str(verify_result.get("ref_id", "-")))
+                return _payment_already_processed_html()
+        plan_name = order["plan"]
+        pricing = m.get_pricing(plan_name)
+        days = int(pricing["duration_days"] or 30) if pricing else 30
+        if plan_name == getattr(m, "DEDICATED_BOT_PLAN", "ربات اختصاصی"):
+            m.log_action(order["user_id"], "dedicated_bot_paid_gateway", f"order={order['id']}")
+        else:
+            # v2.23.9 (AUDIT-47 51-a#6): تحویلِ جبران‌پذیر — همان فیکسِ
+            # زرین‌پال؛ tx_ref همان trackId است تا re-callback دوباره واریز
+            # نکند (credit_gateway_capture روی ref اتمیک است).
+            try:
+                m.create_subscription(order["user_id"], plan_name, days)
+            except Exception as _se:
+                print(f"⚠️ [zibal_callback] create_subscription failed: {_se}", flush=True)
+                _cred = m.credit_gateway_capture(
+                    int(order["user_id"]), amount, "zibal",
+                    tx_ref=str(trackId or ""),
+                )
+                try:
+                    await m._notify_user_async(int(order["user_id"]),
+                        "✅ پرداخت شما دریافت شد ولی فعال‌سازیِ خودکارِ اشتراک موقتاً ناموفق بود.\n\n"
+                        f"💰 {m.fa_digits(amount)} تومان به کیف پول شما واریز شد "
+                        f"(کد پیگیری: {verify_result.get('ref_id', '-')}) — می‌توانید همین "
+                        "مبلغ را برای فعال‌سازی/تمدید از کیف پول خرج کنید. از دردسر "
+                        "واقع‌آمده پوزش می‌خواهیم.")
+                except Exception as _ne:
+                    print(f"⚠️ [zibal_callback] subfail notify failed: {_ne}", flush=True)
+                return _payment_success_html(verify_result.get("ref_id", "-"))
+        # v2.17.0: اگر فاکتورِ دسته‌جمعی بود، لایسنس‌های اعضا را بساز/بفرست
+        try:
+            m.maybe_fulfill_group_order(order_id=order["id"])
+        except Exception as _ge:
+            print(f"⚠️ [zibal_callback] group fulfill failed: {_ge}")
+        # v2.12.9 (QA-USER): تاییدِ تلگرامیِ فارسی به کاربر
+        try:
+            plan_label = pricing.get("label") if pricing else plan_name
+            await m._notify_user_async(int(order["user_id"]),
+                f"✅ پرداخت شما با موفقیت ثبت شد!\n\n"
+                f"🧾 پلن: {plan_label or plan_name}\n"
+                f"📅 مدت: {days} روز\n"
+                f"💳 روش: Zibal\n"
+                f"🔢 کد پیگیری: {verify_result.get('ref_id', '-')}\n\n"
+                f"اشتراک شما فعال شد. لطفاً در ربات دوباره /start بزنید.")
+        except Exception as _e:
+            print(f"⚠️ [zibal_callback] notify user failed: {_e}", flush=True)
+        return _payment_success_html(verify_result.get("ref_id", "-"))
+    # v2.14.2 (BUG-23w): متن استثنای verify به صفحه‌ی HTML کاربر نچکه
+    return _payment_failed_html(_safe_gateway_error(verify_result.get("error", "verify_failed"), "zibal_callback"))
+
 # ─── v2.8.5: Account Settings + Chat API ─────────────────────────────
 # این endpoint‌ها به Telethon client زنده نیاز دارند — فقط وقتی کار می‌کنند
 # که web_panel در همین پروسه‌ی selfbot اجرا شود (embed mode).
+
+class AccountSettingsUpdate(BaseModel):
+    phone: Optional[str] = None
+    api_id: Optional[int] = None
+    api_hash: Optional[str] = None
+    proxy: Optional[dict] = None
+    disabled: Optional[bool] = None
+
+class SendMessageRequest(BaseModel):
+    text: str
+
+def _get_live_client(request: Request, tag: str = None):
+    """گرفتن Telethon client زنده برای tag فعال (یا tag داده‌شده)."""
+    uid = require_user_auth(request)
+    token = request.cookies.get("cianet_user_session")
+    if not token or token not in _user_sessions:
+        raise HTTPException(401, "Session نامعتبر")
+    s = _user_sessions[token]
+    active_tag = tag or s.get("active_tag")
+    if not active_tag:
+        raise HTTPException(400, "هیچ اکانتی در live session انتخاب نشده — اول /api/user/live-session را POST کن")
+    m = _main()
+    cfg = m.load_config()
+    acc = cfg.get(active_tag)
+    if not acc:
+        raise HTTPException(404, "اکانت پیدا نشد")
+    if not m.account_belongs_to(acc, active_tag, uid):
+        raise HTTPException(403, "این اکانت متعلق به شما نیست")
+    entry = getattr(m, "ACCOUNTS", {}).get(active_tag)
+    if entry is None:
+        raise HTTPException(503, "اکانت در حال حاضر متصل نیست — صبر کن یا /start بزن")
+    # v2.23.8 (AUDIT-47 51-a#1): الگوی درست entry.bot.client است (همان admin.py
+    # و core.py) — قبلاً getattr(entry,"client") روی RunningAccount وجود ندارد
+    # و به SelfBot-wrapper می‌افتاد که is_connected ندارد → هر ۵ اندپوینتِ
+    # live-session از v2.8.5 همیشه ۵۰۳ می‌داد.
+    bot = getattr(entry, "bot", None)
+    client = getattr(bot, "client", None) if bot is not None else None
+    # v2.23.8: is_connected متد است نه صفت — getattr بدونِ فراخوانی همیشه
+    # truthy بود و کلاینتِ قطع‌شده را «وصل» می‌داد؛ فراخوانی با fallback.
+    if client is None or not getattr(client, "is_connected", lambda: False)():
+        raise HTTPException(503, "اکانت هنوز وصل نشده — صبر کن")
+    return uid, active_tag, acc, client
+
+@app.get("/api/user/account/settings")
+async def user_get_account_settings(request: Request):
+    """نمایش تنظیمات اکانت فعال در live session."""
+    uid, tag, acc, client = _get_live_client(request)
+    # اطلاعات از config.json + اطلاعات زنده از Telethon
+    info = {
+        "tag": tag,
+        "phone": acc.get("phone"),
+        "proxy": ({k: v for k, v in (acc.get("proxy") or {}).items() if k not in ("password", "pass", "secret")} if isinstance(acc.get("proxy"), dict) else None),
+        "disabled": bool(acc.get("disabled")),
+        "tg_user_id": acc.get("tg_user_id"),
+        "tg_username": acc.get("tg_username"),
+    }
+    # اطلاعات زنده از Telethon
+    try:
+        me = await client.get_me()
+        info["live_name"] = getattr(me, "first_name", None)
+        info["live_last_name"] = getattr(me, "last_name", None)
+        info["live_username"] = getattr(me, "username", None)
+        info["live_phone"] = getattr(me, "phone", None)
+        info["live_photo"] = bool(getattr(me, "photo", None))
+    except Exception as e:
+        # v2.14.2 (BUG-23w / §20.5): استثنای Telethon (ممکن است شامل شماره‌ی
+        # تلفن/entity باشد) به کلاینت نشت نکند — فقط لاگ سرور + پیام عمومی.
+        print(f"❌ [user_get_account_settings] live info error: {type(e).__name__}: {e}")
+        info["live_error"] = "خطا در دریافت اطلاعات زنده — با پشتیبانی تماس بگیرید."
+    return info
+
+@app.patch("/api/user/account/settings")
+async def user_update_account_settings(req: AccountSettingsUpdate, request: Request,
+                                       _: None = Depends(require_user_csrf)):
+    """به‌روزرسانی تنظیمات اکانت فعال در live session."""
+    uid, tag, acc, client = _get_live_client(request)
+    m = _main()
+    cfg = m.load_config()
+    if tag not in cfg:
+        raise HTTPException(404, "اکانت در config نیست")
+    changes = []
+    if req.phone is not None:
+        cfg[tag]["phone"] = req.phone
+        changes.append("phone")
+    if req.api_id is not None:
+        cfg[tag]["api_id"] = req.api_id
+        changes.append("api_id")
+    if req.api_hash is not None:
+        cfg[tag]["api_hash"] = req.api_hash
+        changes.append("api_hash")
+    if req.proxy is not None:
+        # اعتبارسنجی فرمت پروکسی
+        p = req.proxy
+        if not isinstance(p, dict):
+            raise HTTPException(400, "proxy باید dict باشد")
+        # v2.23.9 (AUDIT-47 51-a#5): dict خالی یعنی «حذف پروکسی» — قبلاً
+        # گزینهٔ «بدون پروکسی» فرانت‌اند null می‌فرستاد و req.proxy is None
+        # یعنی شاخه اصلاً اجرا نمی‌شد (عمل بی‌اثر).
+        if not p:
+            if "proxy" in cfg[tag]:
+                cfg[tag].pop("proxy", None)
+                changes.append("proxy")
+        else:
+            # v2.23.9 (AUDIT-47 51-a#5): secret (mtproto) هم کلیدِ مجاز است و
+            # ورودی با موجود merge می‌شود — قبلاً کل dict جایگزین می‌شد و چون GET
+            # رمز/secret را استریپ می‌کند (ضد-نشت M-16)، فرانت‌اند مقدار خالی
+            # می‌فرستاد → رمزِ ذخیره‌شده بی‌صدا پاک می‌شد؛ پروکسی mtproto هم به
+            # socks5 بازنویسی می‌شد.
+            valid_keys = {"proxy_type", "addr", "port", "rdns", "username", "password", "secret"}
+            invalid = set(p.keys()) - valid_keys
+            if invalid:
+                raise HTTPException(400, f"کلیدهای نامعتبر در proxy: {invalid}. کلیدهای مجاز: {valid_keys}")
+            if p.get("addr") and not m._is_safe_proxy_host(str(p.get("addr"))):
+                raise HTTPException(400, "آدرس پروکسی نامعتبر است (IP داخلی/محلی مجاز نیست)")
+            _pt = str(p.get("proxy_type") or "").strip().lower()
+            if _pt and _pt not in ("socks5", "socks4", "http", "mtproto"):
+                raise HTTPException(400, "نوع پروکسی نامعتبر است (socks5/socks4/http/mtproto)")
+            if p.get("port") is not None:
+                # v2.23.9 (AUDIT-47 51-a#9): بازهٔ ۱-۶۵۵۳۵ — مثل مسیر ادمین.
+                try:
+                    _port = int(p["port"])
+                except (TypeError, ValueError):
+                    raise HTTPException(400, "پورت پروکسی باید عدد باشد")
+                if not (1 <= _port <= 65535):
+                    raise HTTPException(400, "پورت پروکسی باید بین ۱ و ۶۵۵۳۵ باشد")
+            existing_proxy = cfg[tag].get("proxy") if isinstance(cfg[tag].get("proxy"), dict) else {}
+            merged = dict(existing_proxy)
+            for _k, _v in p.items():
+                if _k in ("password", "secret"):
+                    # خالی/None یعنی «تغییر ندادم» (GET استریپ می‌کند؛ فرانت‌اند
+                    # هرگز echo-back ندارد) — مقدارِ موجود حفظ می‌شود.
+                    if isinstance(_v, str) and _v.strip():
+                        merged[_k] = _v
+                else:
+                    merged[_k] = _v
+            cfg[tag]["proxy"] = merged
+            changes.append("proxy")
+    if req.disabled is not None:
+        cfg[tag]["disabled"] = req.disabled
+        changes.append("disabled")
+    if not changes:
+        return {"ok": True, "changes": []}
+    m.save_config(cfg)
+    return {"ok": True, "changes": changes, "note": "برای اعمال تغییرات proxy/api_id، restart سرویس لازم است"}
+
+@app.get("/api/user/chats")
+async def user_list_chats(request: Request, limit: int = 50):
+    """لیست چت‌های اخیر اکانت فعال."""
+    uid, tag, acc, client = _get_live_client(request)
+    # PATCH (v2.14.2 BUG-28w): clamp limit [1, 200]
+    limit = max(1, min(int(limit), 200))
+    chats = []
+    try:
+        async for dialog in client.iter_dialogs(limit=limit):
+            entity = dialog.entity
+            chat_type = "private"
+            if hasattr(entity, "megagroup") and entity.megagroup:
+                chat_type = "channel"
+            elif hasattr(entity, "broadcast") and entity.broadcast:
+                chat_type = "channel"
+            elif hasattr(entity, "is_group") and entity.is_group:
+                chat_type = "group"
+            name = getattr(entity, "title", None) or getattr(entity, "first_name", "?")
+            username = getattr(entity, "username", None)
+            chats.append({
+                "id": dialog.id,
+                "name": name,
+                "username": username,
+                "type": chat_type,
+                "last_message_date": dialog.date.isoformat() if dialog.date else None,
+                "unread": dialog.unread_count or 0,
+            })
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details to client.
+        print(f"❌ [endpoint] Get chats error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطا در گرفتن چت‌ها — با پشتیبانی تماس بگیرید.")
+    return {"chats": chats, "count": len(chats)}
+
+@app.get("/api/user/chats/{chat_id}/messages")
+async def user_get_messages(chat_id: int, request: Request, limit: int = 50):
+    """پیام‌های یک چت."""
+    uid, tag, acc, client = _get_live_client(request)
+    # PATCH (v2.14.2 BUG-28w): clamp limit [1, 200]
+    limit = max(1, min(int(limit), 200))
+    messages = []
+    try:
+        entity = await client.get_entity(chat_id)
+        async for msg in client.iter_messages(entity, limit=limit):
+            sender_name = "?"
+            if msg.sender:
+                sender_name = getattr(msg.sender, "first_name", None) or getattr(msg.sender, "title", None) or "?"
+            messages.append({
+                "id": msg.id,
+                "text": msg.text or "",
+                "date": msg.date.isoformat() if msg.date else None,
+                "sender_id": msg.sender_id,
+                "sender_name": sender_name,
+                "out": bool(msg.out),
+            })
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details to client.
+        print(f"❌ [endpoint] Get messages error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطا در دریافت پیام‌ها — با پشتیبانی تماس بگیرید.")
+    # برعکس کن — قدیمی‌ها اول
+    messages.reverse()
+    return {"chat_id": chat_id, "messages": messages}
+
+@app.post("/api/user/chats/{chat_id}/send")
+async def user_send_message(chat_id: int, req: SendMessageRequest, request: Request,
+                            _: None = Depends(require_user_csrf)):
+    """ارسال پیام به یک چت."""
+    uid, tag, acc, client = _get_live_client(request)
+    if not req.text or not req.text.strip():
+        raise HTTPException(400, "متن پیام خالی است")
+    try:
+        entity = await client.get_entity(chat_id)
+        result = await client.send_message(entity, req.text)
+        return {"ok": True, "message_id": result.id, "date": result.date.isoformat() if result.date else None}
+    except Exception as e:
+        # v2.13.0 (DEBUG-2 EXC-LEAK): don't leak exception details to client.
+        print(f"❌ [endpoint] Send message error: {type(e).__name__}: {e}")
+        raise HTTPException(500, "خطا در ارسال پیام — با پشتیبانی تماس بگیرید.")
 
 
 # ─── v2.8.4: Live Session API — user picks a selfbot & enters "control mode" ───
@@ -335,14 +3427,113 @@ import html as _html_module
 # بزنه تا وارد «حالت کنترل» بشه — بدون نیاز به کد تلگرام یا لایسنس دوباره.
 # این یه session موقت می‌سازه که فقط برای همون اکانت اجرا می‌شه.
 
+class LiveSessionRequest(BaseModel):
+    tag: str  # selfbot tag (e.g. "8102")
+
+@app.get("/api/user/accounts")
+async def user_list_accounts(request: Request):
+    """لیست اکانت‌های self کاربر (همون لیستی که در پنل ادمین تلگرام می‌بینه)."""
+    uid = require_user_auth(request)
+    m = _main()
+    cfg = m.load_config()
+    mine = m.accounts_of_user(cfg, uid)
+    items = []
+    for tag, acc in mine.items():
+        if not isinstance(acc, dict):
+            continue
+        state, note = "unknown", ""
+        # وضعیت اکانت از ACCOUNTS runtime
+        entry = getattr(m, "ACCOUNTS", {}).get(tag)
+        if entry is not None:
+            try:
+                me = getattr(entry.bot, "my_id", None)
+                if me:
+                    state = "ready"
+                    note = f"متصل — {me}"
+                else:
+                    state = "starting"
+                    note = "در حال راه‌اندازی..."
+            except Exception:
+                state = "unknown"
+        else:
+            if acc.get("disabled"):
+                state = "stopped"
+                note = "متوقف"
+            else:
+                state = "pending"
+                note = "در انتظار"
+        items.append({
+            "tag": tag,
+            "tg_user_id": acc.get("tg_user_id"),
+            "name": acc.get("first_name") or acc.get("name") or "—",
+            "phone": (acc.get("phone") or "")[:6] + "…",  # ماسک شده
+            "state": state,
+            "note": note,
+            "disabled": bool(acc.get("disabled")),
+        })
+    return {"items": items, "count": len(items)}
+
+@app.post("/api/user/live-session")
+async def user_start_live_session(req: LiveSessionRequest, request: Request,
+                                  _: None = Depends(require_user_csrf)):
+    """شروع live session — کاربر اکانت خودش رو انتخاب می‌کنه و وارد می‌شه."""
+    uid = require_user_auth(request)
+    m = _main()
+    cfg = m.load_config()
+    acc = cfg.get(req.tag)
+    if not acc:
+        raise HTTPException(404, "اکانت پیدا نشد")
+    if not m.account_belongs_to(acc, req.tag, uid):
+        raise HTTPException(403, "این اکانت متعلق به شما نیست")
+    # session فعلی رو update کن تا tag رو هم نگه داره
+    token = request.cookies.get("cianet_user_session")
+    if not token or token not in _user_sessions:
+        raise HTTPException(401, "Session نامعتبر")
+    _user_sessions[token]["active_tag"] = req.tag
+    _user_sessions[token]["live_started_at"] = time.time()
+    return {"ok": True, "tag": req.tag}
+
+@app.get("/api/user/live-session")
+async def user_get_live_session(request: Request):
+    """اطلاعات اکانت فعال در live session."""
+    uid = require_user_auth(request)
+    token = request.cookies.get("cianet_user_session")
+    if not token or token not in _user_sessions:
+        raise HTTPException(401, "Session نامعتبر")
+    s = _user_sessions[token]
+    if "active_tag" not in s:
+        raise HTTPException(404, "هیچ اکانتی در live session انتخاب نشده")
+    tag = s["active_tag"]
+    m = _main()
+    cfg = m.load_config()
+    acc = cfg.get(tag)
+    if not acc:
+        raise HTTPException(404, "اکانت پیدا نشد")
+    return {
+        "tag": tag,
+        "tg_user_id": acc.get("tg_user_id"),
+        "name": acc.get("first_name") or acc.get("name") or "—",
+        "username": acc.get("username"),
+        "phone": (acc.get("phone") or "")[:6] + "…",
+        "disabled": bool(acc.get("disabled")),
+        "live_started_at": s.get("live_started_at", 0),
+    }
+
+@app.post("/api/user/live-session/stop")
+async def user_stop_live_session(request: Request, _: None = Depends(require_user_csrf)):
+    """خروج از live session (ولی لاگین باقی می‌مونه)."""
+    uid = require_user_auth(request)
+    token = request.cookies.get("cianet_user_session")
+    if token and token in _user_sessions:
+        _user_sessions[token].pop("active_tag", None)
+        _user_sessions[token].pop("live_started_at", None)
+    return {"ok": True}
 
 # ══════════════════════════════════════════════════════════════════
 # Mini App API — /api/miniapp/* (CiaNet Self v2, plan §1/§5/§6/§10/§14/§16)
 # Backend only. Auth: Telegram initData (header X-Telegram-Init-Data,
-# validated against BOTH existing bot tokens from core — ADMIN_BOT_TOKEN
-# and HELPER_BOT_TOKEN, never hardcoded — because the Mini App may be
-# opened from the main bot or the support/helper bot and Telegram signs
-# initData with that bot's token), falling back to the existing
+# validated against the existing ADMIN_BOT_TOKEN value from core —
+# never hardcoded, never a new env name), falling back to the existing
 # user session cookie, then the admin session cookie (so the Mini App
 # also works when opened from the panel). No existing route is changed.
 # ══════════════════════════════════════════════════════════════════
@@ -363,171 +3554,19 @@ def _miniapp_db_path() -> str:
     return str(SAAS_DB)
 
 
-_MINIAPP_SELF_CONTROL_PREFIXES = (
-    "/api/miniapp/clock", "/api/miniapp/chats", "/api/miniapp/accounts",
-    "/api/miniapp/format-mode", "/api/miniapp/translate-settings",
-    "/api/miniapp/copy", "/api/miniapp/delete-my",
-    "/api/miniapp/deleted-cleanup", "/api/miniapp/inactive-cleanup",
-    "/api/miniapp/tracker", "/api/miniapp/self-features",
-    "/api/miniapp/presence", "/api/miniapp/reply-texts",
-    "/api/miniapp/kw-reply", "/api/miniapp/scheduled",
-    "/api/miniapp/story-save", "/api/miniapp/group-stats",
-    "/api/miniapp/group-admins",
-    "/api/miniapp/settings-backup", "/api/miniapp/offline-reply",
-    "/api/miniapp/keyword-alerts", "/api/miniapp/self-toggle",
-    "/api/miniapp/profile", "/api/miniapp/connection-mode",
-    "/api/miniapp/sessions",
-    "/api/miniapp/p2/translate", "/api/miniapp/p2/voice",
-    "/api/miniapp/p2/download", "/api/miniapp/p2/afk",
-    "/api/miniapp/p2/auto-replies", "/api/miniapp/p2/secretary",
-    "/api/miniapp/p2/group-settings", "/api/miniapp/p2/auto-forward",
-    "/api/miniapp/p2/reminders", "/api/miniapp/p2/2fa",
-    "/api/miniapp/p2/sessions", "/api/miniapp/p2/friends",
-    "/api/miniapp/p2/enemies", "/api/miniapp/p2/enemy-reply",
-    "/api/miniapp/p2/stats", "/api/miniapp/p2/tags",
-    "/api/miniapp/p2/keyword-alerts",
-    # Panel-locked account features (helper panel + main-bot menu lock
-    # these until activation; Mini App must lock the same set — wallet,
-    # tickets, market, help, redeem, license activation and self-login
-    # stay open so an inactive user can subscribe/support/activate).
-    "/api/miniapp/tabchi",
-    "/api/miniapp/p2/giveaway", "/api/miniapp/p2/wheel",
-    "/api/miniapp/p2/reseller", "/api/miniapp/p2/weekly-report",
-    "/api/miniapp/p2/xp", "/api/miniapp/p2/leaderboard",
-    # Parity pass 2: reporter + own dedicated bot + reseller dashboard
-    # are panel-locked account features. Group-subscription purchase
-    # stays OPEN (like wallet) — its buyers have no subscription yet.
-    "/api/miniapp/reporter", "/api/miniapp/dedicated-bot",
-    "/api/miniapp/reseller-dashboard",
-)
-
-
-def _miniapp_path_needs_activation(path: str, method: str = "GET") -> bool:
-    # Reading the connection mode must work while locked (official
-    # mode is exactly the locked state); changing it needs activation.
-    if path == "/api/miniapp/connection-mode":
-        return (method or "GET").upper() != "GET"
-    return any(path == p or path.startswith(p + "/")
-               for p in _MINIAPP_SELF_CONTROL_PREFIXES)
-
-
-def _env_file_values(names) -> dict:
-    """Read ONLY the named keys from the known config files, live.
-
-    The panel (uvicorn) service may start without EnvironmentFile, or
-    with stale values, while the bots get their tokens from the config
-    file the owner actually filled in (project/.env, /etc/cianet.env,
-    /etc/selfbot.env, project/cianet.env — and project/.env.example,
-    which on the owner's server holds his real config; it is only
-    READ here, never modified). Without this, Mini App initData was
-    validated against empty/stale tokens and every entry failed with
-    «initData نامعتبر است» even though the bots worked.
-    Values are returned to the caller only — never logged/returned.
-    """
-    wanted = set(names)
-    found = {}
-    for cand in (_PROJECT_DIR / ".env", Path("/etc/cianet.env"),
-                 Path("/etc/selfbot.env"), _PROJECT_DIR / "cianet.env",
-                 _PROJECT_DIR / ".env.example"):
-        try:
-            if not cand.is_file():
-                continue
-            for line in cand.read_text(encoding="utf-8",
-                                       errors="ignore").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, _, val = line.partition("=")
-                key = key.strip()
-                if key.startswith("export "):
-                    key = key[7:].strip()
-                if key in wanted and key not in found:
-                    val = val.strip().strip('"').strip("'")
-                    if val:
-                        found[key] = val
-        except Exception:
-            pass
-    return found
-
-
-def _miniapp_bot_tokens(m) -> list:
-    """Both bot tokens from every live source (module, env, files)."""
-    tokens = []
-    file_vals = _env_file_values(("ADMIN_BOT_TOKEN", "HELPER_BOT_TOKEN"))
-    for _name in ("ADMIN_BOT_TOKEN", "HELPER_BOT_TOKEN"):
-        for _val in (getattr(m, _name, ""), os.environ.get(_name, ""),
-                     file_vals.get(_name, "")):
-            _val = (_val or "").strip()
-            if _val and _val not in tokens:
-                tokens.append(_val)
-    return tokens
-
-
-def _miniapp_admin_ids(m) -> set:
-    """Admin/owner Telegram IDs for the Mini App, read LIVE.
-
-    ADMIN_ID (env) is the admin: when that user enters the Mini App
-    they get the full «پنل ادمین»; everyone else sees no trace of it.
-    Read dynamically (os.environ first, then the module value captured
-    at import, then the project/.env files) because the panel service
-    may start before/without EnvironmentFile — a stale import-time
-    ADMIN_ID=0 silently hid the admin panel from the real admin.
-    Only the two ID keys are read from env files, never secrets.
-    """
-    ids = set()
-    def _add(raw):
-        for part in str(raw or "").replace(";", ",").split(","):
-            part = part.strip().strip('"').strip("'")
-            if part.isdigit() and int(part) > 0:
-                ids.add(int(part))
-    import os as _os
-    _add(_os.environ.get("ADMIN_ID"))
-    _add(_os.environ.get("OWNER_IDS"))
-    _add(getattr(m, "ADMIN_ID", 0))
-    _add(getattr(m, "OWNER_ID", 0))
-    for _oid in (getattr(m, "OWNER_IDS", set()) or set()):
-        _add(_oid)
-    # Always merge the env files too: a non-empty OWNER_IDS (env or
-    # module) must not hide an ADMIN_ID that only exists in .env —
-    # that hid «پنل ادمین» from the real admin while other owners
-    # were recognised. Only the two ID keys are read, never secrets.
-    for cand in (_PROJECT_DIR / ".env", Path("/etc/cianet.env"),
-                 Path("/etc/selfbot.env"), _PROJECT_DIR / "cianet.env",
-                 _PROJECT_DIR / ".env.example"):
-        try:
-            if not cand.is_file():
-                continue
-            for line in cand.read_text(encoding="utf-8",
-                                       errors="ignore").splitlines():
-                line = line.strip()
-                if line.startswith(("ADMIN_ID=", "OWNER_IDS=")):
-                    _add(line.split("=", 1)[1])
-        except Exception:
-            pass
-    return ids
-
-
 def _miniapp_auth(request: Request) -> dict:
     """Validate the Mini App caller.
 
-    Only the X-Telegram-Init-Data header (Telegram identity, no
-    password, no cookies). Returns
-    {"user_id", "user", "role", "is_admin", "auth_via"}.
-    Raises 401 without valid initData.
+    Order: (1) X-Telegram-Init-Data header, (2) existing user session
+    cookie (cianet_user_session), (3) existing admin session cookie.
+    Returns {"user_id", "user", "role", "is_admin", "auth_via"}.
+    Raises 401 when none of the three authenticates.
     """
     m = _main()
     init_data = request.headers.get("x-telegram-init-data") or ""
     if init_data:
-        # Telegram signs initData with the token of the bot the Mini
-        # App was opened from. Users open it from the support/helper
-        # bot too, so BOTH tokens must validate — checking only the
-        # admin token made every helper-bot entry fail with
-        # "initData نامعتبر است" and the UI showed fake data.
-        # Tokens also read live from the config files: the panel
-        # service may lack EnvironmentFile / hold stale values while
-        # the bots run on the owner's filled-in config file.
-        _tokens = _miniapp_bot_tokens(m)
-        user = _miniapp_api().validate_init_data(init_data, _tokens)
+        bot_token = getattr(m, "ADMIN_BOT_TOKEN", "") or ""
+        user = _miniapp_api().validate_init_data(init_data, bot_token)
         if user is None:
             raise HTTPException(401, "initData نامعتبر است")
         uid = int(user["id"])
@@ -538,30 +3577,31 @@ def _miniapp_auth(request: Request) -> dict:
         except Exception:
             pass
         role = m.get_role(uid, m.OWNER_ID)
-        # ADMIN_ID env = admin/owner of the Mini App (full panel);
-        # DB ADMIN role also counts. Normal users: is_admin False and
-        # the UI renders no admin option at all.
-        admin_ids = _miniapp_admin_ids(m)
-        is_owner = str(role).lower() == "owner" or uid in admin_ids
-        is_admin = bool(is_owner
-                        or str(role).lower() in ("admin", "owner"))
-        # Activation gate (server-side, admin exempt): self-control
-        # endpoints stay locked until the self is activated, even if
-        # a stale/forged client calls them directly. Wallet, tickets,
-        # market, help, redeem and self-login stay open so an inactive
-        # user can subscribe, get support and activate.
-        _path = getattr(getattr(request, "url", None), "path", "") or ""
-        if not is_admin and _miniapp_path_needs_activation(
-                    _path, getattr(request, "method", "GET")) \
-                and not _miniapp_self_logged_in(uid):
-            raise HTTPException(
-                403, "سلف هنوز فعال نیست — اول سلف را فعال کن")
+        admin_id = getattr(m, "ADMIN_ID", 0) or 0
+        is_admin = role in ("admin", "owner", "OWNER", "ADMIN") or (admin_id and uid == admin_id)
         return {"user_id": uid, "user": user, "role": role,
-                "is_admin": bool(is_admin), "is_owner": bool(is_owner),
-                "auth_via": "init_data"}
+                "is_admin": bool(is_admin), "auth_via": "init_data"}
+    uid = _get_user_id_from_session(request)
+    if uid is not None:
+        try:
+            u = m.get_user(uid) or {}
+        except Exception:
+            u = {}
+        user = {"id": uid, "username": u.get("username"),
+                "first_name": u.get("first_name")}
+        role = m.get_role(uid, m.OWNER_ID)
+        admin_id = getattr(m, "ADMIN_ID", 0) or 0
+        is_admin = role in ("admin", "owner", "OWNER", "ADMIN") or (admin_id and uid == admin_id)
+        return {"user_id": uid, "user": user, "role": role,
+                "is_admin": bool(is_admin), "auth_via": "user_session"}
+    if _valid_session(request):
+        admin_id = getattr(m, "ADMIN_ID", 0) or getattr(m, "OWNER_ID", 0)
+        uid = int(admin_id) if admin_id else 0
+        return {"user_id": uid, "user": {"id": uid, "first_name": "Admin"},
+                "role": "OWNER", "is_admin": True, "auth_via": "admin_session"}
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Mini App auth required — initData لازم است",
+        detail="Mini App auth required — initData یا session لازم است",
     )
 
 
@@ -570,17 +3610,11 @@ def _miniapp_require_admin(ctx: dict) -> None:
         raise HTTPException(403, "فقط ادمین")
 
 
-def _miniapp_require_owner(ctx: dict) -> None:
-    """OWNER-only parity with bot: backup/restore, update/version and
-    sensitive-permission management are never available to ADMIN."""
-    if not ctx.get("is_owner"):
-        raise HTTPException(403, "فقط مالک سیستم (OWNER)")
-
-
 def _miniapp_live_client(uid: int):
     """Live Telethon client for one of the user's selfbots.
 
-    Keyed by the Mini App identity (initData).
+    Same pattern as _get_live_client, but keyed by the Mini App
+    identity (initData/session) instead of the live-session cookie.
     Returns (tag, acc, client). Raises 404 (no selfbot) or 503
     (selfbot not connected).
     """
@@ -628,7 +3662,7 @@ def _miniapp_self_state(uid: int) -> dict:
     reports a live runtime when this process can see one.
     """
     state = {"self_has_account": False, "self_logged_in": False,
-             "self_running": False, "self_enabled": False}
+             "self_running": False}
     try:
         m = _main()
         cfg = m.load_config()
@@ -636,41 +3670,17 @@ def _miniapp_self_state(uid: int) -> dict:
         for tag, acc in mine.items():
             if not isinstance(acc, dict):
                 continue
-            state["self_has_account"] = True
-            # Shared on/off truth is bot_states["enabled"] — the exact
-            # key the dot command (.سلف روشن/خاموش), the bot panel
-            # toggle and the Mini App self-toggle all write. The live
-            # registry is empty in the panel service, so deriving the
-            # Mini App switch from self_running showed OFF after a
-            # dot/panel turn-on.
-            _enabled_known = False
             try:
-                _st = m.get_all_state(tag) or {}
-                if _st.get("enabled") is not None:
-                    state["self_enabled"] = bool(_st.get("enabled"))
-                    _enabled_known = True
+                if not m.account_belongs_to(acc, tag, uid):
+                    continue
             except Exception:
-                pass
+                continue
+            state["self_has_account"] = True
+            state["self_logged_in"] = True
             entry = getattr(m, "ACCOUNTS", {}).get(tag)
             bot = getattr(entry, "bot", None) if entry is not None else None
             if bot is not None and getattr(bot, "my_id", None):
                 state["self_running"] = True
-                if not _enabled_known and \
-                        getattr(bot, "enabled", None) is not None:
-                    state["self_enabled"] = bool(bot.enabled)
-        # Fail-closed on official mode (inside self_is_activated).
-        # ONE shared truth with the bot (config ownership incl. legacy
-        # user_id/string ids + durable DB activation record + official
-        # mode lock). Previously this re-implemented ownership strictly,
-        # so a bot-activated user showed "سلف فعال نیست" in Mini App.
-        from cianet.self_login import self_is_activated
-        state["self_logged_in"] = self_is_activated(
-            cfg, uid, _miniapp_db_path())
-        if state["self_logged_in"]:
-            state["self_has_account"] = True
-        else:
-            state["self_running"] = False
-            state["self_enabled"] = False
     except Exception:
         pass
     return state
@@ -702,35 +3712,14 @@ def _miniapp_me_payload(uid: int, ctx: dict) -> dict:
     except Exception:
         n_bots = 0
     tg_user = ctx.get("user") or {}
-    # Real Telegram profile: initData identity wins over stale DB rows;
-    # bio/phone/photo come from tg_user_profiles (synced from Telegram
-    # itself — phone only when Telegram provided it, else None).
-    try:
-        prof = _miniapp_api().get_tg_profile(_miniapp_db_path(), uid) or {}
-    except Exception:
-        prof = {}
-    photo_url = tg_user.get("photo_url") or prof.get("photo_url")
     return {
         "user_id": uid,
-        "username": tg_user.get("username") or u.get("username") or prof.get("username"),
-        "first_name": tg_user.get("first_name") or u.get("first_name") or prof.get("first_name"),
-        "last_name": tg_user.get("last_name") or prof.get("last_name"),
-        "photo_url": photo_url,
-        "bio": prof.get("bio"),
-        "phone": prof.get("phone"),  # None -> hidden
-        "profile": {
-            "user_id": uid,
-            "username": tg_user.get("username") or prof.get("username"),
-            "first_name": tg_user.get("first_name") or prof.get("first_name"),
-            "last_name": tg_user.get("last_name") or prof.get("last_name"),
-            "photo_url": photo_url, "bio": prof.get("bio"),
-            "phone": prof.get("phone"),
-            "is_premium": bool(tg_user.get("is_premium") or prof.get("is_premium")),
-        },
-        "is_premium": bool(tg_user.get("is_premium") or prof.get("is_premium")),
+        "username": u.get("username") or tg_user.get("username"),
+        "first_name": u.get("first_name") or tg_user.get("first_name"),
+        "last_name": tg_user.get("last_name"),
+        "is_premium": bool(tg_user.get("is_premium")),
         "role": ctx.get("role"),
         "is_admin": bool(ctx.get("is_admin")),
-        "is_owner": bool(ctx.get("is_owner")),
         **_miniapp_self_state(uid),
         "subscription": {
             "active": bool(sub and sub.get("status") == "active"),
@@ -739,9 +3728,6 @@ def _miniapp_me_payload(uid: int, ctx: dict) -> dict:
         },
         "wallet_balance": balance,
         "n_selfbots": n_bots,
-        "ui_lang": _miniapp_api().get_ui_lang(_miniapp_db_path(), uid),
-        "connection_mode": _miniapp_api().get_connection_mode(
-            _miniapp_db_path(), uid),
     }
 
 
@@ -817,10 +3803,6 @@ class MiniappSendRequest(BaseModel):
 
 class SelfLoginPhoneRequest(BaseModel):
     phone: str
-    country_iso: Optional[str] = None
-    country_dial: Optional[str] = None
-    national: Optional[str] = None
-    confirm_replace: bool = False
 
 
 class SelfLoginCodeRequest(BaseModel):
@@ -850,27 +3832,6 @@ async def miniapp_me(request: Request):
     subscription, wallet balance."""
     ctx = _miniapp_auth(request)
     return _miniapp_me_payload(ctx["user_id"], ctx)
-
-
-class MiniappUiLangRequest(BaseModel):
-    lang: str = "fa"
-
-
-@app.get("/api/miniapp/ui-lang")
-async def miniapp_ui_lang_get(request: Request):
-    """Shared UI language (Mini App + bot panel read the same row)."""
-    ctx = _miniapp_auth(request)
-    return {"lang": _miniapp_api().get_ui_lang(
-        _miniapp_db_path(), ctx["user_id"])}
-
-
-@app.post("/api/miniapp/ui-lang")
-async def miniapp_ui_lang_set(req: MiniappUiLangRequest, request: Request):
-    """Save the shared UI language; the bot panel picks it up too."""
-    ctx = _miniapp_auth(request)
-    lang = _miniapp_api().set_ui_lang(
-        _miniapp_db_path(), ctx["user_id"], req.lang)
-    return {"lang": lang}
 
 
 @app.get("/api/miniapp/help")
@@ -971,56 +3932,6 @@ def _clock_payload(bot) -> dict:
     return data
 
 
-def _miniapp_account_tag(uid: int):
-    """(tag, acc) of the user's registered self account, or (None, None).
-    Same config the bot service reads — one shared state."""
-    m = _main()
-    cfg = m.load_config()
-    for tag, acc in m.accounts_of_user(cfg, uid).items():
-        if isinstance(acc, dict):
-            try:
-                if m.account_belongs_to(acc, tag, uid):
-                    return tag, acc
-            except Exception:
-                continue
-    return None, None
-
-
-def _clock_state_payload(uid: int) -> dict:
-    """Clock settings from the shared bot_states store (the exact state
-    the selfbot loads/syncs), for when panel and selfbot are separate
-    services and no live bot object exists in this process."""
-    m = _main()
-    tag, _acc = _miniapp_account_tag(uid)
-    st = {}
-    if tag:
-        try:
-            st = m.get_all_state(tag) or {}
-        except Exception:
-            st = {}
-    base = m.normalize_clock_base(st.get("clock_base", "tehran"))
-    return {
-        "self_logged_in": bool(tag),
-        "clock_on": bool(st.get("time_enabled", False)),
-        "bio_clock_on": bool(st.get("bio_enabled", False)),
-        "base": base, "base_label": m.CLOCK_BASES[base]["label_fa"],
-        "timezone": m.CLOCK_BASES[base]["tz"],
-        "hour12": bool(st.get("clock_hour12", False)),
-        "font": st.get("current_font", "bold"),
-        "separator": st.get("clock_separator", ":"),
-        "show_date": bool(st.get("clock_show_date", False)),
-        "base_name": st.get("base_name", "") or "",
-        "base_bio": st.get("base_bio", "") or "",
-        "preview": "",
-        "bases": [{"key": k, "label": v["label_fa"], "timezone": v["tz"]}
-                  for k, v in m.CLOCK_BASES.items()],
-        "fonts": [{"key": k, "label": m.FONT_FA.get(k, k),
-                   "sample": m.apply_font("12:34", k)}
-                  for k in m.FONT_CHOICES],
-        "separators": list(m.CLOCK_SEPARATORS),
-    }
-
-
 @app.get("/api/miniapp/clock")
 async def miniapp_clock_get(request: Request):
     """Full clock settings: name/bio on-off, Afghanistan/Iran base,
@@ -1031,10 +3942,6 @@ async def miniapp_clock_get(request: Request):
     try:
         _tag, _acc, bot = _miniapp_live_bot(uid)
     except HTTPException:
-        # Separate services: read the shared persisted state instead of
-        # pretending the self is not activated.
-        if _miniapp_self_logged_in(uid):
-            return _clock_state_payload(uid)
         m = _main()
         return {"self_logged_in": False, "clock_on": False,
                 "bio_clock_on": False, "base": "tehran",
@@ -1049,30 +3956,7 @@ async def miniapp_clock_get(request: Request):
                            "sample": m.apply_font("12:34", k)}
                           for k in m.FONT_CHOICES],
                 "separators": list(m.CLOCK_SEPARATORS)}
-    # bot_states is the shared truth (dot command / bot panel write
-    # it directly; the live bot syncs from it within seconds). Overlay
-    # it on the live payload so a just-flipped panel/dot toggle is
-    # not shown stale in the Mini App.
-    payload = _clock_payload(bot)
-    try:
-        _m = _main()
-        _raw = _m.get_all_state(_tag) or {}
-        _shared = _clock_state_payload(uid)
-        for _raw_key, _k in (("time_enabled", "clock_on"),
-                             ("bio_enabled", "bio_clock_on"),
-                             ("clock_base", "base"),
-                             ("clock_hour12", "hour12"),
-                             ("current_font", "font"),
-                             ("clock_separator", "separator"),
-                             ("clock_show_date", "show_date")):
-            if _raw.get(_raw_key) is not None and _k in _shared:
-                payload[_k] = _shared[_k]
-        if _raw.get("clock_base") is not None:
-            payload["base_label"] = _shared["base_label"]
-            payload["timezone"] = _shared["timezone"]
-    except Exception:
-        pass
-    return payload
+    return _clock_payload(bot)
 
 
 @app.post("/api/miniapp/clock")
@@ -1085,43 +3969,8 @@ async def miniapp_clock_set(request: Request, body: ClockSettingsRequest):
     refreshes name/bio immediately."""
     ctx = _miniapp_auth(request)
     uid = ctx["user_id"]
+    _tag, _acc, bot = _miniapp_live_bot(uid)
     m = _main()
-    try:
-        _tag, _acc, bot = _miniapp_live_bot(uid)
-    except HTTPException:
-        # Separate services: persist into the shared bot_states store;
-        # the running selfbot syncs it within seconds (presence loop),
-        # exactly like a dot command. No fake success without an account.
-        tag, _acc2 = _miniapp_account_tag(uid)
-        if not tag:
-            raise HTTPException(
-                503, "سلفی برای شما فعال نشده است — اول شماره را بفرست و فعالش کن")
-        if body.font is not None and body.font not in m.FONT_CHOICES:
-            raise HTTPException(400, "فونت ساعت نامعتبر است")
-        if body.separator is not None and body.separator not in m.CLOCK_SEPARATORS:
-            raise HTTPException(400, "جداکننده ساعت نامعتبر است")
-        writes = {}
-        if body.base is not None:
-            writes["clock_base"] = m.normalize_clock_base(body.base)
-        if body.hour12 is not None:
-            writes["clock_hour12"] = bool(body.hour12)
-        if body.font is not None:
-            writes["current_font"] = body.font
-        if body.separator is not None:
-            writes["clock_separator"] = body.separator
-        if body.show_date is not None:
-            writes["clock_show_date"] = bool(body.show_date)
-        if body.base_name is not None:
-            writes["base_name"] = body.base_name.strip()[:64]
-        if body.base_bio is not None:
-            writes["base_bio"] = body.base_bio.strip()[:70]
-        if body.bio_enabled is not None:
-            writes["bio_enabled"] = bool(body.bio_enabled)
-        if body.enabled is not None:
-            writes["time_enabled"] = bool(body.enabled)
-        for k, v in writes.items():
-            m.set_state(tag, k, v)
-        return _clock_state_payload(uid)
     turning_on = bool(body.enabled) or bool(body.bio_enabled)
     if turning_on and not getattr(bot, "enabled", False):
         raise HTTPException(
@@ -1755,7 +4604,6 @@ class MiniappAdminSettingsRequest(BaseModel):
     trial_enabled: Optional[bool] = None
     trial_days: Optional[int] = None
     group_sub_enabled: Optional[bool] = None
-    group_discount_percent: Optional[int] = None
     required_chat_add: Optional[str] = None
     required_chat_remove: Optional[str] = None
 
@@ -1778,11 +4626,6 @@ async def miniapp_admin_settings_set(req: MiniappAdminSettingsRequest,
     if req.group_sub_enabled is not None:
         m.set_setting(m.GROUP_SUB_SETTING_KEY,
                       "1" if req.group_sub_enabled else "0", actor_id=actor)
-    if req.group_discount_percent is not None:
-        if not (0 <= int(req.group_discount_percent) <= 50):
-            raise HTTPException(400, "درصد تخفیف دسته‌جمعی باید ۰ تا ۵۰ باشد.")
-        m.set_setting(m.GROUP_DISCOUNT_SETTING_KEY,
-                      str(int(req.group_discount_percent)), actor_id=actor)
     if req.required_chat_add:
         uname = req.required_chat_add.strip().lstrip("@")
         chats = m.get_required_chats()
@@ -1920,15 +4763,14 @@ async def miniapp_send_message(chat_id: int, req: MiniappSendRequest, request: R
     text = _html.escape(req.text)
     parse_mode = None
     # §32: no explicit format → the user's global persistent mode applies.
-    _api = _miniapp_api()
-    _effective = ([req.format] if req.format
-                  else _api.get_format_modes(_miniapp_db_path(), uid))
-    if _effective:
-        if req.format and not _api.normalize_format_mode(req.format):
+    _effective_format = req.format or _miniapp_api().get_format_mode(
+        _miniapp_db_path(), uid)
+    if _effective_format:
+        tags = _MINIAPP_FORMAT_TAGS.get(
+            str(_effective_format).strip().lower())
+        if not tags:
             raise HTTPException(400, "قالب نامعتبر است")
-        # req.text already escaped above; wrap_format_html escapes, so
-        # pass the raw text to avoid double-escaping.
-        text = _api.wrap_format_html(req.text, _effective)
+        text = f"{tags[0]}{text}{tags[1]}"
         parse_mode = "HTML"
     try:
         entity = await client.get_entity(chat_id)
@@ -1967,18 +4809,6 @@ async def miniapp_weather_search(request: Request, q: str = ""):
     return {"ok": True, "results": _miniapp_api().search_cities(q)}
 
 
-@app.get("/api/miniapp/hafez")
-async def miniapp_hafez(request: Request):
-    """فال حافظ: چند API رایگان با fallback زنجیره‌ای + غزل محلی.
-
-    هرگز خطا نمی‌دهد؛ خروجی {ok, title, ghazal_no, verses,
-    interpretation, source} است و کارت عکس در خود مینی‌اپ ساخته می‌شود.
-    """
-    _ctx = _miniapp_auth(request)
-    from cianet.hafez import fetch_fal
-    return await asyncio.to_thread(fetch_fal)
-
-
 @app.get("/api/miniapp/converter")
 async def miniapp_converter(request: Request):
     """Currency converter snapshot (plan §31): USD/AFN/Toman rates +
@@ -2005,22 +4835,18 @@ async def miniapp_convert(request: Request, amount: float = 1,
 
 
 class MiniappFormatModeRequest(BaseModel):
-    mode: Optional[str] = None  # legacy single mode; null clears all
-    modes: Optional[list] = None  # independent switches (preferred)
-    toggle: Optional[str] = None  # toggle one format independently
+    mode: Optional[str] = None  # bold|italic|underline|strike|mono|quote|spoiler|null=off
 
 
 @app.get("/api/miniapp/format-mode")
 async def miniapp_format_mode_get(request: Request):
-    """Independent global format switches (plan §32): each of the seven
-    formats has its own on/off and applies to all outgoing selfbot
-    messages in groups/channels/PV until turned off."""
+    """Global persistent message-format mode (plan §32): applies to all
+    outgoing selfbot messages in groups/channels/PV until turned off."""
     ctx = _miniapp_auth(request)
     api = _miniapp_api()
-    modes = api.get_format_modes(_miniapp_db_path(), ctx["user_id"])
-    return {"ok": True, "modes": modes,
-            "mode": modes[0] if modes else None,
-            "modes_fa": [api.FORMAT_MODE_FA[m] for m in modes]}
+    mode = api.get_format_mode(_miniapp_db_path(), ctx["user_id"])
+    return {"ok": True, "mode": mode,
+            "mode_fa": api.FORMAT_MODE_FA.get(mode) if mode else None}
 
 
 @app.post("/api/miniapp/format-mode")
@@ -2028,21 +4854,11 @@ async def miniapp_format_mode_set(req: MiniappFormatModeRequest,
                                   request: Request):
     ctx = _miniapp_auth(request)
     api = _miniapp_api()
-    db = _miniapp_db_path()
-    if req.toggle is not None:
-        if not api.normalize_format_mode(req.toggle):
-            raise HTTPException(400, "قالب نامعتبر است")
-        modes = api.toggle_format_mode(db, ctx["user_id"], req.toggle)
-    elif req.modes is not None:
-        modes = api.set_format_modes(db, ctx["user_id"], req.modes)
-    else:
-        if req.mode and not api.normalize_format_mode(req.mode):
-            raise HTTPException(400, "قالب نامعتبر است")
-        api.set_format_mode(db, ctx["user_id"], req.mode)
-        modes = api.get_format_modes(db, ctx["user_id"])
-    return {"ok": True, "modes": modes,
-            "mode": modes[0] if modes else None,
-            "modes_fa": [api.FORMAT_MODE_FA[m] for m in modes]}
+    if req.mode and not api.normalize_format_mode(req.mode):
+        raise HTTPException(400, "قالب نامعتبر است")
+    mode = api.set_format_mode(_miniapp_db_path(), ctx["user_id"], req.mode)
+    return {"ok": True, "mode": mode,
+            "mode_fa": api.FORMAT_MODE_FA.get(mode) if mode else None}
 
 
 class MiniappTranslateRequest(BaseModel):
@@ -2134,76 +4950,6 @@ async def miniapp_delete_my_enqueue(req: MiniappDeleteMyRequest,
                        "در آن چت حذف می‌کند."}
 
 
-class MiniappCleanupRequest(BaseModel):
-    action: str                      # scan | run
-    scan_id: Optional[int] = None    # run: اسکن تاییدشده
-
-
-@app.get("/api/miniapp/deleted-cleanup")
-async def miniapp_deleted_cleanup_list(request: Request):
-    ctx = _miniapp_auth(request)
-    return {"ok": True, "items": _miniapp_api().list_cleanup_requests(
-        _miniapp_db_path(), ctx["user_id"])}
-
-
-@app.post("/api/miniapp/deleted-cleanup")
-async def miniapp_deleted_cleanup_enqueue(req: MiniappCleanupRequest,
-                                          request: Request):
-    """Deleted-account cleanup: scan first (count + preview list),
-    delete only after the user confirms that exact preview."""
-    ctx = _miniapp_auth(request)
-    try:
-        item = _miniapp_api().enqueue_cleanup_request(
-            _miniapp_db_path(), ctx["user_id"], req.action, req.scan_id)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    return {"ok": True, "item": item,
-            "note_fa": ("اسکن ثبت شد؛ سلف خودت حساب‌های حذف‌شده را "
-                        "پیدا می‌کند." if req.action == "scan" else
-                        "حذف ثبت شد؛ فقط همان فهرست تاییدشده پاک "
-                        "می‌شود. حذف برگشت ندارد.")}
-
-
-class MiniappInactiveCleanupRequest(BaseModel):
-    kind: str                        # channel | group
-    action: str                      # scan | run
-    scan_id: Optional[int] = None    # run: اسکن تاییدشده
-    days: Optional[int] = 60         # پیش‌فرض ۲ ماه
-
-
-@app.get("/api/miniapp/inactive-cleanup")
-async def miniapp_inactive_cleanup_list(request: Request,
-                                        kind: Optional[str] = None):
-    ctx = _miniapp_auth(request)
-    try:
-        items = _miniapp_api().list_inactive_requests(
-            _miniapp_db_path(), ctx["user_id"], kind=kind)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    return {"ok": True, "items": items}
-
-
-@app.post("/api/miniapp/inactive-cleanup")
-async def miniapp_inactive_cleanup_enqueue(
-        req: MiniappInactiveCleanupRequest, request: Request):
-    """Inactive channel/group cleanup (default 2 months): scan first
-    (preview with last activity), leave only after the user confirms
-    that exact preview. Irreversible."""
-    ctx = _miniapp_auth(request)
-    try:
-        item = _miniapp_api().enqueue_inactive_request(
-            _miniapp_db_path(), ctx["user_id"], req.kind, req.action,
-            req.scan_id, req.days)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    noun = "کانال" if req.kind == "channel" else "گروه"
-    return {"ok": True, "item": item,
-            "note_fa": (f"اسکن ثبت شد؛ سلف خودت {noun}های بی‌فعالیت "
-                        "را پیدا می‌کند." if req.action == "scan" else
-                        f"خروج ثبت شد؛ فقط از همان فهرست تاییدشده "
-                        f"{noun}ها خارج می‌شوی. برگشت ندارد.")}
-
-
 class MiniappTrackerRequest(BaseModel):
     enabled: bool
 
@@ -2230,76 +4976,6 @@ async def miniapp_tracker_clear(request: Request):
     ctx = _miniapp_auth(request)
     _miniapp_api().clear_tracker_log(_miniapp_db_path(), ctx["user_id"])
     return {"ok": True, "log": []}
-
-
-# ─── تاگل‌های ساده‌ی سلف: تیک خودکار، سکوت، محافظت ورود ──────────
-# همان bot_states به‌ازای tag که دستور نقطه‌دار و پنل ربات می‌نویسند؛
-# سلف زنده (حتی در سرویس جدا) هر ۵ ثانیه از همان‌جا همگام می‌شود.
-_SELF_FEATURE_KEYS = ("auto_read_pv", "auto_read_group",
-                      "auto_read_channel", "silence_all",
-                      "login_code_guard")
-
-
-class MiniappSelfFeaturesRequest(BaseModel):
-    auto_read_pv: Optional[bool] = None
-    auto_read_group: Optional[bool] = None
-    auto_read_channel: Optional[bool] = None
-    silence_all: Optional[bool] = None
-    login_code_guard: Optional[bool] = None
-
-
-def _self_features_payload(uid: int) -> dict:
-    m = _main()
-    tag, _acc = _miniapp_account_tag(uid)
-    st = {}
-    if tag:
-        try:
-            st = m.get_all_state(tag) or {}
-        except Exception:
-            st = {}
-    # bot_states ملاک مشترک است (دکمه پنل/دستور نقطه‌دار مستقیم
-    # همان را می‌نویسند و سلف زنده ظرف چند ثانیه همگام می‌شود)؛
-    # مقدار نمونه‌ی زنده فقط وقتی کلید در state نیست خوانده می‌شود،
-    # وگرنه تاگل تازه‌ی پنل در مینی‌اپ کهنه دیده می‌شد.
-    try:
-        _t, _a, bot = _miniapp_live_bot(uid)
-        for k in _SELF_FEATURE_KEYS:
-            if st.get(k) is None:
-                st[k] = bool(getattr(bot, k, False))
-    except Exception:
-        pass
-    return {"ok": True, "self_logged_in": bool(tag),
-            "enabled": bool(st.get("enabled", False)),
-            **{k: bool(st.get(k, False)) for k in _SELF_FEATURE_KEYS}}
-
-
-@app.get("/api/miniapp/self-features")
-async def miniapp_self_features_get(request: Request):
-    ctx = _miniapp_auth(request)
-    return _self_features_payload(int(ctx["user_id"]))
-
-
-@app.post("/api/miniapp/self-features")
-async def miniapp_self_features_set(req: MiniappSelfFeaturesRequest,
-                                    request: Request):
-    ctx = _miniapp_auth(request)
-    uid = int(ctx["user_id"])
-    m = _main()
-    tag, _acc = _miniapp_account_tag(uid)
-    if not tag:
-        raise HTTPException(
-            503, "سلفی برای شما فعال نشده است — اول شماره را بفرست و فعالش کن")
-    writes = {k: bool(getattr(req, k)) for k in _SELF_FEATURE_KEYS
-              if getattr(req, k) is not None}
-    for k, v in writes.items():
-        m.set_state(tag, k, v)
-    try:
-        _t, _a, bot = _miniapp_live_bot(uid)
-        for k, v in writes.items():
-            setattr(bot, k, v)
-    except Exception:
-        pass  # سرویس جدا: سلف ظرف چند ثانیه از bot_states همگام می‌شود
-    return _self_features_payload(uid)
 
 
 class MiniappPresenceRequest(BaseModel):
@@ -2337,44 +5013,15 @@ class MiniappReplyTextDeleteRequest(BaseModel):
     id: int
 
 
-class MiniappReplyTextEditRequest(BaseModel):
-    kind: str
-    id: int
-    text: str
-
-
 @app.get("/api/miniapp/reply-texts")
-async def miniapp_reply_texts_list(request: Request, kind: str = ""):
+async def miniapp_reply_texts_list(request: Request, kind: str = "enemy"):
     ctx = _miniapp_auth(request)
     api = _miniapp_api()
     try:
-        if kind:
-            items = api.list_reply_texts(
-                _miniapp_db_path(), ctx["user_id"], kind)
-            return {"ok": True, "kind": kind, "items": items}
-        return {"ok": True,
-                "enemy": api.list_reply_texts(
-                    _miniapp_db_path(), ctx["user_id"], "enemy"),
-                "friend": api.list_reply_texts(
-                    _miniapp_db_path(), ctx["user_id"], "friend")}
+        items = api.list_reply_texts(_miniapp_db_path(), ctx["user_id"], kind)
     except ValueError as e:
         raise HTTPException(400, str(e))
-
-
-@app.post("/api/miniapp/reply-texts/edit")
-async def miniapp_reply_texts_edit(req: MiniappReplyTextEditRequest,
-                                   request: Request):
-    ctx = _miniapp_auth(request)
-    api = _miniapp_api()
-    try:
-        item = api.edit_reply_text(
-            _miniapp_db_path(), ctx["user_id"], req.kind, req.text,
-            text_id=req.id)
-        items = api.list_reply_texts(
-            _miniapp_db_path(), ctx["user_id"], req.kind)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    return {"ok": True, "item": item, "items": items}
+    return {"ok": True, "kind": kind, "items": items}
 
 
 @app.post("/api/miniapp/reply-texts")
@@ -2457,22 +5104,6 @@ async def miniapp_kw_reply_add(req: MiniappKwRuleRequest,
     ctx = _miniapp_auth(request)
     uf = _user_features()
     item = _uf_call(uf.kw_add_rule, ctx["user_id"], req.keyword, req.reply)
-    return {"ok": True, "item": item,
-            "items": uf.kw_list_rules(_miniapp_db_path(), ctx["user_id"])}
-
-
-class MiniappKwEditRequest(BaseModel):
-    id: int
-    reply: str
-    keyword: Optional[str] = None
-
-
-@app.post("/api/miniapp/kw-reply/edit")
-async def miniapp_kw_reply_edit(req: MiniappKwEditRequest, request: Request):
-    ctx = _miniapp_auth(request)
-    uf = _user_features()
-    item = _uf_call(uf.kw_edit_rule, ctx["user_id"], req.reply,
-                    rule_id=req.id, keyword=req.keyword)
     return {"ok": True, "item": item,
             "items": uf.kw_list_rules(_miniapp_db_path(), ctx["user_id"])}
 
@@ -2618,34 +5249,8 @@ async def miniapp_group_stats_enqueue(req: MiniappGroupStatsRequest,
                        "می‌شمارد و نتیجه این‌جا می‌آید."}
 
 
-class MiniappGroupAdminsRequest(BaseModel):
-    chat_ref: str
-
-
-@app.get("/api/miniapp/group-admins")
-async def miniapp_group_admins_list(request: Request):
-    ctx = _miniapp_auth(request)
-    return {"ok": True, "items": _user_features().gadm_list(
-        _miniapp_db_path(), ctx["user_id"])}
-
-
-@app.post("/api/miniapp/group-admins")
-async def miniapp_group_admins_enqueue(req: MiniappGroupAdminsRequest,
-                                       request: Request):
-    ctx = _miniapp_auth(request)
-    uf = _user_features()
-    item = _uf_call(uf.gadm_enqueue, ctx["user_id"], req.chat_ref)
-    return {"ok": True, "item": item,
-            "note_fa": "درخواست ثبت شد؛ مالک اول و بعد ادمین‌های گروه "
-                       "داخل پیوی ربات ارسال می‌شود و نتیجه این‌جا هم "
-                       "می‌آید."}
-
-
 class MiniappBackupSettingsRequest(BaseModel):
     enabled: Optional[bool] = None
-    # Legacy Mini App key for the same toggle; accepted as an alias
-    # so an older cached frontend cannot silently no-op the switch.
-    auto: Optional[bool] = None
     interval_hours: Optional[int] = None
 
 
@@ -2653,11 +5258,9 @@ class MiniappBackupSettingsRequest(BaseModel):
 async def miniapp_settings_backup_list(request: Request):
     ctx = _miniapp_auth(request)
     uf = _user_features()
-    _settings = uf.backup_get_settings(
-        _miniapp_db_path(), ctx["user_id"])
-    return {"ok": True, "settings": _settings,
-            "enabled": _settings["enabled"],
-            "auto": _settings["enabled"],
+    return {"ok": True,
+            "settings": uf.backup_get_settings(
+                _miniapp_db_path(), ctx["user_id"]),
             "items": uf.list_settings_backups(
                 _miniapp_db_path(), ctx["user_id"])}
 
@@ -2679,12 +5282,9 @@ async def miniapp_settings_backup_settings(
         req: MiniappBackupSettingsRequest, request: Request):
     ctx = _miniapp_auth(request)
     uf = _user_features()
-    _enabled = req.enabled if req.enabled is not None else req.auto
     settings = _uf_call(uf.backup_set_settings, ctx["user_id"],
-                        _enabled, req.interval_hours)
-    return {"ok": True, "settings": settings,
-            "enabled": settings["enabled"],
-            "auto": settings["enabled"]}
+                        req.enabled, req.interval_hours)
+    return {"ok": True, "settings": settings}
 
 
 @app.post("/api/miniapp/settings-backup/restore")
@@ -2712,10 +5312,9 @@ class MiniappOfflineTextRequest(BaseModel):
 async def miniapp_offline_reply_get(request: Request):
     ctx = _miniapp_auth(request)
     uf = _user_features()
-    settings = uf.offline_get_settings(
-        _miniapp_db_path(), ctx["user_id"])
-    return {"ok": True, "settings": settings,
-            "enabled": settings["enabled"],
+    return {"ok": True,
+            "settings": uf.offline_get_settings(
+                _miniapp_db_path(), ctx["user_id"]),
             "items": uf.offline_list_texts(
                 _miniapp_db_path(), ctx["user_id"])}
 
@@ -2743,23 +5342,6 @@ async def miniapp_offline_reply_add_text(
                 _miniapp_db_path(), ctx["user_id"])}
 
 
-class MiniappOfflineEditRequest(BaseModel):
-    id: int
-    text: str
-
-
-@app.post("/api/miniapp/offline-reply/texts/edit")
-async def miniapp_offline_reply_edit_text(req: MiniappOfflineEditRequest,
-                                          request: Request):
-    ctx = _miniapp_auth(request)
-    uf = _user_features()
-    item = _uf_call(uf.offline_edit_text, ctx["user_id"], req.text,
-                    text_id=req.id)
-    return {"ok": True, "item": item,
-            "items": uf.offline_list_texts(
-                _miniapp_db_path(), ctx["user_id"])}
-
-
 @app.post("/api/miniapp/offline-reply/texts/delete")
 async def miniapp_offline_reply_delete_text(req: MiniappIdRequest,
                                             request: Request):
@@ -2778,46 +5360,6 @@ async def miniapp_ip_test(request: Request):
     requesting user's own IP (trusted-proxy aware client IP)."""
     _ctx = _miniapp_auth(request)
     return _miniapp_api().fetch_ip_info(_get_client_ip(request))
-
-
-@app.get("/api/miniapp/speedtest/ping")
-async def miniapp_speedtest_ping(request: Request):
-    """Tiny ping target for the Mini App speed test."""
-    _ctx = _miniapp_auth(request)
-    return {"ok": True, "ts": int(time.time() * 1000)}
-
-
-@app.get("/api/miniapp/speedtest/download")
-async def miniapp_speedtest_download(request: Request,
-                                     bytes: int = 10000000):
-    """Incompressible payload so the Mini App can measure the user's
-    real download speed against this server (capped)."""
-    _ctx = _miniapp_auth(request)
-    import os as _os
-    from fastapi.responses import StreamingResponse as _SR
-    total = max(100_000, min(int(bytes or 0), 50_000_000))
-
-    def _gen():
-        left = total
-        while left > 0:
-            chunk = _os.urandom(min(262144, left))
-            left -= len(chunk)
-            yield chunk
-    return _SR(_gen(), media_type="application/octet-stream",
-               headers={"Content-Length": str(total),
-                        "Cache-Control": "no-store"})
-
-
-@app.post("/api/miniapp/speedtest/upload")
-async def miniapp_speedtest_upload(request: Request):
-    """Sink for the Mini App upload measurement (capped)."""
-    _ctx = _miniapp_auth(request)
-    total = 0
-    async for chunk in request.stream():
-        total += len(chunk)
-        if total > 50_000_000:
-            break
-    return {"ok": True, "bytes": total}
 
 
 @app.get("/api/miniapp/fiat")
@@ -2994,58 +5536,13 @@ async def miniapp_keyword_alerts_delete(request: Request, keyword: str):
     return {"ok": True, "keywords": saved}
 
 
-def _admin_dashboard_payload() -> dict:
-    """Admin dashboard counts from the SaaS DB + self-account config.
-
-    Replaces the removed old-panel /api/dashboard handler (calling it
-    raised NameError and 500'd the admin overview/stats endpoints).
-    Every count is best-effort: a missing table reads as 0, never 500.
-    """
-    def _count(sql, args=()):
-        try:
-            with sqlite3.connect(_miniapp_db_path()) as conn:
-                row = conn.execute(sql, args).fetchone()
-                return int(row[0] or 0) if row else 0
-        except Exception:
-            return 0
-
-    accounts_total = 0
-    try:
-        cfg = _main().load_config()
-        accounts_total = sum(1 for acc in cfg.values()
-                             if isinstance(acc, dict))
-    except Exception:
-        accounts_total = _count(
-            "SELECT COUNT(DISTINCT user_id) FROM subscriptions "
-            "WHERE status='active'")
-    return {
-        "users": {
-            "total": _count("SELECT COUNT(*) FROM users"),
-            "blocked": _count(
-                "SELECT COUNT(*) FROM users WHERE is_blocked=1"),
-        },
-        "accounts": {"total": accounts_total},
-        "finance": {
-            "mrr_toman": _count(
-                "SELECT COALESCE(SUM(amount),0) FROM payments "
-                "WHERE status='approved'"),
-            "transactions": _count("SELECT COUNT(*) FROM payments"),
-        },
-        "tickets": {
-            "open": _count(
-                "SELECT COUNT(*) FROM tickets "
-                "WHERE status NOT IN ('closed','resolved')"),
-            "total": _count("SELECT COUNT(*) FROM tickets"),
-        },
-    }
-
-
 @app.get("/api/miniapp/admin/overview")
 async def miniapp_admin_overview(request: Request):
-    """Admin dashboard counts (admin only)."""
+    """Admin dashboard counts (admin only) — reuses /api/dashboard."""
     ctx = _miniapp_auth(request)
     _miniapp_require_admin(ctx)
-    return {"ok": True, **_admin_dashboard_payload()}
+    payload = await dashboard(request)
+    return {"ok": True, **payload}
 
 
 # ─── Mini App: routes the frontend calls that were missing ──────────
@@ -3076,11 +5573,6 @@ async def miniapp_self_toggle(req: MiniappSelfToggleRequest, request: Request):
     SelfBot instance when present; otherwise 503 (not faked)."""
     ctx = _miniapp_auth(request)
     uid = ctx["user_id"]
-    if req.enabled and _miniapp_api().get_connection_mode(
-            _miniapp_db_path(), uid) == "official":
-        raise HTTPException(
-            409, "حالت API رسمی فعال است و سشن سلف قطع شده — برای روشن "
-                 "شدن سلف، دوباره با شماره لاگین کن (فعال‌سازی سلف).")
     m = _main()
     cfg = m.load_config()
     mine = m.accounts_of_user(cfg, uid)
@@ -3105,12 +5597,9 @@ async def miniapp_self_toggle(req: MiniappSelfToggleRequest, request: Request):
             raise HTTPException(500, "تغییر وضعیت سلف انجام نشد")
         return {"ok": True, "enabled": bool(req.enabled), "tag": tag}
     # Account exists in config but no live runtime in this process
-    # (panel and selfbot are separate services): only shared state
-    # is written here. The selfbot service owns the runtime — its
-    # presence loop applies the enabled flag within seconds, and
-    # its config watcher starts a stopped runtime. Starting a
-    # second runtime in the panel process collided on the session
-    # file when the selfbot service restarted.
+    # (panel and selfbot are separate services): turning ON starts it
+    # in the background and persists enabled=True so the selfbot
+    # service also resumes it; turning OFF just persists enabled=False.
     for tag, acc in mine.items():
         if not isinstance(acc, dict):
             continue
@@ -3126,18 +5615,20 @@ async def miniapp_self_toggle(req: MiniappSelfToggleRequest, request: Request):
         except Exception:
             pass
         if req.enabled:
-            # A stopped runtime is (re)started by the selfbot
-            # service watcher when the entry changes; touch
-            # activated_at so that change is visible cross-process.
-            try:
-                cfg2 = m.load_config()
-                if isinstance(cfg2.get(tag), dict):
-                    cfg2[tag]["disabled"] = False
-                    cfg2[tag].pop("disabled_reason", None)
-                    cfg2[tag]["activated_at"] = int(time.time())
-                    m.save_config(cfg2)
-            except Exception:
-                pass
+            ensure_started = getattr(m, "ensure_started", None)
+            if callable(ensure_started):
+                async def _start_bg(_tag=tag, _acc=dict(acc)):
+                    try:
+                        await ensure_started(
+                            _tag, _acc, caller="miniapp self-toggle",
+                            wait_seconds=40)
+                    except Exception as e:
+                        print(f"⚠️ [miniapp self-toggle] start failed: "
+                              f"{type(e).__name__}")
+                try:
+                    asyncio.create_task(_start_bg())
+                except Exception:
+                    pass
             return {"ok": True, "enabled": True, "tag": tag,
                     "self_started": "starting"}
         return {"ok": True, "enabled": False, "tag": tag}
@@ -3177,17 +5668,6 @@ class MiniappConnectionModeRequest(BaseModel):
     mode: str  # "official" | "unofficial"
 
 
-@app.get("/api/miniapp/connection-mode")
-async def miniapp_connection_mode_get(request: Request):
-    """Current shared connection mode (Mini App / panel / dot command
-    all read the same row)."""
-    ctx = _miniapp_auth(request)
-    mode = _miniapp_api().get_connection_mode(
-        _miniapp_db_path(), int(ctx["user_id"]))
-    return {"ok": True, "mode": mode,
-            "self_logged_in": _miniapp_self_logged_in(int(ctx["user_id"]))}
-
-
 @app.post("/api/miniapp/connection-mode")
 async def miniapp_connection_mode(req: MiniappConnectionModeRequest, request: Request):
     """Connection mode (plan §14). The choice is stored per user.
@@ -3202,12 +5682,17 @@ async def miniapp_connection_mode(req: MiniappConnectionModeRequest, request: Re
     if mode not in ("official", "unofficial"):
         raise HTTPException(400, "mode باید official یا unofficial باشد")
     try:
-        # Shared row: bot panel, dot command and the selfbot service
-        # (separate process) all read this same mode. In official mode
-        # the selfbot service logs its own session out within seconds
-        # even when this panel process has no live client.
-        _miniapp_api().set_connection_mode(
-            _miniapp_db_path(), int(ctx["user_id"]), mode)
+        with sqlite3.connect(_miniapp_db_path()) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS miniapp_settings "
+                "(user_id INTEGER, key TEXT, value TEXT, "
+                "PRIMARY KEY(user_id, key))")
+            conn.execute(
+                "INSERT INTO miniapp_settings (user_id, key, value) "
+                "VALUES (?, 'connection_mode', ?) "
+                "ON CONFLICT(user_id, key) DO UPDATE SET value=excluded.value",
+                (int(ctx["user_id"]), mode))
+            conn.commit()
     except Exception as e:
         print(f"❌ [miniapp connection-mode] DB error: {type(e).__name__}: {e}")
         raise HTTPException(500, "ذخیره نوع اتصال انجام نشد")
@@ -3224,15 +5709,8 @@ async def miniapp_connection_mode(req: MiniappConnectionModeRequest, request: Re
             from cianet.session_mode import terminate_self_sessions as _term
             _term_note = await _term(_client)
             _terminated = True
-            _stop = getattr(_main(), "ensure_stopped", None)
-            if callable(_stop):
-                try:
-                    asyncio.create_task(_stop(_tag, "official_mode.miniapp"))
-                except Exception:
-                    pass
         except HTTPException:
-            _term_note = ("سشن سلف توسط سرویس سلف‌بات ظرف چند ثانیه "
-                          "قطع می‌شود؛ زمان پاک شدن هشدار دست تلگرام است.")
+            _term_note = "سلف‌بات متصل نبود؛ اگر سشنی هست از صفحه اکانت‌ها قطعش کن."
         except Exception as _e:
             print(f"⚠️ [miniapp connection-mode] terminate failed: {type(_e).__name__}: {_e}")
             _term_note = "قطع سشن انجام نشد؛ از صفحه اکانت‌ها قطعش کن."
@@ -3240,18 +5718,11 @@ async def miniapp_connection_mode(req: MiniappConnectionModeRequest, request: Re
         "ok": True,
         "mode": mode,
         "session_terminated": _terminated,
-        "session_termination_required": False,
-        "session_termination_queued": mode == "official" and not _terminated,
+        "session_termination_required": mode == "official" and not _terminated,
         "note": (_term_note or
-                 ("حالت رسمی ثبت شد؛ سشن سلف قطع می‌شود و فقط ربات "
-                   "رسمی با Bot API می‌ماند. زمان پاک شدن هشدار "
-                   "کلاینت غیررسمی دست تلگرام است و فوری تضمین نمی‌شود.")
-                 if mode == "official" else
-                 ("حالت غیررسمی ثبت شد؛ سلف با Telethon وصل می‌ماند و "
-                  "تلگرام خودش هشدار کلاینت غیررسمی را نشان می‌دهد."
-                  if _miniapp_self_logged_in(int(ctx["user_id"])) else
-                  "حالت غیررسمی ثبت شد؛ برای وصل شدن سلف، آن را دوباره "
-                  "با شماره فعال کن تا هشدار غیررسمی تلگرام برگردد.")),
+                 ("برای حالت رسمی، سشن سلف باید از صفحه اکانت‌ها قطع شود؛ "
+                  "زمان پاک شدن هشدار تلگرام دست تلگرام است.")
+                 if mode == "official" else "سلف با Telethon وصل می‌ماند."),
     }
 
 
@@ -3292,12 +5763,7 @@ def _register_miniapp_phase2_routes():
         except Exception as _e:
             print(f"⚠️ [miniapp p2] ensure tables failed: {type(_e).__name__}: {_e}")
     except Exception as _e:
-        # Loud, not silent: without this module all /api/miniapp/p2/*
-        # routes 404. Full traceback so the server log shows the cause.
-        import traceback as _tb
-        print(f"❌ [miniapp p2] module not available: "
-              f"{type(_e).__name__}: {_e}")
-        _tb.print_exc()
+        print(f"⚠️ [miniapp p2] module not available: {type(_e).__name__}: {_e}")
         return
     for _rt in _p2api.PHASE2_ROUTES:
         def _make_handler(_route=_rt):
@@ -3312,15 +5778,6 @@ def _register_miniapp_phase2_routes():
                     _body = {}
                 if not isinstance(_body, dict):
                     _body = {}
-                # GET handlers (e.g. group-settings?chat_id=-100…)
-                # receive their parameters as query string; without
-                # this the Mini App could never load the saved
-                # anti-spam/anti-link state a dot command wrote.
-                try:
-                    for _qk, _qv in request.query_params.items():
-                        _body.setdefault(_qk, _qv)
-                except Exception:
-                    pass
                 try:
                     return _route["handler"](_miniapp_db_path(), int(ctx["user_id"]), _body)
                 except ValueError as _ve:
@@ -3340,281 +5797,13 @@ async def miniapp_admin_stats(request: Request):
     """Admin stats in the flat shape the Mini App expects."""
     ctx = _miniapp_auth(request)
     _miniapp_require_admin(ctx)
-    payload = _admin_dashboard_payload()
+    payload = await dashboard(request)
     return {
         "users": payload.get("users", {}).get("total", 0),
         "accounts": payload.get("accounts", {}).get("total", 0),
         "revenue": payload.get("finance", {}).get("mrr_toman", 0),
         "open_tickets": payload.get("tickets", {}).get("open", 0),
     }
-
-
-
-class MiniappAdminActionRequest(BaseModel):
-    action: str = ""
-    days: int = 30
-    user_id: int = 0
-    scope_type: str = ""
-    scope_id: str = ""
-    name: str = ""
-    file_base64: str = ""
-    password: str = ""
-    confirm: bool = False
-
-
-def _miniapp_bot_public(b: dict) -> dict:
-    """Dedicated-bot row for Mini App — token/bot_dir never leave server."""
-    m = _main()
-    pid = b.get("pid") or 0
-    try:
-        alive = bool(m._dedicated_bot_process_alive(pid)) if pid else False
-    except Exception:
-        alive = False
-    return {"id": b.get("id"), "owner_id": b.get("owner_id"),
-            "reseller_id": b.get("reseller_id"), "status": b.get("status"),
-            "alive": alive, "expire_date": b.get("expire_date"),
-            "created_at": b.get("created_at")}
-
-
-@app.get("/api/miniapp/admin/bots")
-async def miniapp_admin_bots(request: Request):
-    """Dedicated bots list — same list as bot admin tools (no tokens)."""
-    ctx = _miniapp_auth(request); _miniapp_require_admin(ctx)
-    m = _main()
-    try:
-        m.reap_dedicated_children()
-    except Exception:
-        pass
-    bots = [_miniapp_bot_public(b) for b in m.list_dedicated_bots(limit=100)]
-    return {"ok": True, "bots": bots, "count": len(bots)}
-
-
-@app.post("/api/miniapp/admin/bots/{bot_id}/action")
-async def miniapp_admin_bot_action(bot_id: int, req: MiniappAdminActionRequest,
-                                   request: Request):
-    """Toggle/extend/revoke/delete/health — bot-admin parity, admin+owner."""
-    ctx = _miniapp_auth(request); _miniapp_require_admin(ctx)
-    m = _main(); b = m.get_dedicated_bot(bot_id)
-    if not b:
-        raise HTTPException(404, "ربات اختصاصی پیدا نشد")
-    action = (req.action or "").strip().lower()
-    actor = int(ctx["user_id"])
-    if action == "health":
-        return {"ok": True, "bot": _miniapp_bot_public(b)}
-    if action == "extend":
-        days = max(1, min(3650, int(req.days or 30)))
-        from datetime import datetime, timedelta, timezone
-        base = datetime.now(timezone.utc)
-        try:
-            cur = m._parse_date(b["expire_date"]) if b.get("expire_date") else None
-            if cur and cur > base:
-                base = cur
-        except Exception:
-            pass
-        exp = m._format_date(base + timedelta(days=days))
-        m.update_dedicated_bot_status(bot_id, b["status"], expire_date=exp)
-        m.log_action(actor, "dedicated_bot_extended", f"bot#{bot_id} +{days}d miniapp")
-        return {"ok": True, "bot": _miniapp_bot_public(m.get_dedicated_bot(bot_id))}
-    if action in ("toggle", "revoke", "delete"):
-        pid = b.get("pid") or 0
-        try:
-            alive = bool(m._dedicated_bot_process_alive(pid)) if pid else False
-        except Exception:
-            alive = False
-        if action == "toggle" and b["status"] == "active" and alive:
-            await m._stop_process_by_pid(pid)
-            m.update_dedicated_bot_status(bot_id, "stopped")
-        elif action == "toggle":
-            if b["status"] not in ("stopped", "active"):
-                raise HTTPException(400, "این وضعیت اجازه اجرا نمی‌دهد")
-            bot_dir = await asyncio.to_thread(
-                m._spawn_dedicated_bot, bot_id, b["owner_id"], b["token"])
-            new_pid = m._read_pidfile(bot_dir)
-            m.update_dedicated_bot_status(bot_id, "active", bot_dir=bot_dir, pid=new_pid)
-        elif action == "revoke":
-            if alive:
-                await m._stop_process_by_pid(pid)
-            m.update_dedicated_bot_status(bot_id, "revoked")
-            try:
-                m.revoke_capability(b["owner_id"], m.CAP_ACCOUNT_SECURITY,
-                    scope_type=m.SCOPE_DEDICATED_BOT, scope_id=str(bot_id),
-                    revoked_by=actor)
-            except Exception:
-                pass
-        else:  # delete: only exact dedicated_bots/<id> dir
-            if alive:
-                await m._stop_process_by_pid(pid)
-            expected = os.path.join(m._project_dir(), "dedicated_bots", str(bot_id))
-            bot_dir = b.get("bot_dir")
-            if bot_dir and os.path.abspath(bot_dir) == expected and os.path.isdir(bot_dir):
-                shutil.rmtree(bot_dir, ignore_errors=True)
-            m.update_dedicated_bot_status(bot_id, "deleted")
-            try:
-                m.revoke_capability(b["owner_id"], m.CAP_ACCOUNT_SECURITY,
-                    scope_type=m.SCOPE_DEDICATED_BOT, scope_id=str(bot_id),
-                    revoked_by=actor)
-            except Exception:
-                pass
-        m.log_action(actor, f"dedicated_bot_{action}", f"bot#{bot_id} miniapp")
-        return {"ok": True, "bot": _miniapp_bot_public(m.get_dedicated_bot(bot_id))}
-    raise HTTPException(400, "اقدام نامعتبر است")
-
-
-@app.get("/api/miniapp/admin/update")
-async def miniapp_admin_update(request: Request):
-    """Update/version — OWNER only, same info as bot owner_update."""
-    ctx = _miniapp_auth(request); _miniapp_require_owner(ctx)
-    info = {}
-    try:
-        import cianet_updater as _upd
-        info = await asyncio.to_thread(_upd.get_version_info)
-    except Exception as e:
-        info = {"error": f"{type(e).__name__}: {e}"}
-    try:
-        _install, _vdir, versions = _miniapp_rollback_candidates()
-    except Exception:
-        versions = []
-    return {"ok": True, "version": "CiaNet Self ᵥ₁.₂", "info": info,
-            "auto_update": os.environ.get("CIANET_AUTO_UPDATE", "0") == "1",
-            "rollback_versions": versions}
-
-
-@app.post("/api/miniapp/admin/update")
-async def miniapp_admin_update_action(req: MiniappAdminActionRequest,
-                                      request: Request):
-    """Check / auto-update toggle / apply — OWNER only (bot parity)."""
-    ctx = _miniapp_auth(request); _miniapp_require_owner(ctx)
-    action = (req.action or "").strip().lower()
-    if action == "check":
-        return await miniapp_admin_update(request)
-    if action == "auto_toggle":
-        new = "0" if os.environ.get("CIANET_AUTO_UPDATE", "0") == "1" else "1"
-        os.environ["CIANET_AUTO_UPDATE"] = new
-        # Persist like bot toggle: env file next to project / /etc.
-        for cand in ("/etc/cianet.env", "/etc/selfbot.env",
-                     str(_PROJECT_DIR / ".env")):
-            if os.path.exists(cand):
-                try:
-                    txt = Path(cand).read_text(encoding="utf-8")
-                    if re.search(r"^CIANET_AUTO_UPDATE=", txt, re.M):
-                        txt = re.sub(r"^CIANET_AUTO_UPDATE=.*$",
-                                     f"CIANET_AUTO_UPDATE={new}", txt, flags=re.M)
-                    else:
-                        txt = txt.rstrip() + f"\nCIANET_AUTO_UPDATE={new}\n"
-                    Path(cand).write_text(txt, encoding="utf-8")
-                except Exception:
-                    pass
-                break
-        return {"ok": True, "auto_update": new == "1"}
-    if action == "rollback":
-        if not req.confirm:
-            raise HTTPException(400, "برای rollback تایید لازم است")
-        return await _miniapp_rollback_apply(
-            (req.name or "").strip(), int(ctx["user_id"]))
-    if action == "apply":
-        if not req.confirm:
-            raise HTTPException(400, "برای اعمال آپدیت تایید لازم است")
-        try:
-            import cianet_updater as _upd
-            ok, msg = await asyncio.to_thread(_upd.apply_update)
-        except Exception as e:
-            ok, msg = False, f"{type(e).__name__}: {e}"
-        return {"ok": bool(ok), "message": str(msg)}
-    raise HTTPException(400, "اقدام نامعتبر است")
-
-
-@app.get("/api/miniapp/admin/capabilities")
-async def miniapp_admin_capabilities(request: Request):
-    """Sensitive permissions list — OWNER only (bot cap_list parity)."""
-    ctx = _miniapp_auth(request); _miniapp_require_owner(ctx)
-    m = _main()
-    grants = m.list_capability_grants(m.CAP_ACCOUNT_SECURITY, active_only=True)
-    return {"ok": True, "grants": grants,
-            "scopes": [{"value": m.SCOPE_RESELLER, "label": "مشتریانِ خودم"},
-                       {"value": m.SCOPE_DEDICATED_BOT,
-                        "label": "فقط این ربات اختصاصی"},
-                       {"value": m.SCOPE_ACCOUNT, "label": "فقط این اکانت"}]}
-
-
-@app.post("/api/miniapp/admin/capabilities")
-async def miniapp_admin_capability_action(req: MiniappAdminActionRequest,
-                                          request: Request):
-    """Grant/revoke sensitive permission — OWNER only, immediate effect."""
-    ctx = _miniapp_auth(request); _miniapp_require_owner(ctx)
-    m = _main(); actor = int(ctx["user_id"])
-    action = (req.action or "").strip().lower()
-    uid = int(req.user_id or 0)
-    if uid <= 0:
-        raise HTTPException(400, "آیدی عددی کاربر را وارد کن")
-    scope = (req.scope_type or m.SCOPE_RESELLER).strip()
-    if scope not in (m.SCOPE_RESELLER, m.SCOPE_DEDICATED_BOT, m.SCOPE_ACCOUNT):
-        raise HTTPException(400, "دامنه نامعتبر است")
-    scope_id = (req.scope_id or "").strip() or (str(uid) if scope == m.SCOPE_RESELLER else None)
-    if scope != m.SCOPE_RESELLER and not scope_id:
-        raise HTTPException(400, "شناسه دامنه را وارد کن")
-    if action == "grant":
-        if not req.confirm:
-            raise HTTPException(400, "برای اعطای مجوز حساس تایید لازم است")
-        gid = m.grant_capability(uid, m.CAP_ACCOUNT_SECURITY, scope, scope_id,
-                                 granted_by=actor)
-        m.log_action(actor, "capability_granted",
-                     f"to={uid} scope={scope} miniapp")
-        return {"ok": True, "id": gid}
-    if action == "revoke":
-        n = m.revoke_capability(uid, m.CAP_ACCOUNT_SECURITY, scope_type=scope,
-                                scope_id=scope_id, revoked_by=actor)
-        m.log_action(actor, "capability_revoked",
-                     f"from={uid} scope={scope} rows={n} miniapp")
-        return {"ok": True, "revoked": n}
-    raise HTTPException(400, "اقدام نامعتبر است")
-
-
-@app.post("/api/miniapp/admin/backup/restore")
-async def miniapp_admin_backup_restore(req: MiniappAdminActionRequest,
-                                       request: Request):
-    """Backup restore from uploaded ZIP/CNB1 — OWNER only (bot parity).
-
-    Requires explicit confirm; encrypted CNB1 needs its password; the
-    runtime-safe async restore validates and emergency-backs-up first.
-    """
-    ctx = _miniapp_auth(request); _miniapp_require_owner(ctx)
-    if not req.confirm:
-        raise HTTPException(400, "برای بازیابی بکاپ تایید لازم است")
-    import base64 as _b64, tempfile as _tf
-    try:
-        raw = _b64.b64decode(req.file_base64 or "", validate=True)
-    except Exception:
-        raise HTTPException(400, "فایل بکاپ نامعتبر است")
-    if not raw or len(raw) > 200 * 1024 * 1024:
-        raise HTTPException(400, "فایل بکاپ خالی یا خیلی بزرگ است")
-    m = _main(); tmp = dec = None
-    try:
-        fd, tmp = _tf.mkstemp(prefix="miniapp_restore_", suffix=".zip")
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(raw)
-        path = tmp
-        if raw[:4] == b"CNB1":
-            if not req.password:
-                raise HTTPException(400, "رمز فایل بکاپ رمزگذاری‌شده را وارد کن")
-            dec = m._decrypt_cnb1_to_temp(tmp, req.password)
-            if not dec:
-                raise HTTPException(400, "رمز بکاپ درست نیست یا فایل خراب است")
-            path = dec
-        ok, msg = m.validate_backup_zip(path)
-        if not ok:
-            raise HTTPException(400, "بکاپ معتبر نیست: " + str(msg))
-        ok, msg = await m.restore_backup_from_zip_async(path)
-        if not ok:
-            raise HTTPException(400, "بازیابی انجام نشد: " + str(msg))
-        m.log_action(int(ctx["user_id"]), "backup_restored", "miniapp")
-        return {"ok": True, "message": "بازیابی انجام شد؛ برای اعمال کامل سرویس‌ها را ری‌استارت کن"}
-    finally:
-        for pth in (tmp, dec):
-            if pth:
-                try:
-                    os.remove(pth)
-                except Exception:
-                    pass
 
 
 @app.get("/api/miniapp/admin/users")
@@ -3676,207 +5865,20 @@ async def miniapp_admin_accounts(request: Request):
     _miniapp_require_admin(ctx)
     m = _main()
     cfg = m.load_config()
-    items = [_miniapp_admin_account_item(m, tag, acc)
-             for tag, acc in cfg.items() if isinstance(acc, dict)]
+    items = []
+    for tag, acc in cfg.items():
+        if not isinstance(acc, dict):
+            continue
+        entry = getattr(m, "ACCOUNTS", {}).get(tag)
+        status = "ready" if entry is not None and getattr(getattr(entry, "bot", None), "my_id", None) else (
+            "stopped" if acc.get("disabled") else "pending")
+        items.append({
+            "tag": tag,
+            "user_id": acc.get("tg_user_id"),
+            "phone": (acc.get("phone") or "")[:6] + "…",
+            "status": status,
+        })
     return {"accounts": items, "count": len(items)}
-
-
-class MiniappAdminAccountActionRequest(BaseModel):
-    action: str = ""          # toggle_feature | enable | disable
-    feature: str = ""
-    value: Optional[bool] = None
-
-
-@app.post("/api/miniapp/admin/accounts/{tag}/action")
-async def miniapp_admin_account_action(
-        tag: str, req: MiniappAdminAccountActionRequest,
-        request: Request):
-    """Bot account-panel parity: per-account feature toggles and
-    enable/disable. Writes the SAME bot_states keys the dot commands,
-    helper panel and selfbot sync use; presence/tracker also mirror
-    into their shared per-user tables so Mini App/panel/dot agree."""
-    ctx = _miniapp_auth(request)
-    _miniapp_require_admin(ctx)
-    m = _main()
-    cfg = m.load_config()
-    acc = cfg.get(tag)
-    if not isinstance(acc, dict):
-        raise HTTPException(404, "اکانت پیدا نشد")
-    action = (req.action or "").strip().lower()
-    actor = int(ctx["user_id"])
-    if action in ("enable", "disable"):
-        acc["disabled"] = action == "disable"
-        m.save_config(cfg)
-        if action == "disable":
-            m.set_state(tag, "enabled", False)
-        m.log_action(actor, f"admin_account_{action}",
-                     f"tag={tag} miniapp")
-        return {"ok": True, "tag": tag, "disabled": bool(acc["disabled"])}
-    if action != "toggle_feature":
-        raise HTTPException(400, "اقدام نامعتبر است")
-    feature = (req.feature or "").strip()
-    if feature not in {k for k, _l in m.FEATURE_LABELS}:
-        raise HTTPException(400, "قابلیت نامعتبر است")
-    try:
-        st = m.get_all_state(tag) or {}
-    except Exception:
-        st = {}
-    value = (not bool(st.get(feature, False))) if req.value is None \
-        else bool(req.value)
-    m.set_state(tag, feature, value)
-    ids = {int(x) for x in (acc.get("owner_user_id"),
-                            acc.get("tg_user_id")) if x}
-    api = _miniapp_api()
-    if feature == "online_enabled":
-        mode = "online" if value else "normal"
-        m.set_state(tag, "presence_mode", mode)
-        for _id in ids:
-            try:
-                api.set_presence_mode(_miniapp_db_path(), _id, mode)
-            except Exception:
-                pass
-    if feature == "tracker_enabled":
-        for _id in ids:
-            try:
-                api.set_tracker_enabled(_miniapp_db_path(), _id, value)
-            except Exception:
-                pass
-    entry = getattr(m, "ACCOUNTS", {}).get(tag)
-    bot = getattr(entry, "bot", None) if entry is not None else None
-    if bot is not None and hasattr(bot, feature):
-        try:
-            setattr(bot, feature, value)
-        except Exception:
-            pass
-    m.log_action(actor, "admin_account_toggle",
-                 f"tag={tag} {feature}={value} miniapp")
-    return {"ok": True, "tag": tag, "feature": feature, "value": value}
-
-
-@app.get("/api/miniapp/admin/roles")
-async def miniapp_admin_roles(request: Request):
-    """Roles + reseller applications — OWNER only (bot parity:
-    owner_manage_roles / license_access_admins|resellers /
-    reseller_applications are OWNER-gated in the bot)."""
-    ctx = _miniapp_auth(request)
-    _miniapp_require_owner(ctx)
-    m = _main()
-    entries = m.list_admins_and_resellers()
-    return {"ok": True,
-            "admins": [e for e in entries if e.get("role") == m.ROLE_ADMIN],
-            "resellers": [e for e in entries
-                          if e.get("role") == m.ROLE_RESELLER],
-            "applications": m.list_pending_reseller_applications()}
-
-
-class MiniappAdminRoleActionRequest(BaseModel):
-    action: str = ""  # remove_role | approve_reseller | reject_reseller
-    user_id: int = 0
-
-
-@app.post("/api/miniapp/admin/roles")
-async def miniapp_admin_role_action(req: MiniappAdminRoleActionRequest,
-                                    request: Request):
-    ctx = _miniapp_auth(request)
-    _miniapp_require_owner(ctx)
-    m = _main()
-    actor = int(ctx["user_id"])
-    uid = int(req.user_id or 0)
-    if uid <= 0:
-        raise HTTPException(400, "آیدی عددی کاربر را وارد کن")
-    action = (req.action or "").strip().lower()
-    if action == "remove_role":
-        if uid == actor:
-            raise HTTPException(400, "نقش خودت را نمی‌توانی حذف کنی")
-        m.remove_admin_or_reseller(uid, removed_by=actor)
-    elif action == "approve_reseller":
-        m.add_admin_or_reseller(uid, m.ROLE_RESELLER, added_by=actor)
-        m._update_reseller_application(uid, "approved", decided_by=actor)
-        m.log_action(actor, "reseller_approve",
-                     f"applicant={uid} miniapp")
-    elif action == "reject_reseller":
-        m._update_reseller_application(uid, "rejected", decided_by=actor)
-        m.log_action(actor, "reseller_reject",
-                     f"applicant={uid} miniapp")
-    else:
-        raise HTTPException(400, "اقدام نامعتبر است")
-    return await miniapp_admin_roles(request)
-
-
-@app.get("/api/miniapp/admin/reporter")
-async def miniapp_admin_reporter(request: Request):
-    """Reporter owner settings/stats — OWNER only, same settings rows
-    the bot owner page flips (kill-switch, multi-account, caps)."""
-    ctx = _miniapp_auth(request)
-    _miniapp_require_owner(ctx)
-    m = _main()
-    return {"ok": True, "enabled": bool(m.reporter_enabled()),
-            "multi_account": bool(m.reporter_multi_account()),
-            "daily_cap": int(m.reporter_daily_cap()),
-            "dup_hours": int(m.reporter_dup_hours()),
-            "stats": m.reporter_stats()}
-
-
-class MiniappAdminReporterRequest(BaseModel):
-    enabled: Optional[bool] = None
-    multi_account: Optional[bool] = None
-    daily_cap: Optional[int] = None
-    dup_hours: Optional[int] = None
-
-
-@app.post("/api/miniapp/admin/reporter")
-async def miniapp_admin_reporter_set(req: MiniappAdminReporterRequest,
-                                     request: Request):
-    ctx = _miniapp_auth(request)
-    _miniapp_require_owner(ctx)
-    m = _main()
-    actor = int(ctx["user_id"])
-    if req.enabled is not None:
-        m.set_setting(m.REPORTER_ENABLED_SETTING,
-                      "1" if req.enabled else "0", actor_id=actor)
-    if req.multi_account is not None:
-        m.set_setting(m.REPORTER_MULTI_SETTING,
-                      "1" if req.multi_account else "0", actor_id=actor)
-    if req.daily_cap is not None:
-        if not (m.REPORTER_CAP_MIN <= int(req.daily_cap)
-                <= m.REPORTER_CAP_MAX):
-            raise HTTPException(400, "سقف روزانه خارج از بازه مجاز است")
-        m.set_setting(m.REPORTER_CAP_SETTING, str(int(req.daily_cap)),
-                      actor_id=actor)
-    if req.dup_hours is not None:
-        if not (m.REPORTER_DUP_MIN <= int(req.dup_hours)
-                <= m.REPORTER_DUP_MAX):
-            raise HTTPException(400, "فاصله گزارش مجدد خارج از بازه مجاز است")
-        m.set_setting(m.REPORTER_DUP_SETTING, str(int(req.dup_hours)),
-                      actor_id=actor)
-    return await miniapp_admin_reporter(request)
-
-
-class MiniappAdminLicenseActionRequest(BaseModel):
-    action: str = ""  # deactivate | delete
-    code: str = ""
-
-
-@app.post("/api/miniapp/admin/licenses/action")
-async def miniapp_admin_license_action(
-        req: MiniappAdminLicenseActionRequest, request: Request):
-    """License deactivate/delete — bot lic_deactivate:/lic_delete_go:
-    parity (admin+owner, same core functions)."""
-    ctx = _miniapp_auth(request)
-    _miniapp_require_admin(ctx)
-    m = _main()
-    code = (req.code or "").strip()
-    if not code or not m.get_license(code):
-        raise HTTPException(404, "لایسنس پیدا نشد")
-    action = (req.action or "").strip().lower()
-    if action == "deactivate":
-        changed = m.deactivate_license(code, actor_id=int(ctx["user_id"]))
-    elif action == "delete":
-        changed = m.delete_license(code, actor_id=int(ctx["user_id"]))
-    else:
-        raise HTTPException(400, "اقدام نامعتبر است")
-    return {"ok": True, "changed": bool(changed),
-            "licenses": m.list_licenses(50)}
 
 
 @app.get("/api/miniapp/admin/finance")
@@ -4017,7 +6019,7 @@ async def miniapp_ticket_close(ticket_id: int, request: Request):
     return {"ok": True}
 
 
-# ─── عکس تیکت + کد ردیم + زنگوله‌ی اعلان (ᵥ₁.₂) ─────────────────────
+# ─── عکس تیکت + کد ردیم + زنگوله‌ی اعلان (𝒗₁.₁) ─────────────────────
 _TICKET_PHOTO_MAX = 8 * 1024 * 1024
 _TICKET_PHOTO_TYPES = (
     (b"\xff\xd8\xff", "jpg", "image/jpeg"),
@@ -4208,91 +6210,6 @@ async def miniapp_redeem_use(req: MiniappRedeemRequest, request: Request):
     return res
 
 
-class MiniappLicenseActivateRequest(BaseModel):
-    code: str = ""
-
-
-@app.post("/api/miniapp/license/activate")
-async def miniapp_license_activate(req: MiniappLicenseActivateRequest,
-                                   request: Request):
-    """User license activation — main-bot «فعال‌سازی با لایسنس» parity.
-    Deliberately NOT activation-gated (like redeem): an inactive user
-    activates a license first, then logs the self in. Same core
-    transaction the bot wizard uses, so state is one shared truth."""
-    ctx = _miniapp_auth(request)
-    code = (req.code or "").strip()
-    if not code:
-        raise HTTPException(400, "کد لایسنس را وارد کن")
-    user = ctx.get("user") or {}
-    res = _main().activate_license(code, int(ctx["user_id"]),
-                                   username=user.get("username"))
-    if not res.get("ok"):
-        msgs = {"invalid": "لایسنس پیدا نشد",
-                "inactive": "این لایسنس غیرفعال است",
-                "used": "این لایسنس قبلاً استفاده شده",
-                "owner": "مالک سیستم به لایسنس نیاز ندارد",
-                "self_link": "لایسنس خودت را نمی‌توانی روی خودت فعال کنی",
-                "reseller_limit": "سقف مشتری نماینده پر است"}
-        raise HTTPException(400, msgs.get(res.get("error"),
-                                          "فعال‌سازی لایسنس نشد"))
-    return {"ok": True, "license": res}
-
-
-class MiniappTabchiRequest(BaseModel):
-    enabled: Optional[bool] = None
-    interval: Optional[int] = None
-
-
-def _tabchi_payload(uid: int) -> dict:
-    m = _main()
-    tag, _acc = _miniapp_account_tag(uid)
-    st = {}
-    if tag:
-        try:
-            st = m.get_all_state(tag) or {}
-        except Exception:
-            st = {}
-    return {"ok": True, "self_logged_in": bool(tag),
-            "enabled": bool(st.get("tabchi_running", False)),
-            "interval": int(st.get("tabchi_interval") or 5),
-            "has_message": bool(st.get("tabchi_chat")
-                                and (st.get("tabchi_text")
-                                     or st.get("tabchi_media")))}
-
-
-@app.get("/api/miniapp/tabchi")
-async def miniapp_tabchi_get(request: Request):
-    """Tabchi state from shared bot_states (dot/panel/Mini App one)."""
-    ctx = _miniapp_auth(request)
-    return _tabchi_payload(int(ctx["user_id"]))
-
-
-@app.post("/api/miniapp/tabchi")
-async def miniapp_tabchi_set(req: MiniappTabchiRequest,
-                             request: Request):
-    """Tabchi on/off + interval — same tabchi_running/tabchi_interval
-    keys the dot commands persist; the running selfbot syncs them
-    within seconds. Turning on needs a message already selected by
-    reply (`.انتخاب تبچی`) — never faked."""
-    ctx = _miniapp_auth(request)
-    uid = int(ctx["user_id"])
-    m = _main()
-    tag, _acc = _miniapp_account_tag(uid)
-    if not tag:
-        raise HTTPException(
-            503, "سلفی برای شما فعال نشده است — اول شماره را بفرست و فعالش کن")
-    if req.interval is not None:
-        if not (5 <= int(req.interval) <= 1440):
-            raise HTTPException(400, "فاصله تبچی باید ۵ تا ۱۴۴۰ دقیقه باشد")
-        m.set_state(tag, "tabchi_interval", int(req.interval))
-    if req.enabled is not None:
-        if req.enabled and not _tabchi_payload(uid)["has_message"]:
-            raise HTTPException(
-                409, "اول روی پیام موردنظر ریپلای بزن و «.انتخاب تبچی 10» را بفرست")
-        m.set_state(tag, "tabchi_running", bool(req.enabled))
-    return _tabchi_payload(uid)
-
-
 @app.get("/api/miniapp/admin/redeem")
 async def miniapp_admin_redeem_list(request: Request):
     ctx = _miniapp_auth(request)
@@ -4412,34 +6329,22 @@ async def miniapp_admin_redeem_delete(code_id: int, request: Request):
         raise HTTPException(400, str(e))
 
 
+
 # ─── Mini App self-login (plan §10) ──────────────────────────────────
-# Staged Telethon login with the SAME rules as the bot wizard
-# (cianet/bots/admin.py + cianet/self_login.py): shared phone
-# validation, exactly-5-digit code, 2FA only when Telegram asks
-# (SessionPasswordNeeded), duplicate phone/account handling with an
-# explicit replace confirmation, final tag + config entry, then
-# mark_activated (unofficial mode + enabled=True).
-#
-# Shared state, one runtime owner: this panel process only writes
-# config.json / saas.db / bot_data.db. It does NOT start a SelfBot
-# here — the selfbot service's config watcher starts the runtime
-# within seconds, exactly like a bot login. (Starting it in the
-# panel died with the panel and collided with the selfbot service
-# on restart: two clients on one session file.)
-#
-# The login code / 2FA password are NEVER logged and live only in
-# the in-memory pending dict; pending entries expire after 15
-# minutes. The bot wizard's 2FA auto-reset request is deliberately
-# NOT done here (account-security action, out of scope).
+# Staged Telethon login, mirroring the AdminBot add-account wizard
+# (cianet/bots/admin.py: _do_send_code / WIZ_CODE / WIZ_PASSWORD /
+# _finish_add_account): temp TelegramClient from _first_account_creds,
+# send_code_request -> sign_in(code, phone_code_hash) -> 2FA password
+# when needed -> final tag + config entry + background ensure_started.
+# The login code / 2FA password are NEVER logged and live only in the
+# in-memory pending dict (phone_code_hash + temp client); pending
+# entries expire after 15 minutes. The 2FA auto-reset request that the
+# bot wizard performs is deliberately NOT done here (account-security
+# action, out of scope for the Mini App login).
 _miniapp_login_pending: Dict[int, dict] = {}
-_miniapp_login_locks: Dict[int, asyncio.Lock] = {}
 _MINIAPP_LOGIN_TTL_SEC = 15 * 60
 _MINIAPP_LOGIN_MAX_RESENDS = 3
 _MINIAPP_LOGIN_MAX_CODE_ERRORS = 3
-
-
-def _miniapp_login_lock(uid: int) -> asyncio.Lock:
-    return _miniapp_login_locks.setdefault(int(uid), asyncio.Lock())
 
 
 def _miniapp_mask_phone(phone: str) -> str:
@@ -4447,27 +6352,7 @@ def _miniapp_mask_phone(phone: str) -> str:
     return (p[:6] + "…") if len(p) > 6 else "…"
 
 
-def _miniapp_remove_session_files(tag: str) -> None:
-    try:
-        m = _main()
-        cfg = m.load_config()
-        if tag in cfg:
-            return
-        remover = getattr(m, "_remove_session_files", None)
-        if callable(remover):
-            remover(tag)
-            return
-        sessions_dir = getattr(m, "SESSIONS_DIR", "")
-        for ext in ("", "-wal", "-shm"):
-            path = os.path.join(sessions_dir, f"{tag}.session{ext}")
-            if os.path.exists(path):
-                os.remove(path)
-    except Exception:
-        pass
-
-
-async def _miniapp_close_pending(uid: int, remove_files: bool = False,
-                                 keep_resend_count: bool = False) -> None:
+async def _miniapp_close_pending(uid: int, remove_files: bool = False) -> None:
     pend = _miniapp_login_pending.pop(uid, None)
     if not pend:
         return
@@ -4477,25 +6362,24 @@ async def _miniapp_close_pending(uid: int, remove_files: bool = False,
             await client.disconnect()
         except Exception:
             pass
-    if remove_files and pend.get("tag"):
-        _miniapp_remove_session_files(pend["tag"])
-    if keep_resend_count:
-        # Tombstone: burning the code (3 wrong tries / expiry) must
-        # not reset the resend cap, or the cap is trivially bypassed
-        # by failing on purpose and starting over.
-        _miniapp_login_pending[uid] = {
-            "state": "resend_needed",
-            "phone": pend.get("phone"),
-            "resends": pend.get("resends", 0),
-            "created_at": pend.get("created_at", time.time()),
-        }
+    if remove_files:
+        tag = pend.get("tag")
+        if tag:
+            try:
+                m = _main()
+                cfg = m.load_config()
+                if tag not in cfg:
+                    remover = getattr(m, "_remove_session_files", None)
+                    if callable(remover):
+                        remover(tag)
+            except Exception:
+                pass
 
 
 async def _miniapp_finish_login(uid: int, pend: dict) -> dict:
-    """Finalize a successful sign-in: replace old entries for the
-    same phone/account, write the shared config entry, mark
-    activated. The selfbot service watcher starts the runtime."""
-    from cianet import self_login as _sl
+    """Finalize a successful sign-in: final tag + config entry +
+    background selfbot start. Mirrors _finish_add_account (minus the
+    bot-wizard UI and the 2FA auto-reset)."""
     m = _main()
     temp_client = pend["temp_client"]
     tag = pend["tag"]
@@ -4510,8 +6394,7 @@ async def _miniapp_finish_login(uid: int, pend: dict) -> dict:
         try:
             chmod_private = getattr(m, "_chmod_private", None)
             if callable(chmod_private):
-                chmod_private(os.path.join(
-                    getattr(m, "SESSIONS_DIR"), f"{tag}.session"))
+                chmod_private(os.path.join(getattr(m, "SESSIONS_DIR"), f"{tag}.session"))
         except Exception:
             pass
         try:
@@ -4519,34 +6402,18 @@ async def _miniapp_finish_login(uid: int, pend: dict) -> dict:
         except Exception:
             pass
     except Exception as e:
-        print(f"❌ [miniapp self-login] finalize error: {type(e).__name__}")
-        _miniapp_remove_session_files(tag)
+        print(f"❌ [miniapp self-login] finalize error: {type(e).__name__}: {e}")
         raise HTTPException(502, "نهایی‌کردن ورود ناموفق بود — دوباره تلاش کن")
-    # Reload right before writing: config.json is shared with the
-    # bot service, a stale copy would drop its concurrent changes.
     cfg = m.load_config()
-    if getattr(m, "config_state", lambda: "valid")() == "invalid":
-        _miniapp_remove_session_files(tag)
-        raise HTTPException(
-            503, "فایل تنظیمات سرور خراب است — با پشتیبانی تماس بگیر")
     try:
         api_id, api_hash = m._first_account_creds(cfg)
     except Exception:
-        _miniapp_remove_session_files(tag)
-        raise HTTPException(
-            503, "api_id/api_hash پایه در دسترس نیست — با پشتیبانی تماس بگیر")
-    # Same phone / same Telegram account already activated: replace
-    # it (bot wizard parity) instead of running two selfbots on one
-    # account. Only the owner's own entries are touched.
-    replaced_tags = []
-    for old_tag, old_acc in _sl.existing_accounts(
-            cfg, phone=phone, tg_user_id=me.id):
-        if old_tag != tag and _sl.is_owned_by(old_acc, uid):
-            replaced_tags.append(old_tag)
-            cfg.pop(old_tag, None)
-    final_tag = _sl.make_final_tag(
-        getattr(me, "first_name", None), getattr(me, "username", None),
-        me.id, cfg, reserved=getattr(m, "RESERVED_TAGS", ()))
+        raise HTTPException(503, "api_id/api_hash پایه در دسترس نیست — با پشتیبانی تماس بگیر")
+    base = re.sub(r"[^A-Za-z0-9_\-]", "",
+                  (getattr(me, "first_name", None) or getattr(me, "username", None) or ""))[:16] or "user"
+    final_tag = f"{base}_{me.id}"
+    while final_tag in cfg:
+        final_tag = f"{base}_{me.id}_{secrets.token_hex(2)}"
     if final_tag != tag:
         sessions_dir = getattr(m, "SESSIONS_DIR")
         for ext in ("", "-wal", "-shm"):
@@ -4554,18 +6421,32 @@ async def _miniapp_finish_login(uid: int, pend: dict) -> dict:
             dst = os.path.join(sessions_dir, f"{final_tag}.session{ext}")
             if os.path.exists(src):
                 os.replace(src, dst)
-    cfg[final_tag] = _sl.activation_entry(
-        api_id, api_hash, phone, me.id, uid, "subscription")
-    if m.save_config(cfg) is False:
-        _miniapp_remove_session_files(final_tag)
-        raise HTTPException(
-            503, "ذخیره فعال‌سازی انجام نشد — با پشتیبانی تماس بگیر")
-    for old_tag in replaced_tags:
-        if old_tag != final_tag:
-            _miniapp_remove_session_files(old_tag)
-    _sl.mark_activated(_miniapp_db_path(), uid, final_tag,
-                       set_state=getattr(m, "set_state", None),
-                       tg_user_id=me.id)
+    cfg[final_tag] = {
+        "type": "user",
+        "api_id": api_id,
+        "api_hash": api_hash,
+        "phone": phone,
+        "user_id": me.id,
+        "owner_user_id": uid,
+        "provision_source": "subscription",
+    }
+    m.save_config(cfg)
+    # Background start (non-blocking): the bot wizard waits up to 40s,
+    # an HTTP request must not. Status is visible via /api/miniapp/accounts.
+    ensure_started = getattr(m, "ensure_started", None)
+    if callable(ensure_started):
+        async def _start_bg():
+            try:
+                ready, _st = await ensure_started(
+                    final_tag, cfg[final_tag],
+                    caller="miniapp self-login", wait_seconds=40)
+                print(f"ℹ️ [miniapp self-login] ensure_started tag={final_tag} ready={ready}")
+            except Exception as e:
+                print(f"⚠️ [miniapp self-login] background start failed: {type(e).__name__}")
+        try:
+            asyncio.create_task(_start_bg())
+        except Exception:
+            pass
     return {
         "ok": True,
         "tag": final_tag,
@@ -4573,28 +6454,20 @@ async def _miniapp_finish_login(uid: int, pend: dict) -> dict:
         "first_name": getattr(me, "first_name", None),
         "username": getattr(me, "username", None),
         "self_started": "starting",
-        "connection_mode": "unofficial",
-        "note": "سلف فعال شد و در سرویس سلف‌بات در حال روشن‌شدن است",
+        "note": "سلف در پس‌زمینه در حال روشن‌شدن است — وضعیت را از /api/miniapp/accounts ببین",
     }
 
 
 @app.post("/api/miniapp/self-login/phone")
-async def miniapp_self_login_phone(req: SelfLoginPhoneRequest,
-                                   request: Request):
+async def miniapp_self_login_phone(req: SelfLoginPhoneRequest, request: Request):
     """Step 1: send the Telegram login code to the phone number."""
     ctx = _miniapp_auth(request)
     uid = ctx["user_id"]
-    async with _miniapp_login_lock(uid):
-        return await _miniapp_self_login_phone_locked(req, ctx, uid)
-
-
-async def _miniapp_self_login_phone_locked(req, ctx, uid):
     # Same gate as the bot login button: a plain user needs an active
-    # subscription/license before first self activation (admins
-    # exempt; re-login of an existing own account exempt — e.g.
-    # after official mode terminated the session).
-    if not ctx.get("is_admin") and not _miniapp_self_state(
-            uid)["self_has_account"]:
+    # subscription/license before self activation (admins exempt; a
+    # user who already has an account may re-login). Without this the
+    # Mini App was a paywall bypass around the bot flow.
+    if not ctx.get("is_admin") and not _miniapp_self_logged_in(uid):
         try:
             _sub = _main().get_active_subscription(uid)
         except Exception:
@@ -4603,44 +6476,15 @@ async def _miniapp_self_login_phone_locked(req, ctx, uid):
             raise HTTPException(
                 403, "برای فعال‌سازی سلف اول باید اشتراک فعال داشته باشی "
                      "(از ربات اشتراک بخر یا لایسنس فعال کن، بعد برگرد).")
-    # شماره اشتباه همین‌جا رد می‌شود و به مرحله کد نمی‌رود. وقتی
-    # کشور و شماره ملی جدا فرستاده شوند، اعتبارسنجی دقیق همان کشور
-    # است (مثل ویزارد ربات)؛ وگرنه شماره کامل بین‌المللی چک می‌شود.
-    if req.country_dial and req.national:
-        from cianet.phone_validation import validate_national as _vn
-        _ok, phone, _perr = _vn(req.country_iso, req.country_dial,
-                                req.national)
-    else:
-        from cianet.phone_validation import validate_phone as _vp
-        _ok, phone, _perr = _vp(req.phone, iso=req.country_iso)
-    if not _ok:
-        raise HTTPException(400, _perr)
-    m = _main()
-    cfg = m.load_config()
-    if getattr(m, "config_state", lambda: "valid")() == "invalid":
+    phone = (req.phone or "").strip().translate(
+        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    phone = re.sub(r"[\s\-()]", "", phone)
+    if phone.startswith("00"):
+        phone = "+" + phone[2:]
+    if not re.fullmatch(r"\+[1-9]\d{7,14}", phone):
         raise HTTPException(
-            503, "فایل تنظیمات سرور خراب است — با پشتیبانی تماس بگیر")
-    # Duplicate handling, bot-wizard parity: another user's account
-    # on this number is never duplicated or touched; the owner's
-    # own live self needs an explicit replace confirmation (its
-    # login guard would otherwise expire the fresh code).
-    from cianet import self_login as _sl
-    own_existing = []
-    for old_tag, old_acc in _sl.existing_accounts(cfg, phone=phone):
-        if _sl.is_owned_by(old_acc, uid):
-            own_existing.append((old_tag, old_acc))
-        else:
-            raise HTTPException(
-                409, "این شماره قبلاً برای یک سلف دیگر فعال شده است — "
-                     "با پشتیبانی تماس بگیر.")
-    mode = _miniapp_api().get_connection_mode(_miniapp_db_path(), uid)
-    live_existing = [(t, a) for t, a in own_existing
-                     if not a.get("disabled") and mode != "official"]
-    if live_existing and not req.confirm_replace:
-        return JSONResponse(status_code=409, content={
-            "ok": False, "error": "replace_required",
-            "detail": "این شماره قبلاً لاگین شده و سلفش فعال است. "
-                      "سلف قبلی حذف و از نو لاگین شود؟"})
+            400, "شماره باید با + و کد کشور باشد — همه کشورها پشتیبانی "
+                 "می‌شوند (مثل +93 افغانستان، +98 ایران، +49 آلمان)")
     now = time.time()
     old = _miniapp_login_pending.get(uid)
     resends = 0
@@ -4648,87 +6492,56 @@ async def _miniapp_self_login_phone_locked(req, ctx, uid):
         if now - old.get("created_at", 0) < _MINIAPP_LOGIN_TTL_SEC:
             resends = old.get("resends", 0)
             if resends >= _MINIAPP_LOGIN_MAX_RESENDS:
-                raise HTTPException(
-                    429, "سقف ارسال مجدد کد پر شده — چند دقیقه بعد دوباره تلاش کن")
+                raise HTTPException(429, "سقف ارسال مجدد کد پر شده — چند دقیقه بعد دوباره تلاش کن")
             resends += 1
         await _miniapp_close_pending(uid, remove_files=True)
-    if live_existing:
-        # Stop the old runtime BEFORE sending the code (login-guard
-        # deadlock in the bot wizard): mark disabled in shared
-        # config; the selfbot watcher stops it and acks in
-        # bot_data. Wait briefly for that ack; if the selfbot
-        # service is down there is no live runtime to fight.
-        cfg = m.load_config()
-        for old_tag, _acc in live_existing:
-            if isinstance(cfg.get(old_tag), dict):
-                cfg[old_tag]["disabled"] = True
-                cfg[old_tag]["disabled_reason"] = "replace_login"
-        m.save_config(cfg)
-        deadline = time.time() + 12
-        while time.time() < deadline:
-            acked = True
-            for old_tag, _acc in live_existing:
-                try:
-                    stopped_at = m.get_all_state(old_tag).get(
-                        "runtime_stopped_at") or 0
-                except Exception:
-                    stopped_at = 0
-                if stopped_at < now:
-                    acked = False
-            if acked:
-                break
-            await asyncio.sleep(0.5)
+    m = _main()
     try:
         api_id, api_hash = m._first_account_creds(m.load_config())
     except Exception:
-        raise HTTPException(
-            503, "api_id/api_hash پایه در دسترس نیست — با پشتیبانی تماس بگیر")
+        raise HTTPException(503, "api_id/api_hash پایه در دسترس نیست — با پشتیبانی تماس بگیر")
     try:
         from telethon import TelegramClient, errors as _tg_errors
     except Exception:
         raise HTTPException(503, "Telethon در دسترس نیست")
     tag = f"miniapp_{uid}_{secrets.token_hex(4)}"
-    sessions_dir = getattr(m, "SESSIONS_DIR", None) or str(
-        _PROJECT_DIR / "data" / "sessions")
+    sessions_dir = getattr(m, "SESSIONS_DIR", None) or str(_PROJECT_DIR / "data" / "sessions")
     try:
         os.makedirs(sessions_dir, exist_ok=True)
     except Exception:
         pass
-    temp_client = TelegramClient(
-        os.path.join(sessions_dir, tag), api_id, api_hash)
-    send_errors = [
-        (_tg_errors.PhoneNumberInvalidError, 400,
-         "❌ این شماره معتبر نیست — شماره موبایل درست را با کد "
-         "کشور وارد کن و دوباره بفرست."),
-        (_tg_errors.PhoneNumberBannedError, 400,
-         "این شماره توسط تلگرام مسدود شده است"),
-        (_tg_errors.PhoneNumberUnoccupiedError, 400,
-         "این شماره هنوز در تلگرام ثبت‌نام نشده است — اول در اپ "
-         "تلگرام اکانت بساز"),
-        (_tg_errors.AuthKeyError, 503,
-         "api_id/api_hash معتبر نیست — با پشتیبانی تماس بگیر"),
-    ]
+    temp_client = TelegramClient(os.path.join(sessions_dir, tag), api_id, api_hash)
     try:
         await asyncio.wait_for(temp_client.connect(), timeout=30)
-        sent = await asyncio.wait_for(
-            temp_client.send_code_request(phone), timeout=30)
-    except Exception as e:
+        sent = await asyncio.wait_for(temp_client.send_code_request(phone), timeout=30)
+    except _tg_errors.PhoneNumberBannedError:
+        await _miniapp_close_pending(uid, remove_files=True)
         try:
             await temp_client.disconnect()
         except Exception:
             pass
-        # The temp session file must not survive a failed send
-        # (it can hold an auth key); the old code only cleaned the
-        # *previous* pending entry, leaking this one.
-        _miniapp_remove_session_files(tag)
-        if isinstance(e, _tg_errors.FloodWaitError):
-            raise HTTPException(
-                429, f"تلگرام موقتاً محدود کرده — {e.seconds} ثانیه "
-                     "صبر کن و دوباره تلاش کن")
-        for exc_type, status_code, detail in send_errors:
-            if isinstance(e, exc_type):
-                raise HTTPException(status_code, detail)
+        raise HTTPException(400, "این شماره توسط تلگرام مسدود شده است")
+    except _tg_errors.PhoneNumberUnoccupiedError:
+        try:
+            await temp_client.disconnect()
+        except Exception:
+            pass
+        await _miniapp_close_pending(uid, remove_files=True)
+        raise HTTPException(400, "این شماره هنوز در تلگرام ثبت‌نام نشده است — اول در اپ تلگرام اکانت بساز")
+    except _tg_errors.AuthKeyError:
+        try:
+            await temp_client.disconnect()
+        except Exception:
+            pass
+        await _miniapp_close_pending(uid, remove_files=True)
+        raise HTTPException(503, "api_id/api_hash معتبر نیست — با پشتیبانی تماس بگیر")
+    except Exception as e:
         print(f"❌ [miniapp self-login] send_code error: {type(e).__name__}")
+        try:
+            await temp_client.disconnect()
+        except Exception:
+            pass
+        await _miniapp_close_pending(uid, remove_files=True)
         raise HTTPException(502, "ارسال کد ناموفق بود — دوباره تلاش کن")
     _miniapp_login_pending[uid] = {
         "temp_client": temp_client,
@@ -4739,31 +6552,21 @@ async def _miniapp_self_login_phone_locked(req, ctx, uid):
         "created_at": now,
         "resends": resends,
         "code_errors": 0,
-        "password_errors": 0,
     }
     return {"ok": True, "phone_masked": _miniapp_mask_phone(phone),
             "needs_code": True, "resends": resends}
 
 
 @app.post("/api/miniapp/self-login/code")
-async def miniapp_self_login_code(req: SelfLoginCodeRequest,
-                                  request: Request):
+async def miniapp_self_login_code(req: SelfLoginCodeRequest, request: Request):
     """Step 2: submit the login code (spaces stripped, e.g. "12 345")
     and, when needed, the 2FA password. The code/password are never
-    logged. 2FA is asked only when Telegram demands it."""
+    logged."""
     ctx = _miniapp_auth(request)
     uid = ctx["user_id"]
-    async with _miniapp_login_lock(uid):
-        return await _miniapp_self_login_code_locked(req, uid)
-
-
-async def _miniapp_self_login_code_locked(req, uid):
-    from cianet import self_login as _sl
     pend = _miniapp_login_pending.get(uid)
-    if (not pend or pend.get("state") == "resend_needed"
-            or time.time() - pend.get("created_at", 0)
-            > _MINIAPP_LOGIN_TTL_SEC):
-        if pend and pend.get("state") != "resend_needed":
+    if not pend or time.time() - pend.get("created_at", 0) > _MINIAPP_LOGIN_TTL_SEC:
+        if pend:
             await _miniapp_close_pending(uid, remove_files=True)
         raise HTTPException(400, "لاگین منقضی شده — دوباره شماره را بفرست")
     try:
@@ -4772,73 +6575,49 @@ async def _miniapp_self_login_code_locked(req, uid):
         raise HTTPException(503, "Telethon در دسترس نیست")
     temp_client = pend["temp_client"]
     state = pend.get("state", "code")
-    password = req.password or ""
-    code = _sl.normalize_login_code(req.code) if req.code else None
+    password = (req.password or "").strip() or None
+    code = re.sub(r"\D", "", req.code or "") if req.code else ""
     try:
-        if state == "password" or (password and not req.code):
+        if state == "password" or (password and not code):
             if not password:
                 raise HTTPException(400, "رمز دو مرحله‌ای لازم است")
-            await asyncio.wait_for(
-                temp_client.sign_in(password=password), timeout=30)
+            await asyncio.wait_for(temp_client.sign_in(password=password), timeout=30)
         else:
-            if not req.code:
+            if not code:
                 raise HTTPException(400, "کد ورود لازم است")
-            if code is None:
-                raise HTTPException(
-                    400, "کد تلگرام دقیقاً ۵ رقمی است — مثل 12 345")
             await asyncio.wait_for(
-                temp_client.sign_in(
-                    phone=pend["phone"], code=code,
-                    phone_code_hash=pend["phone_code_hash"]),
+                temp_client.sign_in(phone=pend["phone"], code=code,
+                                    phone_code_hash=pend["phone_code_hash"]),
                 timeout=30)
     except HTTPException:
         raise
     except _tg_errors.SessionPasswordNeededError:
         pend["state"] = "password"
         return {"ok": False, "error": "password_needed", "need_2fa": True,
-                "password_needed": True, "need_password": True,
                 "detail": "این اکانت رمز دو مرحله‌ای (2FA) دارد — رمز را بفرست"}
     except _tg_errors.PhoneCodeInvalidError:
         pend["code_errors"] = pend.get("code_errors", 0) + 1
         if pend["code_errors"] >= _MINIAPP_LOGIN_MAX_CODE_ERRORS:
             if pend.get("resends", 0) >= _MINIAPP_LOGIN_MAX_RESENDS:
                 await _miniapp_close_pending(uid, remove_files=True)
-                raise HTTPException(
-                    400, "چند بار کد اشتباه بود و سقف ارسال تازه هم پر شد — "
-                         "چند دقیقه بعد دوباره از اول شروع کن")
-            await _miniapp_close_pending(
-                uid, remove_files=True, keep_resend_count=True)
+                raise HTTPException(400, "چند بار کد اشتباه بود و سقف ارسال تازه هم پر شد — چند دقیقه بعد دوباره از اول شروع کن")
+            await _miniapp_close_pending(uid, remove_files=True)
             return {"ok": False, "error": "code_invalid_resend_needed",
-                    "detail": "۳ بار کد اشتباه بود — کد تازه لازم است؛ "
-                              "دوباره شماره را بفرست"}
+                    "detail": "۳ بار کد اشتباه بود — کد تازه لازم است؛ دوباره شماره را بفرست"}
         return {"ok": False, "error": "code_invalid",
                 "detail": "کد اشتباه است — دوباره بفرست"}
     except _tg_errors.PhoneCodeExpiredError:
-        await _miniapp_close_pending(
-            uid, remove_files=True, keep_resend_count=True)
+        await _miniapp_close_pending(uid, remove_files=True)
         raise HTTPException(400, "کد منقضی شده — دوباره شماره را بفرست")
     except _tg_errors.PasswordHashInvalidError:
-        pend["password_errors"] = pend.get("password_errors", 0) + 1
-        if pend["password_errors"] >= _sl.MAX_PASSWORD_ERRORS:
-            await _miniapp_close_pending(uid, remove_files=True)
-            raise HTTPException(
-                400, "چند بار رمز دو مرحله‌ای اشتباه بود — لاگین لغو "
-                     "شد، چند دقیقه بعد دوباره تلاش کن")
         return {"ok": False, "error": "password_invalid",
                 "detail": "رمز دو مرحله‌ای اشتباه است — دوباره بفرست"}
-    except _tg_errors.FloodWaitError as e:
-        # Keep the pending login: flood-wait is transient, the same
-        # code/hash may still work after the wait.
-        raise HTTPException(
-            429, f"تلگرام موقتاً محدود کرده — {e.seconds} ثانیه صبر کن")
     except Exception as e:
         print(f"❌ [miniapp self-login] sign_in error: {type(e).__name__}")
         await _miniapp_close_pending(uid, remove_files=True)
         raise HTTPException(502, "ورود ناموفق بود — دوباره تلاش کن")
-    try:
-        result = await _miniapp_finish_login(uid, pend)
-    finally:
-        _miniapp_login_pending.pop(uid, None)
+    result = await _miniapp_finish_login(uid, pend)
+    _miniapp_login_pending.pop(uid, None)
     return result
 
 
@@ -4847,1069 +6626,48 @@ async def miniapp_self_login_cancel(request: Request):
     """Cancel a pending Mini App self-login (temp client disconnected,
     temp session files removed)."""
     ctx = _miniapp_auth(request)
-    uid = ctx["user_id"]
-    async with _miniapp_login_lock(uid):
-        await _miniapp_close_pending(uid, remove_files=True)
+    await _miniapp_close_pending(ctx["user_id"], remove_files=True)
     return {"ok": True, "cancelled": True}
 
 
-# ─── Mini App static frontend (web_static/miniapp/) ─────────────────
-# مدیریت
-# فقط داخل مینی‌اپ (بخش ادمین، ورود با هویت تلگرام و بدون رمز) و ربات
-# ادمین است. مسیرهای قدیمی /app و /u و ریشه به مینی‌اپ ریدایرکت
-# می‌شوند.
+# ─── Static frontend (web_static/) ──────────────────────────────────
+# PATCH (v2.1.5): یک frontend استاتیک ساده‌تر با vanilla JS که نیاز به
+# npm build نداره. اگر `web_static/` وجود داشته باشد، mount می‌شه.
+# قبلاً فقط Next.js روی port 3000 نیاز بود — حالا هر دو کار می‌کنن.
+#
+# PATCH (v2.8.3): پنل کاربر به‌جای GitHub Pages از همین سرور سرو می‌شه
+# تا CORS لازم نباشه. صفحات کاربر در web_static/u/ هستن و از /app/u/
+# قابل دسترسی هستن. به‌علاوه یه alias کوتاه‌تر /u/ هم اضافه شد.
 _WEB_STATIC_DIR = _PROJECT_DIR / "web_static"
-_MINIAPP_STATIC_DIR = _WEB_STATIC_DIR / "miniapp"
+if _WEB_STATIC_DIR.exists() and _WEB_STATIC_DIR.is_dir():
+    # mount روی /app/* — صفحات HTML در web_static/ (ادمین + کاربر)
+    app.mount("/app", StaticFiles(directory=str(_WEB_STATIC_DIR), html=True), name="web_static")
+    # alias کوتاه‌تر برای پنل کاربر: /u/login.html و غیره
+    _USER_STATIC_DIR = _WEB_STATIC_DIR / "u"
+    if _USER_STATIC_DIR.exists() and _USER_STATIC_DIR.is_dir():
+        app.mount("/u", StaticFiles(directory=str(_USER_STATIC_DIR), html=True), name="user_static")
+    # Mini App (v2 — plan §1): فرانت‌اند مینی‌اپ در web_static/miniapp/
+    # روی همین دامنه سرو می‌شود: https://cianet-self.duckdns.org/miniapp/
+    _MINIAPP_STATIC_DIR = _WEB_STATIC_DIR / "miniapp"
+    if _MINIAPP_STATIC_DIR.exists() and _MINIAPP_STATIC_DIR.is_dir():
+        app.mount("/miniapp", StaticFiles(directory=str(_MINIAPP_STATIC_DIR), html=True), name="miniapp_static")
 
-
-def _miniapp_redirect():
-    return JSONResponse(
-        status_code=307,
-        headers={"Location": "/miniapp/"},
-        content={"redirect": "/miniapp/"},
-    )
-
-
-@app.get("/")
-async def root_redirect():
-    return _miniapp_redirect()
-
-
-@app.get("/miniapp")
-async def miniapp_no_slash_redirect():
-    # بدون اسلش پایانی، مسیرهای نسبی CSS/JS خراب می‌شوند؛ همیشه با
-    # اسلش سرو شود.
-    return _miniapp_redirect()
-
-
-@app.get("/app")
-@app.get("/app/{_path:path}")
-@app.get("/u")
-@app.get("/u/{_path:path}")
-@app.get("/login")
-@app.get("/dashboard")
-@app.get("/admin")
-@app.get("/panel")
-@app.get("/index.html")
-async def old_path_redirect(_path: str = ""):
-    return _miniapp_redirect()
-
-
-# مسیرهای API قدیمی دیگر پاسخ نمی‌دهند؛ تنها
-# /api/miniapp/* (ورود با هویت تلگرام، بدون رمز) و /api/health زنده‌اند.
-_OLD_API_PREFIXES = (
-    "/api/auth", "/api/dashboard", "/api/users", "/api/accounts",
-    "/api/finance", "/api/tickets", "/api/audit-log", "/api/version",
-    "/api/settings", "/api/tools", "/api/user", "/api/analytics",
-    "/api/payment",
-)
-
-
-@app.middleware("http")
-async def _old_api_blocker(request: Request, call_next):
-    path = request.url.path
-    if path.startswith(_OLD_API_PREFIXES):
+    # Root redirect:
+    #   - اگه admin session هست → /app/dashboard.html (پنل ادمین)
+    #   - در غیر این صورت → /app/u/login.html (پنل کاربر — ورود با لایسنس)
+    @app.get("/")
+    async def root_redirect(request: Request):
+        if _valid_session(request):
+            return JSONResponse(
+                status_code=307,
+                headers={"Location": "/app/dashboard.html"},
+                content={"redirect": "/app/dashboard.html"},
+            )
         return JSONResponse(
-            status_code=410,
-            content={"detail": "این مسیر قدیمی حذف شده است — فقط مینی‌اپ"},
+            status_code=307,
+            headers={"Location": "/app/u/login.html"},
+            content={"redirect": "/app/u/login.html"},
         )
-    return await call_next(request)
-
-
-if _MINIAPP_STATIC_DIR.exists() and _MINIAPP_STATIC_DIR.is_dir():
-    app.mount("/miniapp", StaticFiles(directory=str(_MINIAPP_STATIC_DIR), html=True), name="miniapp_static")
-
-
-
-# ══════════════════════════════════════════════════════════════════
-# Parity pass 2 (2026-12-12): reporter user flow, admin per-account
-# (proxy / name-font / send-message / sessions-2FA / delete / orphan
-# owner), rollback apply, hourly self-backup group, group-subscription
-# purchase, own dedicated-bot management, reseller dashboard.
-# Live-account work goes through shared-DB queues executed by the
-# account's own SelfBot (cianet/miniapp_api.py) — never fake success.
-# ══════════════════════════════════════════════════════════════════
-
-class MiniappReporterRequest(BaseModel):
-    target_type: str = "channel"
-    target: str = ""
-    category: str = "scam"
-    scope: str = "peer"
-    confirm: bool = False
-
-
-def _reporter_enabled(m) -> bool:
-    try:
-        from cianet.bots.reporter import REPORTER_ENABLED
-        return bool(REPORTER_ENABLED) and bool(m.reporter_enabled())
-    except Exception:
-        return bool(m.reporter_enabled())
-
-
-@app.get("/api/miniapp/reporter")
-async def miniapp_reporter(request: Request):
-    """Reporter home: quota, history, queued bursts (bot parity)."""
-    ctx = _miniapp_auth(request)
-    m = _main(); uid = int(ctx["user_id"])
-    api = _miniapp_api()
-    return {"ok": True, "enabled": _reporter_enabled(m),
-            "multi_account": bool(m.reporter_multi_account()),
-            "daily_cap": int(m.reporter_daily_cap()),
-            "quota_left": int(m.reporter_quota_left(uid)),
-            "dup_hours": int(m.reporter_dup_hours()),
-            "history": m.list_reporter_logs(uid, limit=10),
-            "requests": api.list_reporter_requests(
-                _miniapp_db_path(), uid, limit=10)}
-
-
-@app.post("/api/miniapp/reporter")
-async def miniapp_reporter_create(req: MiniappReporterRequest,
-                                  request: Request):
-    """Queue one reporter burst — same gates as the bot confirm page:
-    enabled, quota left, exactly one valid target, explicit confirm.
-    The burst fires the whole remaining daily quota (bot semantics)."""
-    ctx = _miniapp_auth(request)
-    m = _main(); uid = int(ctx["user_id"])
-    if not req.confirm:
-        raise HTTPException(400, "برای ارسال گزارش تایید لازم است")
-    if not _reporter_enabled(m):
-        raise HTTPException(403, "ریپورتر توسط مدیریت غیرفعال شده است")
-    if int(m.reporter_quota_left(uid)) <= 0:
-        raise HTTPException(400, "سهمیه گزارش امروز تمام شده است")
-    raw = (req.target or "").strip()
-    if re.search(r"(?:t|telegram)\.me/(?:joinchat|\+)", raw, re.I):
-        raise HTTPException(
-            400, "لینک دعوت پشتیبانی نمی‌شود — یوزرنیم عمومی یا "
-                 "آیدی عددی هدف را بفرست")
-    try:
-        from cianet.bots.reporter import (extract_reporter_targets,
-                                          _TARGET_OK_RE)
-        targets = extract_reporter_targets(raw)
-        if len(targets) != 1 or not _TARGET_OK_RE.fullmatch(targets[0]):
-            raise HTTPException(
-                400, "هدف معتبر نیست — فقط یک @یوزرنیم، لینک یا "
-                     "آیدی عددی بفرست")
-    except HTTPException:
-        raise
-    except Exception:
-        pass
-    try:
-        row = _miniapp_api().enqueue_reporter_request(
-            _miniapp_db_path(), uid, req.target_type, raw,
-            req.category, req.scope)
-    except ValueError as e:
-        raise HTTPException(409, str(e))
-    m.log_action(uid, "reporter_miniapp_queued",
-                 f"target={raw[:80]} cat={req.category}")
-    return {"ok": True, "request": row,
-            "message": "درخواست گزارش ثبت شد — سلف آن را اجرا می‌کند؛ "
-                       "نتیجه همین‌جا نمایش داده می‌شود."}
-
-
-class MiniappReporterStopRequest(BaseModel):
-    id: int = 0
-
-
-@app.post("/api/miniapp/reporter/stop")
-async def miniapp_reporter_stop(req: MiniappReporterStopRequest,
-                                request: Request):
-    ctx = _miniapp_auth(request)
-    row = _miniapp_api().request_reporter_stop(
-        _miniapp_db_path(), int(ctx["user_id"]), req.id or None)
-    if not row:
-        raise HTTPException(404, "گزارش در حال اجرایی پیدا نشد")
-    return {"ok": True, "request": row}
-
-
-# ─── Admin per-account ────────────────────────────────────────────
-
-def _miniapp_admin_account_item(m, tag, acc):
-    entry = getattr(m, "ACCOUNTS", {}).get(tag)
-    bot = getattr(entry, "bot", None) if entry is not None else None
-    status = "ready" if bot is not None and getattr(bot, "my_id", None) \
-        else ("stopped" if acc.get("disabled") else "pending")
-    try:
-        st = m.get_all_state(tag) or {}
-    except Exception:
-        st = {}
-    proxy = acc.get("proxy") if isinstance(acc.get("proxy"), dict) else None
-    fonts = []
-    try:
-        for f in m.FONT_CHOICES:
-            fonts.append({"value": f,
-                          "label": (getattr(m, "FONT_FA", {}) or {}).get(f, f),
-                          "sample": m.apply_font("12:34", f)})
-    except Exception:
-        fonts = []
-    return {
-        "tag": tag,
-        "user_id": acc.get("tg_user_id"),
-        "owner_user_id": acc.get("owner_user_id"),
-        "orphan": bool(m.account_is_orphan(acc, tag)),
-        "phone": (acc.get("phone") or "")[:6] + "…",
-        "status": status,
-        "disabled": bool(acc.get("disabled")),
-        "features": {k: bool(st.get(k, False))
-                     for k, _label in m.FEATURE_LABELS},
-        "feature_labels": [{"key": k, "label": label}
-                           for k, label in m.FEATURE_LABELS],
-        # Proxy password/username never leave the server.
-        "proxy": ({"proxy_type": proxy.get("proxy_type"),
-                   "addr": proxy.get("addr"),
-                   "port": proxy.get("port"),
-                   "has_auth": bool(proxy.get("username"))}
-                  if proxy else None),
-        "base_name": (getattr(bot, "base_name", None)
-                      or st.get("base_name") or ""),
-        "current_font": (getattr(bot, "current_font", None)
-                         or st.get("current_font") or "bold"),
-        "fonts": fonts,
-    }
-
-
-@app.get("/api/miniapp/admin/accounts/{tag}")
-async def miniapp_admin_account_detail(tag: str, request: Request):
-    ctx = _miniapp_auth(request); _miniapp_require_admin(ctx)
-    m = _main(); cfg = m.load_config(); acc = cfg.get(tag)
-    if not isinstance(acc, dict):
-        raise HTTPException(404, "اکانت پیدا نشد")
-    return {"ok": True, "account": _miniapp_admin_account_item(m, tag, acc)}
-
-
-class MiniappAdminAccountOpRequest(BaseModel):
-    action: str = ""
-    confirm: bool = False
-    antiban_confirm: bool = False
-    # proxy
-    proxy_type: str = ""
-    addr: str = ""
-    port: int = 0
-    username: str = ""
-    password: str = ""
-    # appearance
-    base_name: str = ""
-    font: str = ""
-    # send-message
-    target: str = ""
-    text: str = ""
-    # sessions
-    hashes: List[str] = []
-    # 2FA (never logged / never stored plaintext)
-    old_password: str = ""
-    new_password: str = ""
-    hint: str = ""
-    email: str = ""
-    # orphan assign
-    owner: str = ""
-
-
-_ADMIN_QUEUE_ACTIONS = (
-    "send_message", "sessions_list", "sessions_kill", "sessions_wipe",
-    "tfa_status", "tfa_change", "tfa_remove", "tfa_email",
-    "tfa_reset", "tfa_reset_cancel")
-_ADMIN_SENSITIVE_ACTIONS = tuple(
-    a for a in _ADMIN_QUEUE_ACTIONS if a != "send_message")
-_ADMIN_ANTIBAN_ACTIONS = ("sessions_kill", "sessions_wipe", "tfa_reset")
-
-
-@app.post("/api/miniapp/admin/accounts/{tag}/op")
-async def miniapp_admin_account_op(tag: str,
-                                   req: MiniappAdminAccountOpRequest,
-                                   request: Request):
-    """Admin per-account operations (bot account-panel parity).
-
-    Direct shared-state writes: proxy (config; watcher restarts the
-    running account), name/font (bot_states; selfbot syncs live),
-    orphan owner (config), delete-account (journal + config removal;
-    watcher/startup recovery finishes). Live-account actions
-    (send-message, sessions, 2FA) are queued for that tag's SelfBot
-    and polled via /requests/{id}. Sessions/2FA keep the bot's
-    central capability gate — ADMIN role alone is not enough.
-    """
-    ctx = _miniapp_auth(request); _miniapp_require_admin(ctx)
-    m = _main(); actor = int(ctx["user_id"])
-    cfg = m.load_config(); acc = cfg.get(tag)
-    if not isinstance(acc, dict):
-        raise HTTPException(404, "اکانت پیدا نشد")
-    action = (req.action or "").strip().lower()
-    api = _miniapp_api()
-
-    if action == "set_proxy":
-        ptype = (req.proxy_type or "").strip().lower()
-        addr = (req.addr or "").strip()
-        port = int(req.port or 0)
-        if ptype not in ("socks5", "socks4", "http"):
-            raise HTTPException(400, "نوع پروکسی نامعتبر است")
-        if not addr or not (1 <= port <= 65535):
-            raise HTTPException(400, "آدرس و پورت پروکسی را درست وارد کن")
-        if not m._is_safe_proxy_host(addr):
-            raise HTTPException(
-                400, "آدرس پروکسی امن نیست (لوکال/خصوصی مسدود است)")
-        proxy = {"proxy_type": ptype, "addr": addr, "port": port,
-                 "rdns": True}
-        if (req.username or "").strip():
-            proxy["username"] = req.username.strip()
-            proxy["password"] = req.password or ""
-        acc["proxy"] = proxy
-        m.save_config(cfg)
-        m.log_action(actor, "admin_account_proxy_set",
-                     f"tag={tag} {ptype}://{addr}:{port} miniapp")
-        return {"ok": True,
-                "message": "پروکسی ذخیره شد — اکانت در حال اجرا با "
-                           "پروکسی جدید ری‌استارت می‌شود؛ اگر خاموش "
-                           "است در استارت بعدی اعمال می‌شود.",
-                "account": _miniapp_admin_account_item(m, tag, acc)}
-
-    if action == "remove_proxy":
-        if not req.confirm:
-            raise HTTPException(400, "برای حذف پروکسی تایید لازم است")
-        acc.pop("proxy", None)
-        m.save_config(cfg)
-        m.log_action(actor, "admin_account_proxy_removed",
-                     f"tag={tag} miniapp")
-        return {"ok": True,
-                "message": "پروکسی حذف شد — اکانت در حال اجرا بدون "
-                           "پروکسی ری‌استارت می‌شود.",
-                "account": _miniapp_admin_account_item(m, tag, acc)}
-
-    if action == "set_name":
-        name = re.sub(r"^(\[\d{2}:\d{2}\]\s*|\d{2}:\d{2}\s*)+", "",
-                      req.base_name or "")
-        name = name.replace("[", "").replace("]", "").strip()
-        if not name:
-            raise HTTPException(400, "اسم پایه را وارد کن")
-        name = name[:int(getattr(m, "MAX_BASE_NAME_LEN", 64))]
-        m.set_state(tag, "base_name", name)
-        entry = getattr(m, "ACCOUNTS", {}).get(tag)
-        bot = getattr(entry, "bot", None) if entry is not None else None
-        if bot is not None:
-            try:
-                bot.base_name = name
-            except Exception:
-                pass
-        m.log_action(actor, "admin_account_name_set",
-                     f"tag={tag} miniapp")
-        return {"ok": True, "base_name": name,
-                "message": "اسم پایه ذخیره شد — سلف آن را زنده اعمال "
-                           "می‌کند (با تایم/بیو روشن روی پروفایل می‌نشیند)."}
-
-    if action == "set_font":
-        font = (req.font or "").strip()
-        if font not in list(m.FONT_CHOICES):
-            raise HTTPException(400, "فونت نامعتبر است")
-        m.set_state(tag, "current_font", font)
-        entry = getattr(m, "ACCOUNTS", {}).get(tag)
-        bot = getattr(entry, "bot", None) if entry is not None else None
-        if bot is not None:
-            try:
-                bot.current_font = font
-            except Exception:
-                pass
-        m.log_action(actor, "admin_account_font_set",
-                     f"tag={tag} font={font} miniapp")
-        return {"ok": True, "current_font": font,
-                "message": "فونت ساعت ذخیره شد — سلف آن را زنده اعمال می‌کند."}
-
-    if action == "assign_owner":
-        if not m.account_is_orphan(acc, tag):
-            raise HTTPException(400, "این سلف بدون مالک نیست")
-        q = (req.owner or "").strip().lstrip("@")
-        if not q:
-            raise HTTPException(400, "آیدی عددی یا یوزرنیم مالک را وارد کن")
-        if q.isdigit():
-            target = int(q); user = m.get_user(target)
-        else:
-            matches = m.search_users(q) or []
-            if not matches:
-                raise HTTPException(
-                    404, "کاربری با این یوزرنیم پیدا نشد — آیدی عددی "
-                         "را بفرست یا اول از او بخواه ربات را استارت کند")
-            if len(matches) > 1:
-                raise HTTPException(
-                    400, "چند کاربر با این یوزرنیم هست — آیدی عددی دقیق "
-                         "را وارد کن: " + "، ".join(
-                             str(x.get("user_id")) for x in matches[:8]))
-            user = matches[0]; target = int(user["user_id"])
-        if not user:
-            m.upsert_user(target)
-        acc["owner_user_id"] = target
-        m.save_config(cfg)
-        m.log_action(actor, "orphan_assign",
-                     f"tag={tag} → user={target} miniapp")
-        return {"ok": True, "owner_user_id": target,
-                "message": "مالک تعیین شد — همه قابلیت‌های سلف برای "
-                           "آن کاربر فعال است.",
-                "account": _miniapp_admin_account_item(m, tag, acc)}
-
-    if action == "delete_account":
-        if not req.confirm:
-            raise HTTPException(400, "برای حذف اکانت تایید لازم است")
-        journal = m._load_account_delete_journal()
-        journal[tag] = "DELETE_PENDING"
-        m._save_account_delete_journal(journal)
-        cfg.pop(tag, None)
-        m.save_config(cfg)
-        # If the runtime lives in this process, finish inline exactly
-        # like the bot; otherwise the selfbot watcher stops it and
-        # completes the journal (session files + state), and startup
-        # recovery is the backstop. Report honestly which happened.
-        completed = False
-        entry = getattr(m, "ACCOUNTS", {}).get(tag)
-        if entry is None:
-            try:
-                if m._remove_session_files(tag):
-                    m.clear_state(tag)
-                    journal = m._load_account_delete_journal()
-                    journal.pop(tag, None)
-                    m._save_account_delete_journal(journal)
-                    completed = True
-            except Exception:
-                completed = False
-        m.log_action(actor, "admin_account_delete",
-                     f"tag={tag} completed={completed} miniapp")
-        return {"ok": True, "completed": completed,
-                "message": ("اکانت کامل حذف شد." if completed else
-                            "حذف ثبت شد — سلف در حال توقف است و حذف "
-                            "فایل سشن توسط سرویس سلف‌بات کامل می‌شود.")}
-
-    if action in _ADMIN_QUEUE_ACTIONS:
-        if action in _ADMIN_SENSITIVE_ACTIONS:
-            allowed, _reason = m.authorize_sensitive_account_action(
-                actor, tag)
-            if not allowed:
-                raise HTTPException(
-                    403, "نشست‌ها و رمز دو مرحله‌ای فقط برای مالک "
-                         "سیستم یا کاربر دارای مجوز امنیت اکانت است — "
-                         "نقش ادمین به‌تنهایی کافی نیست.")
-        if action in ("sessions_kill", "sessions_wipe", "tfa_change",
-                      "tfa_remove", "tfa_reset") and not req.confirm:
-            raise HTTPException(400, "برای این عملیات تایید لازم است")
-        if action in _ADMIN_ANTIBAN_ACTIONS \
-                and not req.antiban_confirm \
-                and not m.is_owner_bypass(actor) \
-                and m.is_dangerous_account(dict(acc, tag=tag)):
-            raise HTTPException(
-                409, "این اکانت محافظت Anti-Ban دارد (شماره غیرایرانی "
-                     "یا نامشخص) — تایید اضافه لازم است.")
-        payload, secret = {}, None
-        if action == "send_message":
-            target = (req.target or "").strip()
-            text = req.text or ""
-            if not target or not text.strip():
-                raise HTTPException(400, "مقصد و متن پیام را وارد کن")
-            if len(text) > 4096:
-                raise HTTPException(400, "متن پیام خیلی بلند است")
-            payload = {"target": target, "text": text}
-        elif action == "sessions_kill":
-            hashes = [str(h) for h in (req.hashes or []) if str(h).strip()]
-            if not hashes:
-                raise HTTPException(400, "نشستی انتخاب نشده است")
-            payload = {"hashes": hashes[:50]}
-        elif action == "tfa_change":
-            if not req.old_password or not req.new_password:
-                raise HTTPException(
-                    400, "رمز فعلی و رمز جدید را وارد کن")
-            secret = {"old_password": req.old_password,
-                      "new_password": req.new_password,
-                      "hint": (req.hint or "")[:64]}
-        elif action == "tfa_remove":
-            if not req.old_password:
-                raise HTTPException(400, "رمز فعلی را وارد کن")
-            secret = {"old_password": req.old_password}
-        elif action == "tfa_email":
-            if not req.old_password or "@" not in (req.email or ""):
-                raise HTTPException(
-                    400, "رمز فعلی و ایمیل جدید معتبر را وارد کن")
-            secret = {"old_password": req.old_password,
-                      "email": req.email.strip()}
-        try:
-            row = api.enqueue_admin_account_request(
-                _miniapp_db_path(), tag, actor, action, payload=payload,
-                secret=secret,
-                antiban_confirmed=bool(req.antiban_confirm))
-        except ValueError as e:
-            raise HTTPException(503, str(e))
-        m.log_action(actor, f"admin_account_{action}",
-                     f"tag={tag} req={row['id']} miniapp")
-        return {"ok": True, "request": row,
-                "message": "درخواست ثبت شد — سلف همین اکانت آن را "
-                           "اجرا می‌کند."}
-    raise HTTPException(400, "اقدام نامعتبر است")
-
-
-@app.get("/api/miniapp/admin/accounts/{tag}/requests/{request_id}")
-async def miniapp_admin_account_request(tag: str, request_id: int,
-                                        request: Request):
-    ctx = _miniapp_auth(request); _miniapp_require_admin(ctx)
-    row = _miniapp_api().get_admin_account_request(
-        _miniapp_db_path(), request_id)
-    if not row or row.get("tag") != tag:
-        raise HTTPException(404, "درخواست پیدا نشد")
-    if row.get("actor_id") != int(ctx["user_id"]) \
-            and not ctx.get("is_owner"):
-        raise HTTPException(403, "این درخواست برای کاربر دیگری است")
-    return {"ok": True, "request": row}
-
-
-# ─── Hourly self-backup group (owner only) ────────────────────────
-
-class MiniappSelfBackupRequest(BaseModel):
-    action: str = ""          # check | set | toggle | clear
-    group_id: str = ""
-    enabled: Optional[bool] = None
-    confirm: bool = False
-
-
-def _bot_api_call(token: str, method: str, params: dict):
-    """Telegram Bot API call; token only ever goes to api.telegram.org
-    and is never logged/returned. Returns result dict or None."""
-    import urllib.request as _ur
-    try:
-        body = json.dumps(params).encode("utf-8")
-        req = _ur.Request(
-            "https://api.telegram.org/bot%s/%s" % (token, method),
-            data=body, headers={"Content-Type": "application/json"})
-        with _ur.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return data.get("result") if data.get("ok") else None
-    except Exception:
-        return None
-
-
-def _admin_bot_token(m) -> str:
-    tokens = _miniapp_bot_tokens(m)
-    return tokens[0] if tokens else ""
-
-
-@app.get("/api/miniapp/admin/self-backup")
-async def miniapp_admin_self_backup(request: Request):
-    ctx = _miniapp_auth(request); _miniapp_require_owner(ctx)
-    m = _main()
-    group = m.self_backup_group()
-    return {"ok": True, "group_id": group,
-            "enabled": bool(group) and bool(m.self_backup_enabled()),
-            "on": bool(m.self_backup_enabled())}
-
-
-@app.post("/api/miniapp/admin/self-backup")
-async def miniapp_admin_self_backup_set(req: MiniappSelfBackupRequest,
-                                        request: Request):
-    """Hourly encrypted session-backup group — same settings keys and
-    live-resolve-before-save rule as the bot wizard. Forward-from-group
-    is impossible in a Mini App, so the numeric group ID is entered
-    and verified with getChat (bot must be a member)."""
-    ctx = _miniapp_auth(request); _miniapp_require_owner(ctx)
-    m = _main(); actor = int(ctx["user_id"])
-    action = (req.action or "").strip().lower()
-    if action in ("check", "set"):
-        raw = (req.group_id or "").replace(" ", "").strip()
-        if not re.fullmatch(r"-\d{5,19}", raw):
-            raise HTTPException(
-                400, "آیدی عددی گروه را وارد کن (مثل -1001234567890)")
-        token = _admin_bot_token(m)
-        if not token:
-            raise HTTPException(
-                503, "توکن ربات در سرویس پنل در دسترس نیست — گروه "
-                     "را از ربات تنظیم کن")
-        chat = await asyncio.to_thread(
-            _bot_api_call, token, "getChat", {"chat_id": int(raw)})
-        if not chat:
-            raise HTTPException(
-                400, "گروه پیدا نشد — ربات باید عضو گروه باشد؛ ربات "
-                     "را اضافه کن، یک پیام در گروه بفرست و دوباره تلاش کن")
-        title = chat.get("title") or raw
-        if action == "check":
-            return {"ok": True, "group_id": int(raw), "title": title}
-        if not req.confirm:
-            raise HTTPException(400, "برای ذخیره گروه تایید لازم است")
-        m.set_setting(m.SELF_BACKUP_GROUP_SETTING, raw, actor_id=actor)
-        m.set_setting(m.SELF_BACKUP_ENABLED_SETTING, "1", actor_id=actor)
-        m.log_action(actor, "self_backup_group_set",
-                     f"group={raw} miniapp")
-        return {"ok": True, "group_id": int(raw), "title": title,
-                "enabled": True,
-                "message": "گروه بکاپ ساعتی ذخیره و روشن شد."}
-    if action == "toggle":
-        if not m.self_backup_group():
-            raise HTTPException(400, "اول گروه بکاپ را تنظیم کن")
-        new = bool(req.enabled) if req.enabled is not None \
-            else not m.self_backup_enabled()
-        m.set_setting(m.SELF_BACKUP_ENABLED_SETTING,
-                      "1" if new else "0", actor_id=actor)
-        m.log_action(actor, "self_backup_toggled",
-                     f"enabled={new} miniapp")
-        return await miniapp_admin_self_backup(request)
-    if action == "clear":
-        if not req.confirm:
-            raise HTTPException(400, "برای حذف گروه بکاپ تایید لازم است")
-        m.set_setting(m.SELF_BACKUP_GROUP_SETTING, "", actor_id=actor)
-        m.set_setting(m.SELF_BACKUP_ENABLED_SETTING, "0", actor_id=actor)
-        m.log_action(actor, "self_backup_cleared", "miniapp")
-        return await miniapp_admin_self_backup(request)
-    raise HTTPException(400, "اقدام نامعتبر است")
-
-
-# ─── Rollback apply (owner only, inside admin/update) ─────────────
-
-def _miniapp_rollback_candidates():
-    install = Path(os.environ.get("CIANET_INSTALL_DIR") or _PROJECT_DIR)
-    vdir = install / "versions"
-    out = []
-    if vdir.is_dir():
-        for pat, kind in (("main.py.pre-*", "بکاپ"),
-                          ("v*.py", "نسخه قدیمی")):
-            for f in sorted(vdir.glob(pat), reverse=True):
-                if f.is_file() and not f.name.endswith(".commit"):
-                    out.append({"name": f.name, "kind": kind,
-                                "size": f.stat().st_size})
-        stable = vdir / "stable"
-        if stable.is_dir():
-            for f in sorted(stable.glob("*.py"), reverse=True):
-                if f.is_file():
-                    out.append({"name": "stable/" + f.name,
-                                "kind": "stable",
-                                "size": f.stat().st_size})
-    return install, vdir, out[:40]
-
-
-async def _miniapp_rollback_apply(name: str, actor: int):
-    """Bot _owner_rollback_go parity: traversal guard, .commit sidecar
-    git checkout of the whole tree, legacy AST-checked main.py copy,
-    pre-rollback backup, mark_rolled_back, honest restart report."""
-    import ast as _ast
-    import subprocess as _sp
-    install, vdir, _cands = _miniapp_rollback_candidates()
-    main_py = install / "main.py"
-    stable_ok = False
-    if name.startswith("stable/") and name.count("/") == 1:
-        sub = name[len("stable/"):]
-        stable_ok = bool(sub) and "\\" not in sub \
-            and sub not in (".", "..")
-    if not name or name in (".", "..") or name.endswith(".commit") \
-            or (("/" in name or "\\" in name) and not stable_ok):
-        raise HTTPException(400, "نام نسخه نامعتبر است")
-    src = vdir / name
-    if not src.is_file():
-        src = vdir / "stable" / name
-    try:
-        resolved, vres = src.resolve(), vdir.resolve()
-        inside = resolved != vres and vres in resolved.parents
-    except Exception:
-        inside = False
-    if not src.is_file() or not inside:
-        raise HTTPException(404, "نسخه پیدا نشد")
-    if not main_py.is_file():
-        raise HTTPException(400, "main.py در مسیر نصب پیدا نشد")
-    vdir.mkdir(parents=True, exist_ok=True)
-    backup_name = "main.py.pre-rollback.%d" % int(time.time())
-    backup_path = vdir / backup_name
-    sidecar = vdir / (name + ".commit")
-    used_git = False
-    if sidecar.is_file():
-        commit = sidecar.read_text(encoding="utf-8").strip()
-        if not re.fullmatch(r"[0-9a-f]{7,40}", commit or ""):
-            raise HTTPException(
-                400, "سایدکار کامیت این نسخه خراب است — rollback ممکن نیست")
-        shutil.copy2(main_py, backup_path)
-        cur = await asyncio.to_thread(
-            _sp.run, ["git", "rev-parse", "HEAD"], cwd=str(install),
-            capture_output=True, text=True, timeout=5)
-        if cur.returncode == 0 and cur.stdout.strip():
-            try:
-                (vdir / (backup_name + ".commit")).write_text(
-                    cur.stdout.strip(), encoding="utf-8")
-            except Exception:
-                pass
-        co = await asyncio.to_thread(
-            _sp.run, ["git", "checkout", commit, "--", "."],
-            cwd=str(install), capture_output=True, text=True, timeout=30)
-        if co.returncode != 0:
-            raise HTTPException(
-                400, "بازیابی نسخه با گیت ناموفق بود: "
-                     + (co.stderr or "")[:200])
-        used_git = True
-        for root, dirs, _files in os.walk(install):
-            if "__pycache__" in dirs:
-                dirs.remove("__pycache__")
-                shutil.rmtree(os.path.join(root, "__pycache__"),
-                              ignore_errors=True)
-    else:
-        try:
-            _ast.parse(src.read_text(encoding="utf-8"))
-        except Exception as e:
-            raise HTTPException(
-                400, "فایل نسخه انتخابی معتبر نیست: %s" % e)
-        shutil.copy2(main_py, backup_path)
-        try:
-            shutil.copy2(src, main_py)
-        except Exception as e:
-            try:
-                shutil.copy2(backup_path, main_py)
-            except Exception:
-                pass
-            raise HTTPException(
-                400, "جایگزینی ناموفق بود و main.py برگردانده شد: %s" % e)
-    try:
-        import cianet_updater as _upd
-        _upd.mark_rolled_back()
-    except Exception:
-        pass
-    # Restart: selfbot + panel services. Report honestly — the file
-    # rollback already happened even if systemctl is unavailable.
-    restart = {"attempted": True, "ok": False, "message": ""}
-    services = []
-    env_svc = os.environ.get("CIANET_SERVICE_NAME", "").strip()
-    if env_svc:
-        services.append(env_svc)
-    for cand in ("selfbot", "cianet-panel", "cianet"):
-        if cand not in services:
-            services.append(cand)
-    restarted = []
-    for svc in services:
-        done = False
-        for cmd in (["sudo", "-n", "systemctl", "restart", svc],
-                    ["systemctl", "restart", svc]):
-            try:
-                r = await asyncio.to_thread(
-                    _sp.run, cmd, capture_output=True, text=True,
-                    timeout=20)
-                if r.returncode == 0:
-                    done = True
-                    break
-            except Exception:
-                continue
-        if done:
-            restarted.append(svc)
-            if svc in ("selfbot", "cianet") and env_svc:
-                break
-    restart["ok"] = bool(restarted)
-    restart["services"] = restarted
-    restart["message"] = (
-        "سرویس‌ها ری‌استارت شدند: " + "، ".join(restarted)
-        if restarted else
-        "فایل‌ها برگشتند ولی ری‌استارت خودکار انجام نشد — دستی اجرا کن: "
-        "sudo systemctl restart selfbot cianet-panel")
-    _main().log_action(actor, "version_rollback",
-                       f"name={name} git={used_git} miniapp")
-    return {"ok": True, "backup_name": backup_name,
-            "used_git": used_git, "restart": restart,
-            "message": "Rollback انجام شد. " + restart["message"]}
-
-
-# ─── Group-subscription purchase ──────────────────────────────────
-
-def _group_sub_gate(m, ctx, uid):
-    """Same gate as bot _group_sub_gate_ok."""
-    if not m.group_sub_enabled():
-        return "خرید اشتراک گروهی توسط مدیریت غیرفعال شده است"
-    role = str(ctx.get("role") or "").upper()
-    if role in (m.ROLE_OWNER, m.ROLE_ADMIN) or ctx.get("is_admin"):
-        return "اشتراک گروهی برای مالک/ادمین نیست"
-    sub = m.get_active_subscription(uid)
-    if sub and sub.get("status") == "active":
-        return "اشتراک فعال داری — اشتراک گروهی برای کاربر بدون اشتراک است"
-    return ""
-
-
-@app.get("/api/miniapp/group-sub")
-async def miniapp_group_sub(request: Request):
-    ctx = _miniapp_auth(request)
-    m = _main(); uid = int(ctx["user_id"]); cp = _crypto()
-    discount = int(m.group_sub_discount_percent())
-    plans = []
-    for row in m.list_pricing():
-        name = row.get("plan") or ""
-        if m.is_group_plan(name) or name == m.DEDICATED_BOT_PLAN:
-            continue
-        totals = {}
-        for seats in m.GROUP_SEATS_CHOICES:
-            total = int(round(int(row["price_toman"]) * seats
-                              * (100 - discount) / 100 / 1000.0)) * 1000
-            totals[str(seats)] = max(1000, total)
-        plans.append({"plan": name,
-                      "price_toman": int(row["price_toman"]),
-                      "duration_days": int(row["duration_days"]),
-                      "totals": totals})
-    reason = _group_sub_gate(m, ctx, uid)
-    return {"ok": True, "enabled": bool(m.group_sub_enabled()),
-            "eligible": not reason, "reason": reason,
-            "discount_percent": discount,
-            "seats": list(m.GROUP_SEATS_CHOICES), "plans": plans,
-            "wallets": cp.list_wallets(_miniapp_db_path(),
-                                       only_enabled=True),
-            "networks": list(cp.NETWORKS),
-            "network_labels": cp.NETWORK_LABELS_FA}
-
-
-class MiniappGroupSubInvoiceRequest(BaseModel):
-    base_plan: str = ""
-    seats: int = 2
-    network: str = ""
-
-
-@app.post("/api/miniapp/group-sub/invoice")
-async def miniapp_group_sub_invoice(req: MiniappGroupSubInvoiceRequest,
-                                    request: Request):
-    """Group plan registration + order + crypto invoice (bot parity).
-    After payment maybe_fulfill_group_order issues member licenses."""
-    ctx = _miniapp_auth(request)
-    m = _main(); uid = int(ctx["user_id"]); cp = _crypto()
-    reason = _group_sub_gate(m, ctx, uid)
-    if reason:
-        raise HTTPException(403, reason)
-    if int(req.seats) not in tuple(m.GROUP_SEATS_CHOICES):
-        raise HTTPException(400, "تعداد نفرات نامعتبر است")
-    base = None
-    for row in m.list_pricing():
-        if row.get("plan") == req.base_plan \
-                and not m.is_group_plan(row["plan"]) \
-                and row["plan"] != m.DEDICATED_BOT_PLAN:
-            base = row
-            break
-    if not base:
-        raise HTTPException(400, "پلن پایه نامعتبر است")
-    group = m.register_group_plan(base, int(req.seats))
-    base_usdt = await _miniapp_plan_base_usdt(
-        group["plan"], int(group["price_toman"]))
-    order = m.create_order(uid, group["plan"],
-                           int(group["price_toman"]), base_usdt)
-    if not isinstance(order, dict) or "id" not in order:
-        raise HTTPException(400, "ساخت سفارش انجام نشد")
-    try:
-        salt = float(order.get("amount_salt") or 0)
-    except (TypeError, ValueError):
-        salt = 0.0
-    order_base = max(0.0, float(order.get("amount_usdt") or base_usdt)
-                     - salt)
-    try:
-        inv = cp.create_invoice(
-            _miniapp_db_path(), uid, group["plan"], req.network,
-            order_base, duration_days=int(group["duration_days"]),
-            order_id=order["id"])
-    except Exception as e:
-        raise HTTPException(400, str(e))
-    return {"ok": True, "invoice": inv, "group_plan": group,
-            "order_no": order.get("order_no")}
-
-
-# ─── User's own dedicated bot ─────────────────────────────────────
-
-def _my_dedicated_bots(m, uid):
-    return [b for b in m.list_dedicated_bots(limit=200)
-            if int(b.get("owner_id") or 0) == uid
-            or int(b.get("reseller_id") or 0) == uid]
-
-
-@app.get("/api/miniapp/dedicated-bot")
-async def miniapp_dedicated_bot(request: Request):
-    ctx = _miniapp_auth(request)
-    m = _main(); uid = int(ctx["user_id"]); cp = _crypto()
-    try:
-        m.reap_dedicated_children()
-    except Exception:
-        pass
-    bots = [_miniapp_bot_public(b) for b in _my_dedicated_bots(m, uid)]
-    return {"ok": True, "bots": bots,
-            "price_toman": int(m.dedicated_bot_price()),
-            "days": int(m.get_setting("dedicated_bot_days", "30") or 30),
-            "wallets": cp.list_wallets(_miniapp_db_path(),
-                                       only_enabled=True),
-            "networks": list(cp.NETWORKS),
-            "network_labels": cp.NETWORK_LABELS_FA}
-
-
-class MiniappDedicatedCreateRequest(BaseModel):
-    token: str = ""
-    owner_id: int = 0
-    network: str = ""
-
-
-@app.post("/api/miniapp/dedicated-bot")
-async def miniapp_dedicated_bot_create(req: MiniappDedicatedCreateRequest,
-                                       request: Request):
-    """Create own dedicated-bot request + crypto invoice (bot wizard
-    parity). Token is live-validated with Telegram getMe, stored only
-    in the dedicated_bots row (as the bot does), never returned/logged.
-    Activation happens on payment via the existing post-paid flow."""
-    ctx = _miniapp_auth(request)
-    m = _main(); uid = int(ctx["user_id"]); cp = _crypto()
-    token = (req.token or "").strip()
-    if not re.fullmatch(r"\d+:[A-Za-z0-9_-]{30,}", token):
-        raise HTTPException(
-            400, "قالب توکن ربات درست نیست — توکن BotFather را بفرست")
-    owner_id = int(req.owner_id or 0) or uid
-    me = await asyncio.to_thread(_bot_api_call, token, "getMe", {})
-    if not me:
-        raise HTTPException(
-            400, "توکن ربات معتبر نیست یا تلگرام آن را تایید نکرد")
-    bot_id = m.create_dedicated_bot(uid, owner_id, token)
-    price = int(m.dedicated_bot_price())
-    base_usdt = await _miniapp_plan_base_usdt(m.DEDICATED_BOT_PLAN, price)
-    order = m.create_order(uid, m.DEDICATED_BOT_PLAN, price, base_usdt)
-    if not isinstance(order, dict) or "id" not in order:
-        raise HTTPException(
-            400, "درخواست ربات ثبت شد ولی ساخت سفارش انجام نشد — "
-                 "با پشتیبانی در تماس باش")
-    try:
-        salt = float(order.get("amount_salt") or 0)
-    except (TypeError, ValueError):
-        salt = 0.0
-    order_base = max(0.0, float(order.get("amount_usdt") or base_usdt)
-                     - salt)
-    try:
-        inv = cp.create_invoice(
-            _miniapp_db_path(), uid, m.DEDICATED_BOT_PLAN, req.network,
-            order_base,
-            duration_days=int(m.get_setting("dedicated_bot_days", "30")
-                              or 30),
-            order_id=order["id"])
-    except Exception as e:
-        raise HTTPException(400, str(e))
-    m.log_action(uid, "dedicated_bot_requested",
-                 f"bot#{bot_id} owner={owner_id} miniapp")
-    return {"ok": True,
-            "bot": _miniapp_bot_public(m.get_dedicated_bot(bot_id)),
-            "bot_username": me.get("username"),
-            "invoice": inv, "order_no": order.get("order_no")}
-
-
-class MiniappDedicatedActionRequest(BaseModel):
-    action: str = ""          # toggle | health
-    confirm: bool = False
-
-
-@app.post("/api/miniapp/dedicated-bot/{bot_id}/action")
-async def miniapp_dedicated_bot_action(
-        bot_id: int, req: MiniappDedicatedActionRequest,
-        request: Request):
-    """Own-bot toggle/health only. Extend/revoke/delete stay admin
-    (bot parity — no free renewal path exists in the bot either)."""
-    ctx = _miniapp_auth(request)
-    m = _main(); uid = int(ctx["user_id"])
-    b = m.get_dedicated_bot(bot_id)
-    if not b or (int(b.get("owner_id") or 0) != uid
-                 and int(b.get("reseller_id") or 0) != uid):
-        raise HTTPException(404, "ربات اختصاصی تو پیدا نشد")
-    action = (req.action or "").strip().lower()
-    if action == "health":
-        return {"ok": True, "bot": _miniapp_bot_public(b)}
-    if action != "toggle":
-        raise HTTPException(400, "اقدام نامعتبر است")
-    if not req.confirm:
-        raise HTTPException(400, "برای روشن/خاموش کردن تایید لازم است")
-    pid = b.get("pid") or 0
-    try:
-        alive = bool(m._dedicated_bot_process_alive(pid)) if pid else False
-    except Exception:
-        alive = False
-    if b["status"] == "active" and alive:
-        await m._stop_process_by_pid(pid)
-        m.update_dedicated_bot_status(bot_id, "stopped")
-    elif b["status"] in ("stopped", "active"):
-        bot_dir = await asyncio.to_thread(
-            m._spawn_dedicated_bot, bot_id, b["owner_id"], b["token"])
-        new_pid = m._read_pidfile(bot_dir)
-        m.update_dedicated_bot_status(bot_id, "active",
-                                      bot_dir=bot_dir, pid=new_pid)
-    else:
-        raise HTTPException(
-            400, "این ربات در وضعیت «%s» است و روشن نمی‌شود — "
-                 "اول پرداخت/فعال‌سازی را کامل کن" % b["status"])
-    m.log_action(uid, "dedicated_bot_toggle_own",
-                 f"bot#{bot_id} miniapp")
-    return {"ok": True,
-            "bot": _miniapp_bot_public(m.get_dedicated_bot(bot_id))}
-
-
-# ─── Reseller dashboard ───────────────────────────────────────────
-
-def _reseller_gate(m, ctx):
-    role = str(ctx.get("role") or "").upper()
-    if role in (m.ROLE_RESELLER, m.ROLE_OWNER, m.ROLE_ADMIN) \
-            or ctx.get("is_admin"):
-        return role
-    raise HTTPException(403, "داشبورد نمایندگی فقط برای نماینده‌هاست")
-
-
-@app.get("/api/miniapp/reseller-dashboard")
-async def miniapp_reseller_dashboard(request: Request):
-    """Customers + subscription status + own licenses (bot dashboard
-    parity). Customers are strictly list_users_for_reseller(uid)."""
-    ctx = _miniapp_auth(request)
-    m = _main(); uid = int(ctx["user_id"])
-    role = _reseller_gate(m, ctx)
-    customers = []
-    active = 0
-    for u in m.list_users_for_reseller(uid):
-        cuid = int(u["user_id"])
-        sub = m.get_active_subscription(cuid)
-        is_active = bool(sub and sub.get("status") == "active")
-        active += 1 if is_active else 0
-        customers.append({
-            "user_id": cuid, "username": u.get("username"),
-            "first_name": u.get("first_name"),
-            "created_at": u.get("created_at"),
-            "subscription_active": is_active,
-            "expire_date": (sub or {}).get("expire_date"),
-            "plan": (sub or {}).get("plan")})
-    licenses = m.list_licenses(50, created_by=uid)
-    return {"ok": True, "role": role, "customers": customers,
-            "customers_count": len(customers),
-            "active_subscriptions": active,
-            "licenses": licenses}
-
-
-class MiniappResellerLicenseRequest(BaseModel):
-    duration_days: int = 30
-    max_uses: int = 1
-    count: int = 1
-    confirm: bool = False
-
-
-@app.post("/api/miniapp/reseller-dashboard/licenses")
-async def miniapp_reseller_license_create(
-        req: MiniappResellerLicenseRequest, request: Request):
-    """License creation through the core matrix — reseller gets
-    account licenses only (forced here and re-checked in core)."""
-    ctx = _miniapp_auth(request)
-    m = _main(); uid = int(ctx["user_id"])
-    _reseller_gate(m, ctx)
-    if not req.confirm:
-        raise HTTPException(400, "برای ساخت لایسنس تایید لازم است")
-    days = int(req.duration_days or 0)
-    uses = int(req.max_uses or 1)
-    count = max(1, min(50, int(req.count or 1)))
-    if days <= 0 or days > 3650:
-        raise HTTPException(400, "مدت لایسنس (روز) نامعتبر است")
-    if uses < 1 or uses > 1000:
-        raise HTTPException(400, "تعداد استفاده نامعتبر است")
-    if count == 1:
-        out = m.create_license(m.LICENSE_TYPE_ACCOUNT, days, uid,
-                               max_uses=uses)
-        if not out or out.get("error"):
-            raise HTTPException(
-                403, "ساخت لایسنس مجاز نیست (%s)"
-                     % (out or {}).get("error", "نامشخص"))
-        created = [out]
-    else:
-        out = m.create_license_batch(m.LICENSE_TYPE_ACCOUNT, days, uid,
-                                     count, max_uses=uses)
-        if not out or out.get("error"):
-            raise HTTPException(
-                403, "ساخت لایسنس مجاز نیست (%s)"
-                     % (out or {}).get("error", "نامشخص"))
-        created = out.get("licenses") or []
-    return {"ok": True, "created": created,
-            "licenses": m.list_licenses(50, created_by=uid)}
-
-
-
-@app.get("/{_path:path}")
-async def unknown_path_redirect(_path: str):
-    # هر مسیر ناشناخته‌ی مرورگری به مینی‌اپ می‌رود.
-    if _path.startswith("api/"):
-        return JSONResponse(status_code=404, content={"detail": "Not found"})
-    return _miniapp_redirect()
 
 
 if __name__ == "__main__":

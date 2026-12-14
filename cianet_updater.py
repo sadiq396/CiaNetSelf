@@ -633,7 +633,7 @@ def apply_update(repo_dir: str = None, restart: bool = True, main_loop: object =
         # v2.14.2 (BUG-18b): چک syntax به هر دو فایل کلیدی گسترش یافت —
         # main.py و web_panel.py. قبلاً فقط main.py چک می‌شد؛ یک
         # web_panel.py با SyntaxError از این چک رد می‌شد و بعد از restart
-        # سرویس مینی‌اپ روی کد خراب بالا می‌آمد. (cianet_updater.py خودش در حال
+        # پنل وب روی کد خراب بالا می‌آمد. (cianet_updater.py خودش در حال
         # replace شدن است — چک کردنش ممکن نیست و لازم هم نیست.)
         # v2.16.0 (SPLIT): کل پکیج cianet/ هم به چک اضافه شد — بدون این،
         # یک فایل خراب داخل پکیج از این گار رد می‌شد و بعد از restart
@@ -894,7 +894,7 @@ def apply_update(repo_dir: str = None, restart: bool = True, main_loop: object =
                 except Exception:
                     msg += f"\n❌ SIGTERM هم ناموفق — دستی بزن: sudo systemctl restart {svc_name}"
 
-            # M-22: ری‌استارت سرویس مینی‌اپ (cianet-panel) در صورت فعال بودن
+            # M-22: ری‌استارت سرویس پنل وب (cianet-panel) در صورت فعال بودن
             # v2.23.4 (AUDIT-43 43-e#8 · MED): قبلاً plain systemctl به‌صورتِ
             # سایلنت شکست می‌خورد — در دیپلویِ جدا، updater داخل پروسهٔ پنل
             # با user غیر از root اجرا می‌شود و بدونِ sudoers/polkit اجازهٔ
@@ -931,12 +931,12 @@ def apply_update(repo_dir: str = None, restart: bool = True, main_loop: object =
                         if rc.returncode == 0:
                             _panel_done = True
                     if _panel_done:
-                        msg += f"\n🔄 سرویس مینی‌اپ هم restart شد ({_panel_service})..."
+                        msg += f"\n🔄 پنل وب هم restart شد ({_panel_service})..."
                     else:
-                        msg += ("\n⚠️ restart سرویس مینی‌اپ ناموفق بود — دستی: "
+                        msg += ("\n⚠️ restart پنل وب ناموفق بود — دستی: "
                                 f"sudo systemctl restart {_panel_service}")
             except Exception as _e:
-                msg += (f"\n⚠️ restart سرویس مینی‌اپ ناموفق ({_e}) — دستی: "
+                msg += (f"\n⚠️ restart پنل وب ناموفق ({_e}) — دستی: "
                         f"sudo systemctl restart {_panel_service}")
             return True, msg
 

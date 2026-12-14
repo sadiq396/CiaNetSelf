@@ -1,0 +1,48 @@
+/* CiaNet Self — Mini App Phase 2 | افزودنی‌های کوچک
+   فقط همین چند کلاس اضافه شده‌اند؛ بقیه کلاس‌ها (card, btn, btn-blue,
+   btn-dark, input, row, kv, empty, toast, menu-grid, menu-btn) از
+   styles.css می‌آیند و اینجا بازتعریف نمی‌شوند. سبک شیشه‌ای تیره حفظ شده. */
+
+/* شبکه ابزارها در صفحه اصلی ابزارها (مثل menu-grid ولی سه‌ستونه در عریض) */
+.p2-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+@media(min-width:560px){.p2-grid{grid-template-columns:1fr 1fr 1fr}}
+
+/* نوار پیشرفت XP */
+.p2-xpbar{height:14px;border-radius:999px;background:rgba(255,255,255,.12);
+  overflow:hidden;border:1px solid var(--glass-border);margin:8px 0 4px}
+.p2-xpbar > i{display:block;height:100%;border-radius:999px;
+  background:linear-gradient(90deg,var(--accent),var(--accent2))}
+
+/* ردیف‌های جدول امتیاز */
+.p2-lb-row{display:flex;align-items:center;gap:10px;padding:10px 12px;
+  border-radius:14px;background:rgba(255,255,255,.05);
+  border:1px solid var(--glass-border);margin-bottom:8px}
+.p2-lb-row.me{border-color:var(--accent2);background:rgba(0,194,255,.12)}
+.p2-lb-rank{width:30px;height:30px;flex:none;border-radius:50%;display:grid;
+  place-items:center;font-weight:900;font-size:14px;
+  background:linear-gradient(135deg,var(--accent),var(--purple))}
+.p2-lb-row .nm{font-weight:800;flex:1;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.p2-lb-row .xp{font-weight:900;font-variant-numeric:tabular-nums}
+
+/* چیپ‌های تگ */
+.p2-tagchip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;
+  border-radius:999px;font-size:13px;font-weight:800;margin:0 0 8px 8px;
+  background:rgba(139,92,246,.2);border:1px solid rgba(139,92,246,.5);color:#e6dcff}
+.p2-tagchip button{border:none;background:transparent;color:#ffb3c0;
+  cursor:pointer;font-size:14px;padding:0;line-height:1}
+
+/* چرخ شانس */
+.p2-wheel{font-size:52px;text-align:center;line-height:1.2;margin:6px 0}
+.p2-prize{text-align:center;font-weight:900;font-size:17px;margin:6px 0}
+
+/* نتیجه ترجمه / فونت (قابل کپی) */
+.p2-result{background:rgba(0,0,0,.35);border:1px dashed var(--glass-border);
+  border-radius:14px;padding:12px 13px;min-height:52px;line-height:2;
+  font-size:15px;word-break:break-word}
+.p2-result:empty{display:none}
+
+/* برچسب وضعیت کوچک کنار عنوان کارت */
+.p2-pill{font-size:11px;padding:2px 9px;border-radius:999px;
+  background:rgba(34,197,94,.18);color:#7dffab;border:1px solid rgba(34,197,94,.4)}
+.p2-pill.off{background:rgba(255,197,49,.14);color:#ffe08a;border-color:rgba(255,197,49,.4)}

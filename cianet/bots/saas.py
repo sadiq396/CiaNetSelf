@@ -298,21 +298,7 @@ async def _deliver_via_bot(owner_id: int, text: str) -> bool:
     if bot is None or getattr(bot, "client", None) is None or not owner_id:
         return False
     try:
-        # Bot deliveries (edit/delete logs, copies, alerts) render as
-        # Telegram's expandable blockquote — the blue quoted block.
-        from cianet.miniapp_api import markdown_to_blockquote_html
-        try:
-            await bot.client.send_message(
-                owner_id, markdown_to_blockquote_html(text),
-                parse_mode="html")
-        except Exception:
-            try:
-                await bot.client.send_message(
-                    owner_id,
-                    markdown_to_blockquote_html(text, expandable=False),
-                    parse_mode="html")
-            except Exception:
-                await bot.client.send_message(owner_id, text)
+        await bot.client.send_message(owner_id, text)
         return True
     except Exception as e:
         print(f"⚠️ [code-delivery] ارسال از طریق ربات ناموفق: {type(e).__name__}")
@@ -331,32 +317,13 @@ async def _deliver_file_via_bot(owner_id: int, file, caption: str = None,
     if bot is None or getattr(bot, "client", None) is None or not owner_id:
         return False
     try:
-        _cap = caption or None
-        if _cap:
-            from cianet.miniapp_api import markdown_to_blockquote_html
-            try:
-                await bot.client.send_file(
-                    owner_id, file,
-                    caption=markdown_to_blockquote_html(_cap),
-                    parse_mode="html", voice_note=bool(voice_note))
-                return True
-            except Exception:
-                pass
         await bot.client.send_file(
-            owner_id, file, caption=_cap,
+            owner_id, file, caption=caption or None,
             voice_note=bool(voice_note))
         return True
     except Exception as e:
         print(f"⚠️ [file-delivery] ارسال فایل از طریق ربات ناموفق: {type(e).__name__}")
         return False
-
-
-# Telegram commands are conventionally lowercase, but users/clients may send
-# /Start or /START.  Telethon patterns are case-sensitive, so make that
-# explicit instead of silently dropping those messages in the generic
-# slash-command guard below.  Anchor it so /startfoo is not a start command,
-# while /start@Bot and deep-link arguments still work.
-START_COMMAND_PATTERN = r"(?i)^/start(?:@[A-Za-z0-9_]+)?(?:\s+.*)?$"
 
 
 class SaaSBot:
@@ -436,7 +403,6 @@ class SaaSBot:
         self._gate_msg_id: dict = {}
         self._expiry_task = None
         self._crypto_task = None
-        self._downloader_task = None
         # قفل دسترسی به پنل مدیریت (یک نمونه‌ی مشترک بین همه‌ی کاربران است و
         # scope آن قبل از هر فراخوانی بازنویسی می‌شود). بدون این قفل، یک رویداد
         # هم‌زمان از کاربرِ دیگر می‌تواند وسطِ await یک dispatch (مثلاً لاگین که
@@ -504,15 +470,6 @@ class SaaSBot:
         try:
             me = await asyncio.wait_for(self.client.get_me(), timeout=15)
             self._bot_username = getattr(me, "username", None)
-            _helper_username = (os.environ.get("HELPER_BOT_USERNAME", "")
-                                .strip().lstrip("@") or "CiaNet_Self_Support_bot")
-            if (self._bot_username
-                    and self._bot_username.lower() == _helper_username.lower()
-                    and os.environ.get("SELFBOT_DEDICATED_BOT", "").strip() != "1"):
-                print("⚠️ [token-role] ADMIN_BOT_TOKEN متعلق به ربات پشتیبانی است؛ "
-                      "جای توکن ربات اصلی و HELPER_BOT_TOKEN در .env عوض شده است.")
-            elif self._bot_username:
-                print(f"🤖 ربات اصلی CiaNet Self: @{self._bot_username}")
         except Exception:
             self._bot_username = None
 
@@ -552,12 +509,6 @@ class SaaSBot:
             self._expiry_task = asyncio.create_task(self._expiry_loop())
         if self._crypto_task is None or self._crypto_task.done():
             self._crypto_task = asyncio.create_task(self._crypto_checker_loop())
-        # دانلودر: صف مشترک مینی‌اپ/پنل/دستور را واقعاً دانلود و
-        # فایل را داخل پیوی همین ربات برای کاربر ارسال می‌کند.
-        if self._downloader_task is None or self._downloader_task.done():
-            from cianet.downloader_worker import downloader_loop
-            self._downloader_task = asyncio.create_task(
-                downloader_loop(DB_PATH, self.client))
         if self.admin_panel._backup_task is None or self.admin_panel._backup_task.done():
             self.admin_panel._backup_task = asyncio.create_task(self.admin_panel._daily_backup_loop())
         # v2.22.1 (AUDIT-39/a#1 + c#1 · CRITICAL): بکاپِ ساعتیِ سلف‌ها هم در
@@ -585,7 +536,7 @@ class SaaSBot:
         ارسالِ بکاپِ تکراری از کلاینتِ کهنه که ممکن است خودش را دوباره وصل
         کند). run_saas_bot_forever بعد از هر قطعی این متد را صدا می‌زند.
         """
-        tasks = [self._expiry_task, self._crypto_task, self._downloader_task,
+        tasks = [self._expiry_task, self._crypto_task,
                  self.admin_panel._backup_task,
                  self.admin_panel._self_backup_task]
         for t in tasks:
@@ -611,10 +562,9 @@ class SaaSBot:
         «لاگین‌شده» یعنی اکانتی در config.json که owner_user_id آن برابر همین
         کاربر است (چه الان روشن باشد چه خاموش/غیرفعال).
         """
-        # همان وضعیت مشترک مینی‌اپ/پنل: اکانت متعلق به کاربر +
-        # حالت اتصال غیررسمی (رسمی = سشن قطع = قفل).
-        from cianet.self_login import self_is_activated
-        return self_is_activated(self.sb.load_config(), user_id, DB_PATH)
+        cfg = self.sb.load_config()
+        return any(account_belongs_to(acc, tag, user_id)
+                   for tag, acc in cfg.items())
 
     # ─────────────────────────────────────────────────────
     #  فعال‌سازی سلف با دکمه‌ی «ارسال شماره» در خودِ ربات
@@ -634,18 +584,10 @@ class SaaSBot:
         )
 
     def _login_gate_ok(self, user_id: int) -> bool:
-        """همان گیت دکمه‌ی لاگین مینی‌اپ: اشتراک فعال برای فعال‌سازی
-        اول، مگر OWNER/ADMIN؛ لاگین مجدد اکانت موجود خودش (مثلاً بعد
-        از حالت رسمی که سشن را قطع کرده) بدون اشتراک هم مجاز است."""
+        """همان گیت دکمه‌ی لاگین: اشتراک فعال، مگر OWNER/ADMIN."""
         if self._role(user_id) in (ROLE_OWNER, ROLE_ADMIN):
             return True
-        if bool(get_active_subscription(user_id)):
-            return True
-        try:
-            return bool(accounts_of_user(
-                self.sb.load_config(), user_id))
-        except Exception:
-            return False
+        return bool(get_active_subscription(user_id))
 
     async def _handle_phone_contact(self, event) -> bool:
         """مخاطبِ اشتراک‌گذاری‌شده (دکمه‌ی ارسال شماره) را مصرف می‌کند.
@@ -665,11 +607,10 @@ class SaaSBot:
                 "❌ این شماره‌ی خودت نیست. فقط با دکمه‌ی «📱 ارسال شماره» "
                 "شماره‌ی خودت را بفرست.")
             return True
-        from cianet.phone_validation import validate_phone as _vphone3
-        _ok, phone, _err = _vphone3("+" + re.sub(r"\D", "", str(phone)))
-        if not _ok:
-            await event.respond(
-                _err + "\nدوباره با دکمه‌ی «📱 ارسال شماره» بفرست.")
+        digits = re.sub(r"\D", "", str(phone))
+        phone = "+" + digits
+        if not re.fullmatch(r"\+\d{7,15}", phone):
+            await event.respond("❌ شماره معتبر نیست. دوباره با دکمه‌ی «📱 ارسال شماره» بفرست.")
             return True
         # وسط ویزارد شماره هستیم؟ همان‌جا مصرفش کن.
         wiz = self.admin_panel.wizards.get(event.sender_id)
@@ -1279,16 +1220,6 @@ class SaaSBot:
         except Exception:
             return {}
 
-    @staticmethod
-    def _helper_bot_username() -> str:
-        return (os.environ.get("HELPER_BOT_USERNAME", "")
-                .strip().lstrip("@") or "CiaNet_Self_Support_bot")
-
-    @classmethod
-    def _helper_panel_button(cls, label="🎛 پنل سلف — ربات کمکی"):
-        """هدایت کاربر فعال به ربات کمکی/اینلاین پنل."""
-        return UI.url(label, f"https://t.me/{cls._helper_bot_username()}?start=panel")
-
     def _menu_btn(self, label, route, btn_id, default_tone="primary"):
         """One main-menu button with the saved bot-theme override applied."""
         theme = self._bot_button_theme()
@@ -1299,8 +1230,6 @@ class SaaSBot:
                 if isinstance(b, dict) and b.get("id") == btn_id:
                     override = b
                     break
-        if override and override.get("visible") is False:
-            return None  # ادمین این دکمه را از تم پنهان کرده است
         text, tone = label, default_tone
         if override:
             icon = self._BOT_THEME_ICONS.get(override.get("icon") or "")
@@ -1310,7 +1239,7 @@ class SaaSBot:
             tone = self._BOT_THEME_TONES.get(override.get("tone") or "", default_tone)
         return UI.go(text, route, tone=tone)
 
-    def _build_main_menu(self, chat, role: str):
+    async def _show_menu_for_role(self, chat, role: str, edit_event=None):
         """
         منوی اصلی — **یکی برای همه**.
 
@@ -1383,23 +1312,17 @@ class SaaSBot:
 
         # ── ردیف ۲ (شرطی): اشتراک داره/ادمینه → دوتایی؛ عادی → تکی
         has_active_or_admin = bool(sub) or (not needs_sub) or has_account or n_bots > 0
-        if has_account:
-            # سلف فعال/لاگین‌شده: دکمه‌ی لاگین دوباره نمی‌آید؛ مدیریت
-            # پنل در ربات کمکی/اینلاین است و کاربر مستقیم هدایت می‌شود.
+        if has_active_or_admin:
             if needs_sub:
-                buttons.append([
-                    self._helper_panel_button(),
-                    self._menu_btn("🛒 خرید سلف", "user_renew", "buy", "danger"),
-                ])
-            else:
-                buttons.append([self._helper_panel_button()])
-        elif has_active_or_admin:
-            if needs_sub:
+                # لاگین کردن سلف + خرید سلف
                 buttons.append([
                     self._menu_btn("📱 لاگین کردن سلف", "user_login_account", "login", "success"),
                     self._menu_btn("🛒 خرید سلف", "user_renew", "buy", "danger"),
                 ])
             else:
+                # v2.22.1 (AUDIT-39/d#8): OWNER/ADMIN اشتراک لازم ندارند —
+                # «🛒 خرید سلف» برایشان فقط نویز است (کدِ قدیمی خودش این را
+                # می‌گفت ولی باز هم دکمهٔ خرید را نشان می‌داد).
                 buttons.append([self._menu_btn("📱 لاگین کردن سلف", "user_login_account", "login", "success")])
         else:
             # فقط خرید سلف
@@ -1422,27 +1345,13 @@ class SaaSBot:
         # خودش را در ربات لاگین کرده باشد — گیتِ استفاده در route
         # (user_reporter) و در خودِ ماژول چک می‌شود و کاربرِ لاگین‌نکرده
         # صفحه‌ی راهنما با دکمه‌ی لاگین می‌بیند.
-        # گیت فعال‌سازی: کاربر فعال‌نشده (غیر ادمین) فقط فعال‌سازی،
-        # اشتراک/لایسنس/ردیم، راهنما و پشتیبانی می‌بیند؛ ابزارها و
-        # حساب/نمایندگی تا فعال شدن سلف قفل‌اند (مثل مینی‌اپ/پنل).
-        _locked = needs_sub and not has_account
-        if _locked:
-            buttons.append([
-                self._menu_btn("🔑 فعال‌سازی با لایسنس", "user_activate_license", "activate_license", "primary"),
-                self._menu_btn("🎁 کد هدیه / ردیم", "user_redeem", "gift", "success"),
-            ])
-            buttons.append([
-                self._menu_btn("📖 راهنما", "user_help", "help", "primary"),
-                self._menu_btn("☎️ پشتیبانی", "user_support", "support", "primary"),
-            ])
-        else:
-            buttons.append([
-                self._menu_btn("🎙 ریپورتر", "user_reporter", "reporter", "primary"),
-                self._menu_btn("🔑 فعال‌سازی با لایسنس", "user_activate_license", "activate_license", "primary"),
-            ])
-            buttons.append([
-                self._menu_btn("🎁 کد هدیه / ردیم", "user_redeem", "gift", "success"),
-            ])
+        buttons.append([
+            self._menu_btn("🎙 ریپورتر", "user_reporter", "reporter", "primary"),
+            self._menu_btn("🔑 فعال‌سازی با لایسنس", "user_activate_license", "activate_license", "primary"),
+        ])
+        buttons.append([
+            self._menu_btn("🎁 کد هدیه / ردیم", "user_redeem", "gift", "success"),
+        ])
 
         # ── ردیف ۴ (v2.22.0 MENU-REORG · OWNER-REQUEST): حساب کاربری —
         # «👥 نمایندگی» از داخلِ کارتِ حساب به جایگاهِ خودش در منوی اصلی
@@ -1452,20 +1361,35 @@ class SaaSBot:
         # بررسی» در _show_reseller_info)؛ قبلاً دکمه برایش پنهان بود و پس از
         # حذفِ دکمهٔ داخلِ کارتِ حساب، صفحهٔ وضعیت برایِ دقیقاً مخاطبِ اصلی‌اش
         # غیرقابل‌دسترس شده بود.
-        if not _locked:
-            if role == ROLE_USER:
-                buttons.append([
-                    self._menu_btn("👤 حساب کاربری", "user_account", "account", "primary"),
-                    self._menu_btn("🤝 نمایندگی سلف", "user_reseller_info", "reseller", "primary"),
-                ])
-            else:
-                buttons.append([self._menu_btn("👤 حساب کاربری", "user_account", "account", "primary")])
+        if role == ROLE_USER:
+            buttons.append([
+                self._menu_btn("👤 حساب کاربری", "user_account", "account", "primary"),
+                self._menu_btn("🤝 نمایندگی سلف", "user_reseller_info", "reseller", "primary"),
+            ])
+        else:
+            buttons.append([self._menu_btn("👤 حساب کاربری", "user_account", "account", "primary")])
 
-            # ── ردیف ۵ (تکی): پشتیبانی
-            buttons.append([self._menu_btn("☎️ پشتیبانی", "user_support", "support", "primary")])
+        # ── ردیف ۵ (تکی): پشتیبانی
+        buttons.append([self._menu_btn("☎️ پشتیبانی", "user_support", "support", "primary")])
 
-        # دکمه‌ی مینی‌اپ در منوی ربات نیست — ورود به مینی‌اپ فقط از
-        # دکمه‌ی منوی BotFather است (خواسته‌ی مالک، تست زنده).
+        # ── ردیف ۵/۱ (v2 Mini App — UPGRADE_PLAN §1): دکمه‌ی مینی‌اپ
+        # در خودِ ربات. Telethon 1.46 دکمه‌ی WebApp اینلاین ندارد، پس
+        # اینجا دکمه‌ی URL است:
+        #  • اگر MINIAPP_SHORT_NAME در BotFather با /newapp ساخته شده
+        #    باشد → لینک t.me/CiaNet_Self_bot/<short> که مستقیم
+        #    مینی‌اپ را با initData باز می‌کند؛
+        #  • وگرنه → همان آدرس /miniapp روی دامنه (در مرورگر تلگرام
+        #    باز می‌شود). ورودی اصلیِ مینی‌اپ دکمه‌ی منوی BotFather
+        #    است — راهنما در V2-README.md.
+        # آدرس پایه از PANEL_URL خوانده می‌شود، مثل بقیه‌ی جاهای کد؛
+        # پیش‌فرض همان دامنه‌ی ثابت پروژه است. هیچ توکنی اینجا نیست.
+        _miniapp_short = os.environ.get("MINIAPP_SHORT_NAME", "").strip().lstrip("@")
+        if _miniapp_short:
+            _miniapp_url = f"https://t.me/CiaNet_Self_bot/{_miniapp_short}"
+        else:
+            _miniapp_base = os.environ.get("PANEL_URL", "https://cianet-self.duckdns.org").strip().rstrip("/")
+            _miniapp_url = f"{_miniapp_base}/miniapp/"
+        buttons.append([UI.url("🌐 مینی‌اپ", _miniapp_url)])
 
         # ── ردیف ۶ (شرطی): فقط برای privileged
         if privileged:
@@ -1488,8 +1412,6 @@ class SaaSBot:
             hint = "اشتراک داری — حالا «📱 لاگین کردن سلف» را بزن."
         elif needs_sub and days_left is not None and days_left <= 3:
             hint = "اشتراکت رو به اتمام است؛ از «🛒 خرید سلف» تمدیدش کن."
-        elif has_account:
-            hint = "سلفت فعال است؛ برای پنل، دکمه‌ی «🎛 پنل سلف — ربات کمکی» را بزن."
         elif privileged:
             hint = "ابزارهای مدیریتی داخل «🎛 ادمین» است."
         else:
@@ -1524,50 +1446,6 @@ class SaaSBot:
         if hint:
             text += f"\n\n💡 {hint}"
 
-        # دکمه‌های پنهان‌شده توسط ادمین (visible=False در تم) حذف می‌شوند
-        buttons = [[b for b in row if b is not None] for row in buttons]
-        buttons = [row for row in buttons if row]
-        buttons = self._apply_button_order(buttons)
-        return text, buttons
-
-    def _apply_button_order(self, buttons):
-        """ترتیب ذخیره‌شده ادمین (مینی‌اپ/ربات) روی اسلات‌های منوی اصلی.
-
-        فقط دکمه‌های قابل‌ویرایش جابه‌جا می‌شوند؛ انقضا/ادمین/راهنما ثابت‌اند
-        و شکل ردیف‌ها حفظ می‌شود."""
-        route_id = {
-            b"user_login_account": "login", b"user_renew": "buy",
-            b"user_reporter": "reporter",
-            b"user_activate_license": "activate_license",
-            b"user_redeem": "gift", b"user_account": "account",
-            b"user_reseller_info": "reseller", b"user_support": "support",
-        }
-        theme = self._bot_button_theme()
-        saved = theme.get("buttons") if isinstance(theme, dict) else None
-        if not isinstance(saved, list) or not saved:
-            return buttons
-        order = {b.get("id"): i for i, b in enumerate(saved)
-                 if isinstance(b, dict) and b.get("id")}
-        slots, themed = [], []
-        for r, row in enumerate(buttons):
-            for c, btn in enumerate(row):
-                _d = getattr(btn, "data", None)
-                if _d is None:  # telethon جدید: data داخل btn.type است
-                    _d = getattr(getattr(btn, "type", None),
-                                 "data", None)
-                bid = route_id.get(_d)
-                if bid and bid in order:
-                    slots.append((r, c))
-                    themed.append((order[bid], btn))
-        if len(themed) < 2:
-            return buttons
-        themed.sort(key=lambda x: x[0])
-        for (r, c), (_i, btn) in zip(slots, themed):
-            buttons[r][c] = btn
-        return buttons
-
-    async def _show_menu_for_role(self, chat, role: str, edit_event=None):
-        text, buttons = self._build_main_menu(chat, role)
         if edit_event is not None:
             await edit_event.edit(text, buttons=buttons)
         else:
@@ -1951,19 +1829,28 @@ class SaaSBot:
         # PATCH (audit-7): «💼 کیف پول USDT» handler نداشت؛ حذف شد تا وقتی
         # که `owner_set_wallet` به‌عنوان alias پیاده‌سازی شود.
         # PATCH (v2.0.8): دکمه‌ی «🔄 آپدیت و ورژن» فقط برای OWNER اضافه شد.
-        # کنترل کامل ادمین در ربات هم‌تراز مینی‌اپ: ADMIN هم به سیستم و
-        # ابزارها (پیام همگانی/تم/تنظیمات) دسترسی دارد؛ فقط بکاپ، آپدیت و
-        # مجوزهای حساس OWNER-only می‌مانند (هندلرهایشان هم همین گیت را دارند).
-        sec4 = [
-            UI.go("📢 کانال‌های عضویت", "owner_channel", primary=True),
-        ]
+        sec4 = []
         if role == ROLE_OWNER:
+            # v2.22.0: به صفحهٔ فهرستِ کانال‌ها/گروه‌ها می‌رود (نه مستقیمِ
+            # ویزاردِ افزودن) — چون لیست چندچتی است و مدیریتش آنجاست.
+            sec4.append(UI.go("📢 کانال‌های عضویت", "owner_channel", primary=True))
             sec4.append(UI.go("💾 بکاپ و بازیابی", "admin_backup"))
             sec4.append(UI.go("🔄 آپدیت و ورژن", "owner_update", primary=True, tone="success"))
-        # Ⅴ امنیت و ابزارها
-        sec5 = [UI.go("🧰 ابزارهای بیشتر", "admin_tools")]
+            sec4.append(UI.go("🌐 پنل وب", "owner_web_panel", tone="success"))
+        else:
+            # v2.12.9: ADMIN هیچ دکمه‌ای در sec4 نداشت ولی قبلاً «🌐 پنل وب»
+            # به‌اشتباه append می‌شد (pass نویسه بود ولی خطِ بعدی همچنان اجرا
+            # می‌شد). ADMIN دکمه‌ی «🌐 پنل وب» رو می‌دید ولی callback فقط برای
+            # ROLE_OWNER کار می‌کرد → silent no-op. حالا واقعاً چیزی append
+            # نمی‌شه.
+            pass
+        # Ⅴ امنیت (فقط OWNER)
+        sec5 = []
         if role == ROLE_OWNER:
-            sec5.insert(0, UI.go("🔐 مجوزهای حساس", "cap_list", primary=True, tone="danger"))
+            sec5 = [
+                UI.go("🔐 مجوزهای حساس", "cap_list", primary=True, tone="danger"),
+                UI.go("🧰 ابزارهای بیشتر", "admin_tools"),
+            ]
 
         # ── چیدمان دکمه‌ها: دو ستون، با فاصله‌ی گروه‌ها ──
         buttons = []
@@ -2346,7 +2233,7 @@ class SaaSBot:
         )
 
     async def _show_reseller_dashboard(self, event):
-        """پنل نماینده (v1.8.0) — فقط مشتریان و لایسنس‌های خودش."""
+        """داشبورد نماینده (v1.8.0) — فقط مشتریان و لایسنس‌های خودش."""
         try:
             await event.answer()
         except Exception:
@@ -2373,17 +2260,8 @@ class SaaSBot:
         )
 
     # ─── ویرایشگر دکمه/تم در پنل ربات (همان تم مشترک مینی‌اپ) ───────
-    _BTN_THEME_TONES = ["plain", "blue", "green", "red"]
-    _BTN_THEME_DEFAULTS = [
-        {"id": "login", "text": "لاگین کردن سلف", "tone": "green", "icon": "bolt", "visible": True},
-        {"id": "buy", "text": "خرید سلف", "tone": "red", "icon": "wallet", "visible": True},
-        {"id": "reporter", "text": "ریپورتر", "tone": "blue", "icon": "shield", "visible": True},
-        {"id": "activate_license", "text": "فعال‌سازی با لایسنس", "tone": "blue", "icon": "lock", "visible": True},
-        {"id": "gift", "text": "کد هدیه / ردیم", "tone": "green", "icon": "gift", "visible": True},
-        {"id": "account", "text": "حساب کاربری", "tone": "blue", "icon": "users", "visible": True},
-        {"id": "reseller", "text": "نمایندگی سلف", "tone": "blue", "icon": "users", "visible": True},
-        {"id": "support", "text": "پشتیبانی", "tone": "blue", "icon": "headset", "visible": True},
-    ]
+    _BTN_THEME_COLORS = ["#ff4da6", "#2ea6ff", "#22c55e", "#ef4444",
+                         "#f5c518", "#a855f7", "#ffffff"]
 
     def _bot_theme_buttons(self):
         try:
@@ -2392,18 +2270,8 @@ class SaaSBot:
         except Exception:
             theme = {}
         btns = theme.get("buttons") if isinstance(theme, dict) else None
-        saved = btns if isinstance(btns, list) else []
-        # پیش‌فرض‌های منوی اصلی همیشه قابل ویرایش‌اند (id/tone/icon همان
-        # چیزی است که _menu_btn می‌خواند)؛ ذخیره‌شده‌ها روی آن‌ها می‌نشینند.
-        merged = []
-        for d in self._BTN_THEME_DEFAULTS:
-            cur = next((b for b in saved
-                        if isinstance(b, dict) and b.get("id") == d["id"]), None)
-            merged.append({**d, **cur} if cur else dict(d))
-        _ord = {b.get("id"): i for i, b in enumerate(saved)
-                if isinstance(b, dict) and b.get("id")}
-        merged.sort(key=lambda b: _ord.get(b.get("id"), 99))
-        return theme if isinstance(theme, dict) else {}, merged
+        return theme if isinstance(theme, dict) else {}, \
+            (btns if isinstance(btns, list) else [])
 
     def _save_bot_theme_buttons(self, theme, buttons):
         from cianet.miniapp_api import save_bot_theme
@@ -2417,21 +2285,17 @@ class SaaSBot:
             return
         theme, buttons = self._bot_theme_buttons()
         body = ["🎨 **دکمه‌ها و تم** — همان ویرایشگر مینی‌اپ، وضعیت مشترک.",
-                "تغییر نام/رنگ/آیکون/ترتیب/نمایش از همین‌جا یا مینی‌اپ روی دکمه‌های ربات اعمال می‌شود.", ""]
+                "تغییر نام/رنگ/نمایش از همین‌جا یا مینی‌اپ روی دکمه‌های ربات اعمال می‌شود.", ""]
         rows = []
+        if not buttons:
+            body.append("هنوز دکمه‌ای در تم ذخیره نشده — اول در استودیو تم مینی‌اپ ذخیره کن.")
         for i, b in enumerate(buttons[:20]):
             vis = "👁" if b.get("visible", True) else "🚫"
-            _ic = self._BOT_THEME_ICONS.get(b.get("icon") or "", "")
-            body.append(f"{i + 1}. {vis} {_ic} {b.get('text', '')} — {b.get('tone', '')}")
+            body.append(f"{i + 1}. {vis} {b.get('text', '')} — {b.get('color', '')}")
             rows.append([
                 UI.go(f"{vis} {str(b.get('text', ''))[:18]}", f"btntheme_vis:{i}"),
                 UI.go("🎨 رنگ", f"btntheme_color:{i}"),
                 UI.go("✏️ نام", f"btntheme_rename:{i}"),
-            ])
-            rows.append([
-                UI.go("⬆️ بالا", f"btntheme_up:{i}"),
-                UI.go(f"{_ic or '⭐'} آیکون", f"btntheme_icon:{i}"),
-                UI.go("⬇️ پایین", f"btntheme_down:{i}"),
             ])
         rows.append(UI.nav_row())
         await event.edit("\n".join(body), buttons=rows)
@@ -2454,20 +2318,12 @@ class SaaSBot:
             return
         if action == "vis":
             buttons[index]["visible"] = not buttons[index].get("visible", True)
-        elif action == "icon":
-            icons = list(self._BOT_THEME_ICONS)
-            cur = str(buttons[index].get("icon", "")).lower()
-            buttons[index]["icon"] = icons[(icons.index(cur) + 1) % len(icons)] \
-                if cur in icons else icons[0]
-        elif action in ("up", "down"):
-            j = index - 1 if action == "up" else index + 1
-            if 0 <= j < len(buttons):
-                buttons[index], buttons[j] = buttons[j], buttons[index]
         elif action == "color":
-            cur = str(buttons[index].get("tone", "")).lower()
-            tones = self._BTN_THEME_TONES
-            buttons[index]["tone"] = tones[(tones.index(cur) + 1) % len(tones)] \
-                if cur in tones else tones[0]
+            cur = str(buttons[index].get("color", "")).lower()
+            colors = self._BTN_THEME_COLORS
+            nxt = colors[(colors.index(cur) + 1) % len(colors)] \
+                if cur in colors else colors[0]
+            buttons[index]["color"] = nxt
         self._save_bot_theme_buttons(theme, buttons)
         log_action(event.sender_id, "button_theme_edit",
                    f"{action}:{index}")
@@ -2485,9 +2341,7 @@ class SaaSBot:
             await event.answer("⛔ دسترسی نداری", alert=True)
             return
         items = [UI.go("🤖 ربات‌های اختصاصی", "owner_dedicated_list"),
-                 UI.go("🎨 دکمه‌ها و تم", "owner_button_theme"),
-                 UI.go("💎 ایموجی پرمیوم", "admin_premium_emoji"),
-                 UI.go("📈 گزارش هفتگی ادمین", "admin_weekly_report")]
+                 UI.go("🎨 دکمه‌ها و تم", "owner_button_theme")]
         if True:
             items.extend([
                 UI.go("⚙️ تنظیمات", "admin_settings"),
@@ -2506,106 +2360,12 @@ class SaaSBot:
         )
 
 
-
-    # ── ایموجی پرمیوم + گزارش هفتگی ادمین (هم‌تراز مینی‌اپ) ──
-    def _premium_emoji_map(self):
-        """نگاشت مشترک مینی‌اپ/ربات: پیش‌فرض‌ها + overrideهای p2_premium_emoji."""
-        from cianet.premium_emoji import PREMIUM_EMOJI
-        out = {k: {"emoji": v, "custom_emoji_id": None}
-               for k, v in PREMIUM_EMOJI.items()}
-        try:
-            with _conn() as c:
-                c.execute(
-                    "CREATE TABLE IF NOT EXISTS p2_premium_emoji ("
-                    "key TEXT PRIMARY KEY, emoji TEXT, custom_emoji_id TEXT, "
-                    "updated_at TEXT)")
-                for r in c.execute(
-                        "SELECT key, emoji, custom_emoji_id "
-                        "FROM p2_premium_emoji ORDER BY key"):
-                    out[r["key"]] = {"emoji": r["emoji"],
-                                     "custom_emoji_id": r["custom_emoji_id"]}
-        except Exception:
-            pass
-        return out
-
-    async def _admin_show_premium_emoji(self, event, role):
-        if role not in (ROLE_OWNER, ROLE_ADMIN):
-            await event.answer("⛔ دسترسی نداری", alert=True); return
-        mp = self._premium_emoji_map()
-        body = ["ایموجی پرمیوم دکمه‌ها و پیام‌های ربات؛ ویرایش در ربات و "
-                "مینی‌اپ روی یک نگاشت مشترک ذخیره می‌شود.", ""]
-        buttons = []
-        for key in list(mp)[:20]:
-            v = mp[key] or {}
-            body.append(f"{v.get('emoji') or '💎'} `{key}`"
-                        + (f" · `{v['custom_emoji_id']}`"
-                           if v.get("custom_emoji_id") else ""))
-            buttons.append([UI.go(f"✏️ {key}", f"premium_emoji_edit:{key}")])
-        buttons.append([UI.go("➕ کلید تازه", "premium_emoji_new")])
-        buttons.append(UI.nav_row())
-        await event.edit(UI.screen("💎 ایموجی پرمیوم", body=body),
-                         buttons=buttons)
-
-    async def _admin_start_premium_emoji_edit(self, event, role, key=""):
-        if role not in (ROLE_OWNER, ROLE_ADMIN):
-            await event.answer("⛔ دسترسی نداری", alert=True); return
-        await self._clear_admin_panel_wizard(event.sender_id)
-        self._start_own_wizard(event.sender_id, "premium_emoji_edit",
-                               {"key": key})
-        if key:
-            await event.edit(
-                f"💎 **ایموجی پرمیوم `{key}`**\n\n"
-                "ایموجی تازه را بفرست، یا `آیدی:123456` برای شناسه "
-                "ایموجی سفارشی پرمیوم، یا «حذف» برای برگشت به پیش‌فرض:",
-                buttons=[[UI.neutral(UI.L_CANCEL, NAV_BACK)]])
-        else:
-            await event.edit(
-                "💎 **کلید تازه ایموجی پرمیوم**\n\n"
-                "به شکل `key ایموجی` یا `key آیدی:123456` بفرست:",
-                buttons=[[UI.neutral(UI.L_CANCEL, NAV_BACK)]])
-
-    async def _admin_show_weekly_report(self, event, role):
-        """گزارش هفتگی سیستم برای ادمین — هم‌تراز صفحه مینی‌اپ."""
-        if role not in (ROLE_OWNER, ROLE_ADMIN):
-            await event.answer("⛔ دسترسی نداری", alert=True); return
-        from datetime import datetime, timedelta, timezone
-        since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime(
-            "%Y-%m-%d %H:%M:%S")
-        def q(sql, args=(since,)):
-            try:
-                with _conn() as c:
-                    row = c.execute(sql, args).fetchone()
-                    return int(row[0] or 0) if row else 0
-            except Exception:
-                return 0
-        new_users = q("SELECT COUNT(*) FROM users WHERE created_at >= ?")
-        subs = q("SELECT COUNT(*) FROM subscriptions WHERE created_at >= ?")
-        revenue = q("SELECT COALESCE(SUM(amount),0) FROM payments "
-                    "WHERE status='approved' AND created_at >= ?")
-        payments = q("SELECT COUNT(*) FROM payments WHERE created_at >= ?")
-        tickets = q("SELECT COUNT(*) FROM tickets WHERE created_at >= ?")
-        open_tickets = q("SELECT COUNT(*) FROM tickets WHERE status='open'",
-                         args=())
-        bots = q("SELECT COUNT(*) FROM dedicated_bots WHERE created_at >= ?")
-        body = [
-            f"👥 کاربران تازه: **{fa_digits(new_users)}**",
-            f"🎫 اشتراک تازه: **{fa_digits(subs)}**",
-            f"💰 درآمد تاییدشده: **{fa_digits(revenue)}**",
-            f"🧾 پرداخت‌ها: **{fa_digits(payments)}**",
-            f"📨 تیکت تازه: **{fa_digits(tickets)}** · باز: **{fa_digits(open_tickets)}**",
-            f"🤖 ربات اختصاصی تازه: **{fa_digits(bots)}**",
-        ]
-        await event.edit(
-            UI.screen("📈 گزارش هفتگی ادمین", body=body,
-                      subtitle="استفاده و فروش ۷ روز گذشته"),
-            buttons=[UI.nav_row()])
-
     # ─────────────────────────────────────────────────────
     #  هاب‌های دسته‌بندی‌شده‌ی پنل OWNER/ADMIN (فقط UI/Navigation — هر
     #  دکمه به همان callback واقعیِ موجود اشاره می‌کند)
     # ─────────────────────────────────────────────────────
 
-    # کشِ کوتاه‌مدتِ آمارِ پنل نماینده. این آمار روی «منوی اصلی» نشان داده
+    # کشِ کوتاه‌مدتِ آمارِ داشبورد. این آمار روی «منوی اصلی» نشان داده
     # می‌شود، یعنی با هر /start و هر «بازگشت به منوی اصلی» محاسبه می‌شد.
     # محاسبه‌ی کامل برای N کاربر یعنی N بار خواندن و پارس‌کردنِ config.json
     # از دیسک — که روی event loop انجام می‌شود و با چند صد کاربر محسوس
@@ -4315,20 +4075,48 @@ class SaaSBot:
         except Exception as e:
             return None, f"❌ cianet_updater import نشد: {type(e).__name__}: {e}"
 
-    async def _show_owner_miniapp(self, event):
+    async def _show_owner_web_panel(self, event):
         """
-        🌐 مینی‌اپ — مدیریت کامل داخل مینی‌اپ و ربات ادمین است.
-        ورود با هویت تلگرام است، بدون رمز.
+        🌐 پنل وب — نشون‌دادن لینک به web panel و وضعیت service.
+
+        PATCH (v2.1.7): حالا روی دکمه کلیک کنی، مستقیم URL باز می‌شه (با
+        Telegram's URL button). قبلاً فقط یه صفحه نمایش داده می‌شد.
+
+        URL از env var PANEL_URL خوانده می‌شه (مثلاً https://cianet-self.duckdns.org
+        یا http://localhost:8000). اگه تنظیم نشه، یه صفحه‌ی راهنما نشون
+        داده می‌شه که چطور فعال کنه.
+
+        همچنین وضعیت systemd service پنل و Nginx را برای استقرار روی VPS
+        بررسی می‌کند.
         """
         if self._role(event.sender_id) != ROLE_OWNER:
             await event.answer("⛔ فقط OWNER", alert=True)
             return
-        panel_url = os.environ.get(
-            "PANEL_URL", "https://cianet-self.duckdns.org").strip().rstrip("/")
-        miniapp_url = f"{panel_url}/miniapp/"
+
+        # URL از env
+        panel_url = os.environ.get("PANEL_URL", "").strip().rstrip("/")
+        # اگه تنظیم نباشه، یه حدس از PORT پیشنهاد می‌دیم
+        # backend روی port 8000، frontend static روی همون port (path /app/*)
+        backend_url = os.environ.get("PANEL_BACKEND_URL", "http://localhost:8000").strip().rstrip("/")
+
+        # URL نهایی برای ورود: panel_url اگه تنظیم شده، وگرنه backend_url
+        # frontend static روی /app/login.html هست
+        if panel_url:
+            login_url = f"{panel_url}/app/login.html"
+            dashboard_url = f"{panel_url}/app/dashboard.html"
+            docs_url = f"{panel_url}/api/docs"
+        else:
+            login_url = f"{backend_url}/app/login.html"
+            dashboard_url = f"{backend_url}/app/dashboard.html"
+            docs_url = f"{backend_url}/api/docs"
+
+        # وضعیت service cianet-panel (اگه هست)
         panel_status = "نامشخص"
         try:
             import subprocess as _sp
+            # BUG-19a: اجرا در thread — subprocess.runِ همگام روی event
+            # loop تا ~۳ ثانیه آن را block می‌کرد (asyncio.to_thread با
+            # همان آرگومان‌ها/timeout و همان مدیریتِ return-code).
             r = await asyncio.to_thread(
                 _sp.run,
                 ["systemctl", "is-active", "cianet-panel"],
@@ -4337,24 +4125,67 @@ class SaaSBot:
             if r.returncode == 0:
                 panel_status = "✅ در حال اجرا" if r.stdout.strip() == "active" else f"⚠️ {r.stdout.strip()}"
             else:
+                # اگه service نیست، inactive یا failed
                 panel_status = "❌ نصب نشده"
         except Exception:
             panel_status = "❓ (امکان بررسی نبود)"
-        body = [
-            "🌐 آدرس مینی‌اپ:",
-            f"   {miniapp_url}",
-            "",
-            f"{UI.GRAY} مدیریت کامل داخل مینی‌اپ (بخش ادمین) و همین ربات است؛",
-            f"{UI.GRAY} ورود با هویت تلگرام انجام می‌شود و رمز لازم نیست.",
-            "",
-            f"📊 وضعیت سرویس مینی‌اپ (cianet-panel): {panel_status}",
-        ]
-        buttons = [UI.nav_row()]
+
+        # وضعیت Nginx برای انتشار HTTPS روی VPS
+        nginx_status = "نامشخص"
+        try:
+            import subprocess as _sp
+            r = await asyncio.to_thread(
+                _sp.run,
+                ["systemctl", "is-active", "nginx"],
+                capture_output=True, text=True, timeout=3,
+            )
+            if r.returncode == 0:
+                nginx_status = "✅ فعال" if r.stdout.strip() == "active" else f"⚠️ {r.stdout.strip()}"
+            elif r.returncode in (3, 4):
+                nginx_status = "نصب نشده"
+            else:
+                nginx_status = "غیرفعال"
+        except Exception:
+            nginx_status = "❓"
+
+        body = []
+        if panel_url:
+            body.append(f"🌐 آدرس پنل:")
+            body.append(f"   {login_url}")
+            body.append("")
+            body.append(f"{UI.GRAY} برای ورود از همون username/password که در")
+            body.append(f"{UI.GRAY} نصب تنظیم کردی استفاده کن.")
+        else:
+            body.append(f"{UI.AMBER} ⚠️  PANEL_URL تنظیم نشده")
+            body.append("")
+            body.append(f"{UI.GRAY} پنل روی این آدرس در دسترس است (local):")
+            body.append(f"   🌐 Login:  {login_url}")
+            body.append(f"   📊 API:    {docs_url}")
+            body.append("")
+            body.append(f"{UI.GRAY} برای دسترسی از بیرون سرور، در فایل env:")
+            body.append(f"{UI.GRAY} PANEL_URL=https://cianet-self.duckdns.org")
+            body.append(f"{UI.GRAY} بعد از تنظیم، cianet رو restart کن.")
+
+        body.append("")
+        body.append(f"📊 وضعیت cianet-panel: {panel_status}")
+        body.append(f"🌐 وضعیت Nginx: {nginx_status}")
+        body.append(f"{UI.GRAY} user: {os.environ.get('PANEL_ADMIN_USER', 'Admin')}")
+
+        # دکمه‌ها — URL button‌ها با کلیک مستقیم مرورگر رو باز می‌کنن
+        from telethon import Button as _Button
+        buttons = []
+        # دکمه‌ی اصلی: باز کردن پنل
+        buttons.append([_Button.url("🌐 باز کردن پنل (ورود)", login_url)])
+        buttons.append([_Button.url("📊 داشبورد", dashboard_url)])
+        if os.environ.get("PANEL_DOCS_ENABLED", "0").strip() == "1":
+            buttons.append([_Button.url("📚 API docs (Swagger)", docs_url)])
+        buttons.append(UI.nav_row())
+
         await event.edit(
-            UI.screen("🌐 مینی‌اپ CiaNet Self",
+            UI.screen("🌐 پنل وب CiaNet Self",
                       body=body,
-                      subtitle="مدیریت کامل از مینی‌اپ و ربات ادمین",
-                      hint="مینی‌اپ از دکمه‌ی منوی ربات (BotFather) باز می‌شود"),
+                      subtitle="مدیریت کاملِ سلف‌بات‌ها از مرورگر",
+                      hint="روی «🌐 باز کردن پنل» بزن تا مستقیم در مرورگر باز بشه"),
             buttons=buttons,
         )
 
@@ -4413,7 +4244,7 @@ class SaaSBot:
 
         if not update_source_configured:
             body = [
-                "🏷 نسخه نصب‌شده: `CiaNet Self ᵥ₁.₂`",
+                "🏷 نسخه نصب‌شده: `CiaNet Self 𝒗₁.₁`",
                 f"{UI.GREEN} انتشار فعلی از بسته ZIP انجام شده است.",
                 f"{UI.GRAY} منبع Git برای به‌روزرسانی خودکار تنظیم نشده؛ نسخه‌های بعدی باید با ZIP جدید نصب شوند.",
                 "",
@@ -6119,7 +5950,7 @@ class SaaSBot:
         )
 
 
-    # ─── کدهای ردیم اشتراک (ᵥ₁.₂) ────────────────────────────────
+    # ─── کدهای ردیم اشتراک (𝒗₁.₁) ────────────────────────────────
     async def _owner_show_redeem_codes(self, event):
         """🎁 کدهای ردیم — لیست + ساخت + فعال/غیرفعال + ارسال از ربات."""
         if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
@@ -9555,57 +9386,6 @@ class SaaSBot:
             await self._render_user_management_panel_as_message(event, target_user_id, back_data)
             return True
 
-        if state == "premium_emoji_edit":
-            if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
-                self.wizards.pop(event.sender_id, None)
-                await event.respond("⛔ دسترسی نداری")
-                return True
-            key = (data.get("key") or "").strip()
-            value = text
-            if not key:
-                parts = text.split(None, 1)
-                if len(parts) != 2:
-                    await event.respond("❌ به شکل `key ایموجی` بفرست:")
-                    return True
-                key, value = parts[0][:100], parts[1].strip()
-            try:
-                with _conn() as c:
-                    c.execute(
-                        "CREATE TABLE IF NOT EXISTS p2_premium_emoji ("
-                        "key TEXT PRIMARY KEY, emoji TEXT, "
-                        "custom_emoji_id TEXT, updated_at TEXT)")
-                    if value in ("حذف", "delete", "reset"):
-                        c.execute("DELETE FROM p2_premium_emoji WHERE key=?",
-                                  (key,))
-                    elif value.startswith("آیدی:") or value.startswith("id:"):
-                        cid = value.split(":", 1)[1].strip()
-                        if not cid.isdigit():
-                            await event.respond("❌ شناسه ایموجی سفارشی باید عدد باشد:")
-                            return True
-                        c.execute(
-                            "INSERT INTO p2_premium_emoji VALUES (?,?,?,?) "
-                            "ON CONFLICT(key) DO UPDATE SET "
-                            "custom_emoji_id=excluded.custom_emoji_id, "
-                            "updated_at=excluded.updated_at",
-                            (key, None, cid, _now()))
-                    else:
-                        if not value or len(value) > 20:
-                            await event.respond("❌ ایموجی معتبر بفرست:")
-                            return True
-                        c.execute(
-                            "INSERT INTO p2_premium_emoji VALUES (?,?,?,?) "
-                            "ON CONFLICT(key) DO UPDATE SET "
-                            "emoji=excluded.emoji, "
-                            "updated_at=excluded.updated_at",
-                            (key, value, None, _now()))
-            except Exception as e:
-                await event.respond(f"❌ ذخیره نشد: {type(e).__name__}")
-                return True
-            self.wizards.pop(event.sender_id, None)
-            log_action(event.sender_id, "premium_emoji_edit", key)
-            await event.respond(f"✅ ایموجی پرمیوم `{key}` ذخیره شد — در مینی‌اپ هم دیده می‌شود.")
-            return True
-
         if state == WIZ_CAP_USER_ID:
             # ورودیِ نامعتبر → روی همین قدم بمان (قاعده‌ی کلیِ ویزارد).
             try:
@@ -9653,7 +9433,7 @@ class SaaSBot:
                 "_abs": os.path.join(abs_dir, fname)}
 
     async def _handle_photo_wizard(self, event, wiz: dict) -> bool:
-        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵥ₁.₂)
+        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (𝒗₁.₁)
         if wiz["state"] in (WIZ_TICKET_MSG, WIZ_OWNER_TICKET_REPLY):
             wiz["_ts"] = time.time()
             data = wiz["data"]
@@ -10229,133 +10009,89 @@ class SaaSBot:
     #  ثبت هندلرها
     # ─────────────────────────────────────────────────────
 
-    async def _handle_start(self, event):
-        """Entry point for /start in every letter case.
-
-        The old closure had no error boundary: any DB/gate/menu/welcome
-        exception was only logged by Telethon and the user saw complete
-        silence.  Keep a safe, gate-neutral fallback response here.
-        """
-        try:
-            await self._handle_start_impl(event)
-        except Exception as e:
-            print(f"⚠️ [start] خطا در پردازش /start برای {getattr(event, 'sender_id', '?')}: "
-                  f"{type(e).__name__}: {e}")
-            try:
-                await event.respond(
-                    "⚠️ **CiaNet Self**\n\n"
-                    "در باز کردن پنل یک خطای موقت پیش آمد. چند لحظه دیگر دوباره `/start` را بفرست؛ "
-                    "اگر ادامه داشت، از پشتیبانی پیگیری کن.")
-            except Exception:
-                pass
-
-    async def _handle_start_impl(self, event):
-        if getattr(event, "is_private", True) is False:
-            await event.respond(
-                "برای فعال‌سازی و پنل CiaNet Self، همین دستور را در چت خصوصی ربات بفرست: `/start`")
-            return
-        sender = getattr(event, "sender", None)
-        if sender is None and hasattr(event, "get_sender"):
-            try:
-                sender = await asyncio.wait_for(event.get_sender(), timeout=10)
-            except Exception:
-                sender = None
-        self.wizards.pop(event.sender_id, None)
-        await self._clear_admin_panel_wizard(event.sender_id)
-        is_new = get_user(event.sender_id) is None
-        upsert_user(event.sender_id, sender.username if sender else None,
-                        sender.first_name if sender else None)
-        # v2.17.0 (BLOCK): کاربرِ بلاک‌شده اصلاً وارد نمی‌شود — قبل از
-        # دعوت، آزمایشی، گیت کانال و هر منطق دیگری.
-        if await self._enforce_block(event.sender_id, event):
-            return
-        # دعوت: «/start ref_<id>» فقط برای کاربرِ تازه ثبت می‌شود — تا
-        # کسی نتواند با /startِ دوباره امتیازِ تکراری بسازد.
-        if is_new:
-            ref = parse_referral_arg(event.raw_text or "")
-            if ref:
-                try:
-                    if attach_referrer(event.sender_id, ref):
-                        _spawn_bg(self._notify_referrer(ref), "referral")
-                except Exception as e:
-                    print(f"⚠️ [referral] ثبت دعوت ناموفق: {type(e).__name__}")
-        # گیت عضویت کانال/گروه‌ها: همه به‌جز ادمین اصلی باید عضوِ همهٔ
-        # چت‌هایِ تنظیم‌شده توسط مالک باشند تا بتوانند از ربات استفاده
-        # کنند. اگر عضو نباشند، پیام /start او حذف و پیام گیت (کادرهای
-        # شیشه‌ای + بررسی عضویت) فرستاده می‌شود.
-        if not await self._channel_gate(event.sender_id):
-            try:
-                await event.message.delete()
-            except Exception:
-                pass
-            await self._send_channel_gate_message(event)
-            return
-        # v2.22.1 (AUDIT-39/d#7): اعطای آزمایشی بعد از گیت — قبلاً قبل
-        # از گیت اعطا می‌شد و کاربرِ بیرونِ کانال، روزهایِ آزمایشی‌اش را
-        # بی‌استفاده می‌سوزاند. حالا فقط کاربری که از گیت رد شده آزمایشی
-        # می‌گیرد؛ کاربرِ گیت‌خورده بعد از عضویت، در مسیرِ «بررسی عضویت»
-        # همین اعطا را (idempotent — فقط یک‌بار در طول عمر) می‌گیرد.
-        if is_new:
-            try:
-                grant_trial_if_eligible(event.sender_id)
-            except Exception as e:
-                print(f"⚠️ [trial] اعطای اشتراک آزمایشی ناموفق: {type(e).__name__}: {e}")
-        # دوباره‌عضو‌شده‌ای که /start می‌زند: پیامِ گیتِ کهنه‌اش پاک
-        # می‌شود تا چت تمیز بماند
-        if event.sender_id in self._gate_blocked:
-            self._gate_blocked.discard(event.sender_id)
-            await self._try_delete_gate_message(event.sender_id, event.chat_id)
-        role = self._role(event.sender_id)
-        # یک پیام واحد: کارت خوش‌آمد + پنل کامل زیر همان عکس.
-        # قبلاً کارت با دکمه‌ی «پنل» و بعد پیام جدا‌ی منو می‌آمد
-        # (دو پنل) — خواسته‌ی مالک در تست زنده: فقط یکی، کامل.
-        _menu_text, _menu_buttons = self._build_main_menu(event.sender_id, role)
-        # سلف فعال نشده؟ دکمه‌ی «ارسال شماره» داخل همان پنل است؛ با
-        # زدنش کیبورد ارسال شماره می‌آید و کد/2FA داخل ربات ادامه
-        # پیدا می‌کند. OWNER/ADMIN این دکمه را نمی‌گیرند.
-        if role not in (ROLE_OWNER, ROLE_ADMIN) \
-                and not self._user_has_logged_in_account(event.sender_id):
-            _menu_buttons = [[UI.go("📱 ارسال شماره", "start_send_phone",
-                                    tone="success")]] + _menu_buttons
-        _card = None
-        try:
-            from cianet.welcome import build_welcome_card as _bwc
-            _photo = None
-            try:
-                _photo = await asyncio.wait_for(
-                                self.client.download_profile_photo(event.sender_id), timeout=10)
-            except Exception:
-                _photo = None
-            _uname = (sender.username if sender else None) or ""
-            _fname = (sender.first_name if sender else None) or "کاربر"
-            _card = _bwc(None, _photo, _fname, _uname, event.sender_id,
-                         f"/tmp/cianet_welcome_{event.sender_id}.png")
-        except Exception as _we:
-            print(f"⚠️ [welcome] کارت خوش‌آمد ساخته نشد: {type(_we).__name__}")
-            _card = None
-        if _card:
-            try:
-                await event.respond(_menu_text, file=_card,
-                                    buttons=_menu_buttons)
+    def _register_handlers(self):
+        @self.client.on(events.NewMessage(pattern="/start"))
+        async def start_h(event):
+            self.wizards.pop(event.sender_id, None)
+            await self._clear_admin_panel_wizard(event.sender_id)
+            is_new = get_user(event.sender_id) is None
+            upsert_user(event.sender_id, event.sender.username if event.sender else None,
+                            event.sender.first_name if event.sender else None)
+            # v2.17.0 (BLOCK): کاربرِ بلاک‌شده اصلاً وارد نمی‌شود — قبل از
+            # دعوت، آزمایشی، گیت کانال و هر منطق دیگری.
+            if await self._enforce_block(event.sender_id, event):
                 return
-            except Exception as _ce:
-                # A broken welcome image/button payload must not turn /start
-                # into silence; send the same activation/panel menu as text.
-                print(f"⚠️ [start] ارسال کارت خوش‌آمد ناموفق، ارسال متنی: "
-                      f"{type(_ce).__name__}: {_ce}")
-            finally:
+            # دعوت: «/start ref_<id>» فقط برای کاربرِ تازه ثبت می‌شود — تا
+            # کسی نتواند با /startِ دوباره امتیازِ تکراری بسازد.
+            if is_new:
+                ref = parse_referral_arg(event.raw_text or "")
+                if ref:
+                    try:
+                        if attach_referrer(event.sender_id, ref):
+                            _spawn_bg(self._notify_referrer(ref), "referral")
+                    except Exception as e:
+                        print(f"⚠️ [referral] ثبت دعوت ناموفق: {type(e).__name__}")
+            # گیت عضویت کانال/گروه‌ها: همه به‌جز ادمین اصلی باید عضوِ همهٔ
+            # چت‌هایِ تنظیم‌شده توسط مالک باشند تا بتوانند از ربات استفاده
+            # کنند. اگر عضو نباشند، پیام /start او حذف و پیام گیت (کادرهای
+            # شیشه‌ای + بررسی عضویت) فرستاده می‌شود.
+            if not await self._channel_gate(event.sender_id):
+                try:
+                    await event.message.delete()
+                except Exception:
+                    pass
+                await self._send_channel_gate_message(event)
+                return
+            # v2.22.1 (AUDIT-39/d#7): اعطای آزمایشی بعد از گیت — قبلاً قبل
+            # از گیت اعطا می‌شد و کاربرِ بیرونِ کانال، روزهایِ آزمایشی‌اش را
+            # بی‌استفاده می‌سوزاند. حالا فقط کاربری که از گیت رد شده آزمایشی
+            # می‌گیرد؛ کاربرِ گیت‌خورده بعد از عضویت، در مسیرِ «بررسی عضویت»
+            # همین اعطا را (idempotent — فقط یک‌بار در طول عمر) می‌گیرد.
+            if is_new:
+                try:
+                    grant_trial_if_eligible(event.sender_id)
+                except Exception as e:
+                    print(f"⚠️ [trial] اعطای اشتراک آزمایشی ناموفق: {type(e).__name__}: {e}")
+            # دوباره‌عضو‌شده‌ای که /start می‌زند: پیامِ گیتِ کهنه‌اش پاک
+            # می‌شود تا چت تمیز بماند
+            if event.sender_id in self._gate_blocked:
+                self._gate_blocked.discard(event.sender_id)
+                await self._try_delete_gate_message(event.sender_id, event.chat_id)
+            role = self._role(event.sender_id)
+            # UPGRADE_PLAN §18 — کارت خوش‌آمد /start: قاب آبی سایبرپانک
+            # (همان عکسِ کاربر، بدون تغییر) + عکس پروفایل دایره‌ای وسط +
+            # اسم/یوزرنیم/آیدی عددی زیر آن، با دکمه «پنل» که منوی اصلی را
+            # باز می‌کند. best-effort: اگر ساخت/ارسال کارت نشد، فقط منوی
+            # معمولی می‌آید و /start هرگز خراب نمی‌شود.
+            try:
+                from cianet.welcome import build_welcome_card as _bwc
+                _photo = None
+                try:
+                    _photo = await self.client.download_profile_photo(event.sender_id)
+                except Exception:
+                    _photo = None
+                _uname = (event.sender.username if event.sender else None) or ""
+                _fname = (event.sender.first_name if event.sender else None) or "کاربر"
+                _card = _bwc(None, _photo, _fname, _uname, event.sender_id,
+                             f"/tmp/cianet_welcome_{event.sender_id}.png")
+                await event.respond(file=_card, buttons=[[UI.go("🎛 پنل", NAV_HOME)]])
                 try:
                     import os as _os_w
                     _os_w.remove(_card)
                 except Exception:
                     pass
-        await event.respond(_menu_text, buttons=_menu_buttons)
-
-
-    def _register_handlers(self):
-        @self.client.on(events.NewMessage(pattern=START_COMMAND_PATTERN))
-        async def start_h(event):
-            await self._handle_start(event)
+            except Exception as _we:
+                print(f"⚠️ [welcome] کارت خوش‌آمد ساخته نشد: {type(_we).__name__}")
+            # سلف فعال نشده؟ اول دکمه‌ی «ارسال شماره» می‌آید تا همان‌جا
+            # در ربات فعال‌سازی شروع شود (کد و 2FA هم داخل ربات).
+            # OWNER/ADMIN به پنل مدیریت می‌روند و این دکمه را نمی‌گیرند.
+            if role not in (ROLE_OWNER, ROLE_ADMIN) \
+                    and not self._user_has_logged_in_account(event.sender_id):
+                try:
+                    await self._send_phone_request(event)
+                except Exception as _pe:
+                    print(f"⚠️ [start] ارسال دکمه شماره ناموفق بود: {type(_pe).__name__}")
+            await self._show_menu_for_role(event.chat_id, role)
 
         @self.client.on(events.NewMessage)
         async def message_h(event):
@@ -10609,11 +10345,6 @@ class SaaSBot:
                 await callback_h(event, _route=prev, _depth=_depth + 1)
                 return
 
-            if data == "start_send_phone":
-                await event.answer()
-                await self._send_phone_request(event)
-                return
-
             # مسیرهای «صفحه» وارد پشته می‌شوند؛ مسیرهای «عمل» نه (وگرنه
             # بازگشت روی همان صفحه گیر می‌کند). بازگشت هم دوباره push
             # نمی‌کند — pop خودش پشته را درست کرده است.
@@ -10628,8 +10359,7 @@ class SaaSBot:
                     await self._owner_show_button_theme(event)
                     return
                 if data.startswith(("btntheme_vis:", "btntheme_color:",
-                                    "btntheme_rename:", "btntheme_icon:",
-                                    "btntheme_up:", "btntheme_down:")) \
+                                    "btntheme_rename:")) \
                         and role in (ROLE_OWNER, ROLE_ADMIN):
                     _act, _idx = data.split(":", 1)
                     await self._owner_button_theme_action(
@@ -10638,19 +10368,6 @@ class SaaSBot:
                     return
                 if data == "admin_tools" and role in (ROLE_OWNER, ROLE_ADMIN):
                     await self._show_admin_tools(event, role)
-                    return
-                if data == "admin_premium_emoji" and role in (ROLE_OWNER, ROLE_ADMIN):
-                    await self._admin_show_premium_emoji(event, role)
-                    return
-                if data == "premium_emoji_new" and role in (ROLE_OWNER, ROLE_ADMIN):
-                    await self._admin_start_premium_emoji_edit(event, role)
-                    return
-                if data.startswith("premium_emoji_edit:") and role in (ROLE_OWNER, ROLE_ADMIN):
-                    await self._admin_start_premium_emoji_edit(
-                        event, role, data.split(":", 1)[1][:100])
-                    return
-                if data == "admin_weekly_report" and role in (ROLE_OWNER, ROLE_ADMIN):
-                    await self._admin_show_weekly_report(event, role)
                     return
                 # v1.8.0: تب‌های جدید پنل ادمین
                 if data == "admin_back_to_hub" and role in (ROLE_OWNER, ROLE_ADMIN):
@@ -10721,19 +10438,6 @@ class SaaSBot:
                 if data.startswith("dbcap_revoke:") and role == ROLE_OWNER:
                     bot_id = safe_callback_int(data.split(":", 1)[1], 0)
                     await self._owner_revoke_dbot_capability(event, bot_id)
-                    return
-                if data in ("user_account", "user_reseller_info",
-                            "user_reseller_apply") \
-                        and role not in (ROLE_OWNER, ROLE_ADMIN) \
-                        and not self._user_has_logged_in_account(uid):
-                    # Stale buttons from before the activation gate:
-                    # account/reseller pages stay locked until the
-                    # self is activated (admin exempt).
-                    await event.answer(
-                        "🔐 اول سلف را فعال کن؛ این بخش بعد از "
-                        "فعال‌سازی باز می‌شود.", alert=True)
-                    await self._show_menu_for_role(
-                        event.chat_id, role, edit_event=event)
                     return
                 if data == "user_account":
                     await self._show_account_card(event)
@@ -10970,13 +10674,13 @@ class SaaSBot:
                     await self._owner_apply_update(event)
                     return
                 # Aliases for the panel-link hub (actual callback is
-                # owner_miniapp — these names are spec-mentioned but
+                # owner_web_panel — these names are spec-mentioned but
                 # had no handler).
                 if data == "owner_panel_link" and role == ROLE_OWNER:
-                    await self._show_owner_miniapp(event)
+                    await self._show_owner_web_panel(event)
                     return
                 if data.startswith("panel_link:") and role == ROLE_OWNER:
-                    await self._show_owner_miniapp(event)
+                    await self._show_owner_web_panel(event)
                     return
                 # Alias for the active-admins list (owner_resellers was
                 # already added by TEST-G7-RESELLER, but owner_admins
@@ -11180,9 +10884,9 @@ class SaaSBot:
                     encoded_name = data[len("owner_rollback_go:"):]
                     await self._owner_rollback_go(event, encoded_name)
                     return
-                # callback مینی‌اپ مالک
-                if data == "owner_miniapp" and role == ROLE_OWNER:
-                    await self._show_owner_miniapp(event)
+                # PATCH (v2.1.5): دکمه‌ی «🌐 پنل وب» برای OWNER
+                if data == "owner_web_panel" and role == ROLE_OWNER:
+                    await self._show_owner_web_panel(event)
                     return
                 if data == "owner_users" and role in (ROLE_OWNER, ROLE_ADMIN):
                     await self._owner_show_users(event)
@@ -12141,7 +11845,7 @@ class SaaSBot:
                     # v2.23.5 (AUDIT-43 43-e#4): OWNER مستثناست — اونرِ بدونِ
                     # اکانتِ لاگین‌شده هم باید به تنظیمات ریپورتر (kill-switch)
                     # برسد؛ وگرنه خاموش‌کردنِ اضطراری ممکن نبود.
-                    if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN) \
+                    if self._role(event.sender_id) != ROLE_OWNER \
                             and not self._user_has_logged_in_account(event.sender_id):
                         from cianet.bots.ui import UI as _UI
                         await event.edit(
@@ -12176,7 +11880,7 @@ class SaaSBot:
                     # v2.23.5 (AUDIT-43 43-e#4): گیتِ لاگین برای OWNER نیست —
                     # تنظیمات ریپورتر (kill-switch/سقف) بدونِ لاگینِ اکانت هم
                     # باید برای مالک باز باشد.
-                    if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN) \
+                    if self._role(event.sender_id) != ROLE_OWNER \
                             and not self._user_has_logged_in_account(event.sender_id):
                         await event.answer(
                             "🎙 ریپورتر فقط برای کاربرانی است که اکانت خودشان "
@@ -12305,23 +12009,15 @@ class SaaSBot:
                     # و دکمه از قبل فقط برای کسانی نمایش داده می‌شود که
                     # اشتراک دارند یا نقش admin/owner دارند.
                     role = self._role(event.sender_id)
-                    if self._user_has_logged_in_account(event.sender_id):
-                        await event.respond(
-                            "✅ سلفت فعال و لاگین شده است؛ نیازی به لاگین دوباره نیست.\n\n"
-                            "🎛 برای باز شدن صفحه پنل، دستور `.پنل` رو بفرست.\n"
-                            "📖 برای راهنما، دستور `.راهنما` رو بفرست.\n"
-                            "🕐 `.تایم` ساعت کابل/تهران • 👤 `.مشخصات` مشخصات (روی پیام ریپلای کن)\n\n"
-                            "یا با دکمه زیر به ربات کمکی / پنل سلف برو:",
-                            buttons=[[self._helper_panel_button(
-                                "🎛 رفتن به ربات کمکی / پنل سلف")]])
-                        return
-                    if not self._login_gate_ok(event.sender_id):
-                        await event.answer(
-                            "برای لاگین اکانت، اول باید اشتراک فعال داشته باشی "
-                            "(لایسنس فعال کن یا اشتراک بخر).",
-                            alert=True,
-                        )
-                        return
+                    if role not in (ROLE_OWNER, ROLE_ADMIN):
+                        active_sub = get_active_subscription(event.sender_id)
+                        if not active_sub:
+                            await event.answer(
+                                "برای لاگین اکانت، اول باید اشتراک فعال داشته باشی "
+                                "(لایسنس فعال کن یا اشتراک بخر).",
+                                alert=True,
+                            )
+                            return
                     # v2.15.3 (LOGIN-UX-3): هارد‌بلاکِ لاگین مجدد حذف شد —
                     # کاربری که قبلاً لاگین کرده می‌تواند دوباره وارد ویزارد شود؛
                     # اگر شماره‌اش سلفِ زنده‌ی قبلی داشته باشد، در WIZ_PHONE
