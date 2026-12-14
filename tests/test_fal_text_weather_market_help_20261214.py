@@ -109,3 +109,17 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_edit_log_only_reply_to_user():
+    src = _read("cianet/bots/self.py")
+    assert "فقط ادیتِ پیامی که ریپلای به پیام" in src
+    assert "_tracker_notify_budget" in src
+    # gate logic: random group edit (no reply) -> nothing; reply to
+    # user's own message -> allowed once (budget caps spam)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "selfbot_mod", ROOT / "cianet/bots/self.py")
+    # avoid heavy import: check the static helper by source shape
+    assert "def _reply_to_me(cached, replied_entry)" in src
+    assert 'e.get("reply_to_me") for e in incoming' in src

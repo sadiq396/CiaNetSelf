@@ -713,7 +713,7 @@ class SelfBot:
                 # گروه هم کش می‌شود (فقط متن) تا لاگ ادیت گروه نسخه قبلی را داشته باشد
                 await self._safe_handler("cache_in_h", self._cache_message, e.message, e.chat_id)
 
-            @self.client.on(events.NewMessage(outgoing=True, func=lambda e: e.is_private))
+            @self.client.on(events.NewMessage(outgoing=True))  # گروه هم: برای تشخیص ریپلای به پیام خود کاربر
             async def cache_out_h(e):
                 await self._safe_handler("cache_out_h", self._cache_message, e.message, e.chat_id)
 
@@ -2782,6 +2782,14 @@ class SelfBot:
                 "chat_username": getattr(
                     getattr(message, "chat", None), "username", None),
                 "is_private": _is_priv,
+                "reply_to_msg_id": getattr(
+                    message, "reply_to_msg_id", None),
+                # ریپلای به پیام خود کاربر؟ از کش همان چت معلوم می‌شود
+                "reply_to_me": bool(
+                    getattr(message, "reply_to_msg_id", None)
+                    and (self._msg_cache.get(
+                        (chat_id, message.reply_to_msg_id)) or {}
+                    ).get("out")),
             }
             if media_bytes:
                 self._media_bytes += len(media_bytes)
@@ -5081,6 +5089,23 @@ class SelfBot:
             except Exception:
                 pass
 
+    def _tracker_notify_budget(self, limit=6, window=60):
+        """سقف نوتیف ردیاب: حداکثر 6 تا در دقیقه، هرگز اسپم."""
+        now = time.time()
+        hist = getattr(self, "_tracker_notify_hist", None)
+        if hist is None:
+            hist = self._tracker_notify_hist = []
+        hist[:] = [t for t in hist if now - t < window]
+        if len(hist) >= limit:
+            return False
+        hist.append(now)
+        return True
+
+    @staticmethod
+    def _reply_to_me(cached, replied_entry):
+        return bool((cached or {}).get("reply_to_me")
+                    or (replied_entry and replied_entry.get("out")))
+
     async def _on_edited(self, event):
         if not self._sync_tracker_setting():
             return
@@ -5166,10 +5191,17 @@ class SelfBot:
             sender_username=sender_username,
             chat_title=("چت خصوصی (پیوی)" if _is_priv else where),
             chat_username=(cached or {}).get("chat_username") or "")
-        # نوتیف ادیت فقط برای پیوی است؛ ادیت گروه/کانال فقط بی‌صدا
-        # در لاگ ثبت می‌شود (برای .پیام حذف کرده/کوئری) و پیوی ربات
-        # را اسپم نمی‌کند. تکراری/پشت‌سرهم همان پیام هم یکی می‌شود.
-        if _is_priv:
+        # قانون کاربر 2026-12-14: فقط ادیتِ پیامی که ریپلای به پیام
+        # خود کاربر است به پیوی ربات می‌رود — نه از هرجا (گروه،
+        # کانال، ربات، پیویِ بدون ریپلای). بقیه فقط بی‌صدا در لاگ
+        # می‌مانند. سقف کلی هم هست تا هرگز اسپم/هنگ نشود.
+        _reply_id = (cached or {}).get("reply_to_msg_id") or getattr(
+            event.message, "reply_to_msg_id", None)
+        _replied = self._msg_cache.get((event.chat_id, _reply_id)) \
+            if _reply_id else None
+        _reply_to_me = bool((cached or {}).get("reply_to_me")
+                            or (_replied and _replied.get("out")))
+        if _reply_to_me and self._tracker_notify_budget():
             _dedupe = getattr(self, "_edit_notify_seen", None)
             if _dedupe is None:
                 _dedupe = self._edit_notify_seen = {}
@@ -5329,6 +5361,12 @@ class SelfBot:
                 sender_username=e.get("sender_username") or "",
                 chat_title="چت خصوصی (پیوی)")
         summary = "\n".join(_lines)
+        # ضدحذف هم همان قانون: فقط حذفِ ریپلای به پیام خود کاربر
+        # به پیوی ربات می‌رود؛ بقیه فقط در لاگ می‌مانند.
+        if not any(e.get("reply_to_me") for e in incoming):
+            return
+        if not self._tracker_notify_budget():
+            return
         try:
             await self._deliver_to_bot_pv(text=summary)
             # مدیای حذف‌شده (عکس/فیلم/ویس تایم‌دار و…) هم خودش بیاید
