@@ -85,7 +85,7 @@ def test_miniapp_never_cached_root_cause():
     panel = _read("web_panel.py")
     assert "_miniapp_no_cache" in panel and "no-store" in panel
     index = _read("web_static/miniapp/index.html")
-    assert "?v=83" in index and "?v=73" not in index
+    assert "?v=84" in index and "?v=73" not in index
 
 
 def test_market_live_ticking_in_place():

@@ -1268,3 +1268,24 @@ html[data-theme] #view #calcHist{max-width:360px;margin:0 auto 8px}
 .free-sub-link.copied{border-style:solid;background:rgba(46,204,113,.16)}
 .free-sub-actions{display:flex;gap:8px}
 .free-sub-actions .btn{flex:1;text-align:center;text-decoration:none}
+
+/* تست سرعت جمع‌وجور مثل Speedtest by Ookla (2026-12-15): قاب‌های
+   کوچک‌تر، گیج تمیز، عدد زیر گیج و عقربه کوتاه که هرگز روی عدد نمی‌افتد */
+.speed-card{padding:12px 12px 10px}
+.speed-gauge{max-width:230px}
+.speed-gauge .gauge-bg,.speed-gauge .gauge-fg{stroke-width:10}
+.gauge-needle{stroke-width:2.5}
+.speed-num{font-size:38px;margin-top:2px}
+.speed-scale{font-size:9px;padding:0 4px}
+.speed-steps{margin-bottom:2px}
+.speed-step{padding:4px 12px;font-size:11px}
+.speed-bar{height:4px;margin-top:8px}
+.speed-stats{gap:6px;margin:8px 0}
+.speed-stats .stat{padding:8px 4px;border-radius:14px}
+.speed-stats .stat small{font-size:10.5px}
+.speed-stats .stat b{font-size:13px;margin-top:2px}
+.speed-summary{padding:9px 10px;font-size:12.5px;margin-bottom:8px}
+.speed-go{width:96px;height:96px}
+.speed-go-main{font-size:30px}
+.speed-go-sub{font-size:10px}
+.speed-go-wrap{padding:4px 0 6px}

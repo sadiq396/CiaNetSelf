@@ -1625,8 +1625,8 @@
       ticks +
       '<path class="gauge-bg" d="M20 105 A85 85 0 0 1 180 105"/>' +
       '<path class="gauge-fg" id="spArc" d="M20 105 A85 85 0 0 1 180 105"/>' +
-      '<line class="gauge-needle" id="spNeedle" x1="100" y1="105" x2="100" y2="40"/>' +
-      '<circle class="gauge-hub" cx="100" cy="105" r="7"/></svg>' +
+      '<line class="gauge-needle" id="spNeedle" x1="100" y1="105" x2="100" y2="66"/>' +
+      '<circle class="gauge-hub" cx="100" cy="105" r="5"/></svg>' +
       '<div class="speed-num" id="spNum" dir="ltr">0</div>' +
       '<div class="muted" id="spUnit">مگابیت بر ثانیه (Mbps)</div>' +
       '<div class="speed-scale" dir="ltr"><span>0</span><span>10</span>' +
@@ -1727,40 +1727,69 @@
       return b.length ? b[Math.floor(b.length / 2)] : 0;
     }
     function pingTest() {
-      var times = [], i = 0;
-      function once() {
-        checkAlive();
-        if (i >= 11) {
-          var samples = times.slice(1); /* اولی گرم‌کردن اتصال است */
-          var med = median(samples);
-          var jit = median(samples.map(function (t) { return Math.abs(t - med); }));
-          return Promise.resolve({ ping: med, jitter: jit });
-        }
-        i++; bar(i / 11 * 0.12);
-        var t0 = performance.now();
-        return fetch('https://speed.cloudflare.com/__down?bytes=0&r=' + Date.now() + '-' + i,
-          { cache: 'no-store', signal: run.ctrl.signal })
-          .then(function (r) { return r.text(); })
-          .catch(function (e) {
-            if (run.stopped || (e && e.name === 'AbortError')) throw abortErr();
-            return fetch('/api/miniapp/speedtest/ping?t=' + Date.now() + i,
-              { headers: authHeaders(), cache: 'no-store', signal: run.ctrl.signal })
-              .then(function (r) { return r.text(); });
-          })
-          .then(function () {
-            var ms = performance.now() - t0;
-            times.push(ms);
-            /* پینگ زنده روی گیج: کمتر = عقربه جلوتر */
-            gaugeFrac(1 - Math.min(ms, 300) / 300, enNum(ms, 0));
-            if ($('spPing')) $('spPing').textContent = enNum(ms, 0) + ' ms';
-            return once();
-          })
-          .catch(function (e) {
-            if (run.stopped || (e && e.name === 'AbortError')) throw abortErr();
-            return once();
-          });
+      /* پینگ درست مثل Ookla: اول سرور تست انتخاب و اتصال گرم می‌شود
+         (گرم‌کردن حساب نمی‌شود)، بعد ۱۰ نمونه فقط روی همان سرور،
+         هر نمونه جدا زمان‌گیری با تایم‌اوت؛ تلاش ناموفق هرگز با
+         تلاش بعدی جمع نمی‌شود. نتیجه میانه نمونه‌های سالم است و
+         اسپایک‌های غیرعادی حذف می‌شوند. */
+      var SAMPLES = 10, TIMEOUT = 2500;
+      function timed(url, headers) {
+        return new Promise(function (resolve, reject) {
+          var ctrl = window.AbortController ? new AbortController() : null;
+          var to = setTimeout(function () { if (ctrl) ctrl.abort(); }, TIMEOUT);
+          var t0 = performance.now();
+          fetch(url, { cache: 'no-store', headers: headers || {},
+                       signal: ctrl ? ctrl.signal : run.ctrl.signal })
+            .then(function (r) { return r.text(); })
+            .then(function () { clearTimeout(to); resolve(performance.now() - t0); })
+            .catch(function (e) { clearTimeout(to); reject(e); });
+        });
       }
-      return once();
+      var cfUrl = function (i) {
+        return 'https://speed.cloudflare.com/__down?bytes=0&r=' + Date.now() + '-' + i;
+      };
+      var ownUrl = function (i) {
+        return '/api/miniapp/speedtest/ping?t=' + Date.now() + '-' + i;
+      };
+      /* انتخاب سرور + گرم‌کردن (حساب نمی‌شود) */
+      return timed(cfUrl('warm')).then(function () {
+        return { url: cfUrl, headers: null };
+      }).catch(function (e) {
+        if (run.stopped) throw abortErr();
+        return timed(ownUrl('warm'), authHeaders()).then(function () {
+          return { url: ownUrl, headers: authHeaders() };
+        });
+      }).then(function (srv) {
+        var times = [], i = 0;
+        function once() {
+          checkAlive();
+          if (i >= SAMPLES) {
+            var ok = times.filter(function (t) { return t > 0 && t < TIMEOUT; });
+            if (!ok.length) throw new Error('پینگ گرفته نشد');
+            var mn = Math.min.apply(null, ok);
+            var clean = ok.filter(function (t) {
+              return t <= Math.max(mn * 3, mn + 150);
+            });
+            var med = median(clean);
+            var diffs = [];
+            for (var k = 1; k < clean.length; k++)
+              diffs.push(Math.abs(clean[k] - clean[k - 1]));
+            return { ping: med, jitter: diffs.length ? median(diffs) : 0 };
+          }
+          i++; bar(i / SAMPLES * 0.12);
+          return timed(srv.url(i), srv.headers).then(function (ms) {
+            times.push(ms);
+            var live = median(times);
+            gaugeFrac(1 - Math.min(live, 300) / 300, enNum(live, 0));
+            if ($('spPing')) $('spPing').textContent = enNum(live, 0) + ' ms';
+            return once();
+          }).catch(function (e) {
+            if (run.stopped) throw abortErr();
+            return once(); /* نمونه خراب دور انداخته می‌شود، جمع نمی‌شود */
+          });
+        }
+        return once();
+      });
     }
     function downloadTest() {
       var STREAMS = 4, WARM_MS = 1200, RUN_MS = 8000;
