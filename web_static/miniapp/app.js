@@ -1241,9 +1241,7 @@
       view.innerHTML = head('کانفینگ ساب رایگان') +
         '<div class="card free-sub-hero"><div class="free-sub-orb">' +
         ICON.globe + '</div><h2>کانفینگ ساب رایگان</h2>' +
-        '<p class="muted">رایگان و بدون محدودیت ✨</p>' +
-        '<div class="free-sub-apps"><span>V2Ray</span><span>Hiddify · هیدیفای</span>' +
-        '<span>V2Box · وی‌توری باکس</span></div></div>' +
+        '<p class="muted">رایگان و بدون محدودیت ✨</p></div>' +
         links.map(function (l, i) {
           return '<div class="card free-sub-card">' +
             '<div class="free-sub-head"><b>' + esc(l.title || ('ساب ' + (i + 1))) +
@@ -1259,10 +1257,16 @@
             '<button class="btn" type="button" data-share="' +
             esc(l.url) + '">اشتراک</button></div></div>';
         }).join('') +
-        '<div class="card"><b>راهنمای استفاده</b>' +
-        '<p class="muted">۱) روی لینک بزن تا کپی شود.<br>' +
-        '۲) در برنامه V2Ray / Hiddify / V2Box بخش Subscription (اشتراک) را باز کن.<br>' +
-        '۳) همان لینک را وارد کن تا کانفینگ‌ها بیایند و وصل شو.</p></div>' +
+        '<div class="card free-sub-compat"><b>سازگار با برنامه</b>' +
+        '<div class="free-sub-app-row">' +
+        ((j && j.compat_apps) || []).map(function (a) {
+          return '<a class="free-sub-app" href="' + esc(a.play_url) +
+            '" target="_blank" rel="noopener">' +
+            '<img src="' + esc(a.icon) + '" alt="' + esc(a.name) +
+            '" width="56" height="56" loading="lazy">' +
+            '<b dir="ltr">' + esc(a.name) + '</b>' +
+            '<small>دانلود از گوگل‌پلی</small></a>';
+        }).join('') + '</div></div>' +
         '<p class="muted center">دستور در هر چت: ' +
         '<span class="cmd" data-copy=".کانفینگ">.کانفینگ</span></p>' +
         providerFooter();

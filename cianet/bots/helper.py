@@ -767,11 +767,14 @@ class HelperBot:
     async def send_free_sub(event, lang: str = "fa"):
         """کانفینگ ساب رایگان در پنل ربات: هر دو لینک در نقل‌قول
         برجسته با <code> (ضربه = کپی) + دکمه باز کردن هر ساب."""
-        from cianet.free_sub import free_sub_html, get_free_sub_links
+        from cianet.free_sub import (FREE_SUB_COMPAT_APPS, free_sub_html,
+                                     get_free_sub_links)
         links = get_free_sub_links(DB_PATH)
         buttons = [
             [UI.url("🔗 باز کردن ساب اول", links[0]["url"]),
              UI.url("🔗 باز کردن ساب دوم", links[1]["url"])],
+            [UI.url("⬇️ دانلود " + a["name"], a["play_url"])
+             for a in FREE_SUB_COMPAT_APPS],
             [UI.go("⬅️ ابزارها", "hb:fa:tools"),
              UI.danger("بستن پنل", "hclose")],
         ]

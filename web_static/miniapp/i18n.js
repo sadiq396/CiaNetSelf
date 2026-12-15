@@ -407,7 +407,8 @@
     'رایگان و بدون محدودیت ✨': 'Free and unlimited ✨',
     'ساب اول': 'Subscription 1', 'ساب دوم': 'Subscription 2',
     'کپی لینک': 'Copy link', 'باز کردن': 'Open', 'اشتراک': 'Share',
-    'راهنمای استفاده': 'How to use',
+    'راهنمای استفاده': 'How to use', 'سازگار با برنامه': 'Compatible apps',
+    'دانلود از گوگل‌پلی': 'Download on Google Play',
     'ویرایش لینک ساب اول و دوم برای همه کاربران': 'Edit subscription links 1 & 2 for all users',
     'لینک ساب فعلاً در دسترس نیست؛ چند لحظه بعد دوباره تلاش کن.': 'Subscription links are unavailable right now; try again in a few moments.',
     'ذخیره شد؛ لینک‌های ساب برای همه عوض شد': 'Saved; subscription links updated for everyone',
@@ -764,7 +765,7 @@
     deleted_cleanup: ['Deleted-account cleanup', 'Finds chats and contacts whose account is deleted: scan and preview first, delete only after you confirm. .حذف حذف‌شده‌ها — irreversible.'],
     inactive_channels: ['Inactive-channel cleanup', 'Finds channels with no activity for 2 months (60 days): scan, preview with last activity, leave only after you confirm. .حذف کانال‌های بی‌فعالیت — irreversible.'],
     inactive_groups: ['Inactive-group cleanup', 'Finds groups with no activity for 2 months (60 days): scan, preview with last activity, leave only after you confirm. .حذف گروه‌های بی‌فعالیت — irreversible.'],
-    free_sub: ['Free config subscription', 'Two free unlimited subscription links for V2Ray, Hiddify and V2Box: tap a link in the Mini App (Tools) to copy it, use the bot panel button, or .کانفینگ in any chat; then import it under Subscription in the app. Admin edits the links from the Mini App admin panel.'],
+    free_sub: ['Free config subscription', 'Two free unlimited subscription links, compatible with Hiddify and V2Box: tap a link in the Mini App (Tools) to copy it, download the apps from Google Play, use the bot panel button, or .کانفینگ in any chat. Admin edits the links from the Mini App admin panel.'],
     hafez_fal: ['Hafez Fal', 'Hafez fortune as a readable text message with ghazal and interpretation: Mini App (Tools), bot panel button and .فال حافظ in any chat. Fetched only from the Hafez fal API; if it is unavailable, a clear error with retry is shown.'],
     ticket_photos: ['Ticket photos', 'Attach photos to tickets from Mini App and bot; admin can reply with a photo. Visible only to owner and admin.']
   };

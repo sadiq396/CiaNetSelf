@@ -27,8 +27,15 @@ with tempfile.TemporaryDirectory() as td:
     payload = free_sub_payload(db)
     assert payload["ok"] and len(payload["links"]) == 2
     assert "بدون محدودیت" in payload["note"]
-    assert "V2Ray" in payload["apps"] and "Hiddify" in payload["apps"]
-    assert "V2Box" in payload["apps"] and "Subscription" in payload["guide"]
+    assert payload["compat_title"] == "سازگار با برنامه"
+    compat = {a["name"]: a for a in payload["compat_apps"]}
+    assert compat["Hiddify"]["package"] == "app.hiddify.com"
+    assert compat["V2Box"]["package"] == "dev.hexasoftware.v2box"
+    for a in compat.values():
+        assert a["play_url"].startswith(
+            "https://play.google.com/store/apps/details?id=")
+        icon = ROOT / "web_static/miniapp" / a["icon"].removeprefix("/miniapp/")
+        assert icon.exists() and icon.stat().st_size > 1000, icon
 
     # متن ربات: نقل‌قول + هر دو لینک داخل <code> (ضربه = کپی)
     html_text = free_sub_html(db)
@@ -37,6 +44,11 @@ with tempfile.TemporaryDirectory() as td:
     assert f"<code>{SUB2}</code>" in html_text
     assert "رایگان و بدون محدودیت" in html_text
     assert ".کانفینگ" in html_text
+    assert "سازگار با برنامه" in html_text
+    assert "دانلود Hiddify از گوگل‌پلی" in html_text
+    assert "دانلود V2Box از گوگل‌پلی" in html_text
+    assert "کار می‌کند در" not in html_text
+    assert "راهنما: لینک را کپی کن" not in html_text
 
     # ویرایش ادمین ذخیره و خوانده می‌شود (بدون تغییر سورس)
     new = set_free_sub_links(db, "https://example.com/sub1",
@@ -64,6 +76,9 @@ assert "/api/miniapp/free-sub" in app_js
 assert "PAGES.adminFreeSub" in app_js
 assert "/api/miniapp/admin/free-sub" in app_js
 assert "data-copy" in app_js and "کپی لینک" in app_js
+assert "سازگار با برنامه" in app_js and "compat_apps" in app_js
+assert "دانلود از گوگل‌پلی" in app_js
+assert "کار می‌کند در" not in app_js
 
 web = (ROOT / "web_panel.py").read_text()
 assert '@app.get("/api/miniapp/free-sub")' in web
@@ -87,6 +102,6 @@ registry = (ROOT / "cianet/button_registry.py").read_text()
 assert "hfreesub:fa" in registry
 
 index = (ROOT / "web_static/miniapp/index.html").read_text()
-assert "?v=80" in index
+assert "?v=81" in index
 
 print("test_free_sub_20261215 OK")

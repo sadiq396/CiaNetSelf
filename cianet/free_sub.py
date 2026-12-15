@@ -20,7 +20,17 @@ DEFAULT_FREE_SUB_LINKS = (
 )
 
 FREE_SUB_TITLES = ("ساب اول", "ساب دوم")
-FREE_SUB_APPS = "V2Ray · Hiddify (هدیفای) · V2Box (وی‌توری باکس)"
+FREE_SUB_APPS = "Hiddify · V2Box"
+# برنامه‌های سازگار: لوگوی رسمی هر برنامه در مینی‌اپ نشان داده می‌شود و
+# ضربه روی کارت، صفحه دانلود همان برنامه در گوگل‌پلی را باز می‌کند.
+FREE_SUB_COMPAT_APPS = [
+    {"name": "Hiddify", "package": "app.hiddify.com",
+     "play_url": "https://play.google.com/store/apps/details?id=app.hiddify.com",
+     "icon": "/miniapp/assets/apps/hiddify.png"},
+    {"name": "V2Box", "package": "dev.hexasoftware.v2box",
+     "play_url": "https://play.google.com/store/apps/details?id=dev.hexasoftware.v2box",
+     "icon": "/miniapp/assets/apps/v2box.png"},
+]
 
 _URL_RE = re.compile(r"^https?://[^\s<>\"']+$")
 
@@ -90,9 +100,8 @@ def free_sub_payload(db_path) -> dict:
         "title": "کانفینگ ساب رایگان",
         "note": "رایگان و بدون محدودیت",
         "apps": FREE_SUB_APPS,
-        "guide": ("روی لینک بزن تا کپی شود، بعد در برنامه "
-                  "V2Ray / Hiddify / V2Box از بخش Subscription "
-                  "(اشتراک) همان لینک را وارد کن تا کانفینگ‌ها بیایند."),
+        "compat_title": "سازگار با برنامه",
+        "compat_apps": FREE_SUB_COMPAT_APPS,
         "links": get_free_sub_links(db_path),
     }
 
@@ -109,11 +118,11 @@ def free_sub_html(db_path) -> str:
         lines.append(f"🔗 <b>{html.escape(item['title'])}</b> — روی لینک بزن تا کپی شود:")
         lines.append(f"<code>{html.escape(item['url'])}</code>")
         lines.append("")
-    lines += [
-        f"📱 کار می‌کند در: {html.escape(FREE_SUB_APPS)}",
-        "راهنما: لینک را کپی کن، در برنامه از بخش Subscription "
-        "(اشتراک) واردش کن تا کانفینگ‌ها بیایند.",
-        "دستور در هر چت: <code>.کانفینگ</code>",
-    ]
+    lines += ["📱 <b>سازگار با برنامه</b>"]
+    for app in FREE_SUB_COMPAT_APPS:
+        lines.append(
+            f'⬇️ <a href="{html.escape(app["play_url"])}">'
+            f'دانلود {html.escape(app["name"])} از گوگل‌پلی</a>')
+    lines += ["", "دستور در هر چت: <code>.کانفینگ</code>"]
     body = "\n".join(lines)
     return f"<blockquote expandable>{body}</blockquote>"
