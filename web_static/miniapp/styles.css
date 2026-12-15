@@ -239,7 +239,7 @@ html[data-theme="glass"] .panel-card .shade{
     --surface:rgba(18,18,18,.93);--surface2:rgba(10,10,10,.95);--navbg:rgba(6,6,6,.96);
     --sheet:rgba(12,12,12,.97)}
 }/* تست سرعت اینترنت */
-.speed-card{padding:20px 16px}.speed-gauge{position:relative;max-width:300px;margin:0 auto}.speed-gauge svg{width:100%;height:auto;display:block}.gauge-bg,.gauge-fg{fill:none;stroke-width:14;stroke-linecap:round}.gauge-bg{stroke:var(--line)}.gauge-fg{stroke:var(--green);transition:stroke-dashoffset .25s ease}.speed-num{font-size:44px;font-weight:900;line-height:1.1;margin-top:-58px}.speed-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}.speed-stats .stat b{display:block;font-size:16px;margin-top:4px;direction:ltr}/* فال حافظ: کارت افقی ۱۶:۹ اندازه قاب آبی کاربر، جمع‌وجور و شیک،
+.speed-card{padding:20px 16px}.speed-gauge{position:relative;max-width:300px;margin:0 auto}.speed-gauge svg{width:100%;height:auto;display:block}.gauge-bg,.gauge-fg{fill:none;stroke-width:14;stroke-linecap:round}.gauge-bg{stroke:var(--line)}.gauge-fg{stroke:var(--green);transition:none}.speed-num{font-size:44px;font-weight:900;line-height:1.1;margin-top:-58px}.speed-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}.speed-stats .stat b{display:block;font-size:16px;margin-top:4px;direction:ltr}/* فال حافظ: کارت افقی ۱۶:۹ اندازه قاب آبی کاربر، جمع‌وجور و شیک،
    متن‌ها ریز تا داخل قاب جا شوند (قبلاً بلند و متن‌ها خیلی بزرگ بودند) */
 .fal-card,html[data-theme="glass"] .fal-card{
   aspect-ratio:16/9;width:min(100%,520px);margin:0 auto 12px;
@@ -1289,3 +1289,25 @@ html[data-theme] #view #calcHist{max-width:360px;margin:0 auto 8px}
 .speed-go-main{font-size:30px}
 .speed-go-sub{font-size:10px}
 .speed-go-wrap{padding:4px 0 6px}
+
+/* Ookla gauge: arc only, no needle/hub, no CSS lag */
+.speed-gauge .gauge-fg{transition:none!important}.gauge-needle,.gauge-hub,.gauge-tick{display:none!important}
+/* Ookla sample layout */
+.speed-top{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:2px}
+.speed-top-label{font-size:13px;font-weight:800;color:var(--muted)}
+.speed-top-label.down{color:#19c8d8}.speed-top-label.up{color:#b388ff}
+.speed-top-label span{font-weight:600;opacity:.75}
+.speed-top-col b{display:block;font-size:22px;font-weight:900;margin-top:2px;font-variant-numeric:tabular-nums}
+.speed-pingrow{display:flex;justify-content:center;gap:14px;align-items:center;font-size:13px;color:var(--muted);margin:6px 0 0}
+.speed-pingrow b{color:var(--text);font-variant-numeric:tabular-nums}
+.speed-gauge{position:relative;max-width:300px;margin:0 auto}
+.speed-gauge .gauge-bg{stroke:#2a2f4a;stroke-width:17}
+.speed-gauge .gauge-fg{stroke:#00b7eb;stroke-width:17;filter:drop-shadow(0 0 6px rgba(0,183,235,.55))}
+.gauge-scale-num{fill:#8a90a8;font-size:10.5px;font-weight:700;text-anchor:middle;dominant-baseline:middle}
+.gauge-needle-shape{fill:url(#spNeedleGrad)}
+.speed-num{position:absolute;left:0;right:0;bottom:15%;font-size:44px;font-weight:300;margin:0;letter-spacing:0}
+.speed-gauge #spUnit{position:absolute;left:0;right:0;bottom:7%;font-size:13px}
+.speed-bottom{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0;text-align:left}
+.speed-bottom .speed-server{text-align:right}
+.speed-bottom b{display:block;font-size:14px}
+.speed-bottom span{display:block;color:var(--muted);font-size:12px;margin-top:2px}

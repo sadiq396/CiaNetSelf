@@ -178,17 +178,17 @@ def test_speedtest_premium_markup_and_measurement_kept():
     app = (ROOT / "web_static/miniapp/app.js").read_text()
     css = (ROOT / "web_static/miniapp/styles.css").read_text()
     for needle in ('id="spGo"', "speed-go", ">GO<", "spNeedle",
-                   "gauge-tick", "spStepPing", "spStepDown", "spStepUp",
+                   "gauge-scale-num", "spDown", "spUp",
                    "spSummary", "function sweep", "setStep",
                    'id="spJitter"', "کیفیت اتصال"):
         assert needle in app, needle
-    for cls in (".speed-go{", ".speed-step.active", ".gauge-needle",
+    for cls in (".speed-go{", ".gauge-needle-shape",
                 ".speed-summary", "@keyframes spPulse"):
         assert cls in css, cls
     # accurate Cloudflare parallel measurement + stop + IP info kept
     assert "speed.cloudflare.com/__down" in app
     assert "speed.cloudflare.com/__up" in app
-    assert "STREAMS = 4" in app and "STREAMS = 3" in app
+    assert "STREAMS = 6" in app and "STREAMS = 4" in app
     assert 'id="spStop"' in app and "spIp" in app
     assert "فقط سرعت اینترنت گوشی/اتصال خودت" in app
 

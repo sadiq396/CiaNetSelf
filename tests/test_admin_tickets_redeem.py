@@ -145,7 +145,7 @@ def test_activation_button():
     assert "data-activate" in login
     for bad in ("lgPhone", "keypad", "code-box", "شماره موبایل"):
         assert bad not in login, bad
-    assert "?v=84" in INDEX
+    assert "?v=85" in INDEX
 
 
 if __name__ == "__main__":

@@ -194,7 +194,7 @@ def test_button_editor_preview_and_toggle():
                 ".bot-btn.tone-red", ".bot-btn.tone-plain",
                 ".switch.big input:checked"):
         assert cls in CSS, cls
-    assert "?v=84" in INDEX
+    assert "?v=85" in INDEX
 
 
 if __name__ == "__main__":
