@@ -123,6 +123,8 @@ BUTTONS = [
     {'id': 'hb:fa:tools', 'section': 'helper_home', 'text': 'ابزارها', 'icon': '🧰', 'tone': 'blue'},
     {'id': 'hfal:*', 'section': 'helper_home', 'text': 'فال دیگر', 'icon': '🔮', 'tone': 'blue'},
     {'id': 'hfal:fa', 'section': 'helper_home', 'text': 'فال حافظ', 'icon': '🔮', 'tone': 'blue'},
+    {'id': 'hfreesub:*', 'section': 'helper_tools', 'text': 'کانفینگ ساب رایگان', 'icon': '🌐', 'tone': 'green'},
+    {'id': 'hfreesub:fa', 'section': 'helper_tools', 'text': 'کانفینگ ساب رایگان', 'icon': '🌐', 'tone': 'green'},
     {'id': 'hhelp:*', 'section': 'helper_home', 'text': 'راهنما', 'icon': '📖', 'tone': 'blue'},
     {'id': 'hhelp:fa', 'section': 'helper_home', 'text': 'راهنما', 'icon': '📖', 'tone': 'blue'},
     {'id': 'url:main_bot_login', 'section': 'helper_home', 'text': 'رفتن به ربات اصلی و لاگین', 'icon': '📱', 'tone': 'blue'},

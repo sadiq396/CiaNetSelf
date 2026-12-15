@@ -52,7 +52,7 @@ MINIAPP_PAGE = {
     "support_button": "tickets", "tickets": "tickets", "redeem_codes": "wallet",
     "deleted_cleanup": "deletedCleanup", "inactive_channels": "inactiveChannels",
     "inactive_groups": "inactiveGroups", "hafez_fal": "hafez",
-    "ticket_photos": "tickets",
+    "ticket_photos": "tickets", "free_sub": "freeSub",
 }
 
 
@@ -66,9 +66,9 @@ def pages_defined():
 
 
 def test_help_count_and_data():
-    assert len(FEATURES) == 73, len(FEATURES)
+    assert len(FEATURES) == 74, len(FEATURES)
     keys = [f["key"] for f in FEATURES]
-    assert len(set(keys)) == 73
+    assert len(set(keys)) == 74
     assert set(keys) == set(MINIAPP_PAGE), set(keys) ^ set(MINIAPP_PAGE)
     data = json.loads(HELP_DATA[
 HELP_DATA.index("{"):HELP_DATA.rindex("}") + 1])
@@ -307,4 +307,4 @@ if __name__ == "__main__":
     test_shared_state()
     test_helper_feature_pages_stub()
     test_parity_audit_20261212()
-    print("ALL PARITY STUB TESTS PASS (73 features)")
+    print("ALL PARITY STUB TESTS PASS (74 features)")

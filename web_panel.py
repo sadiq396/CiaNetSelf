@@ -398,6 +398,7 @@ _MINIAPP_SELF_CONTROL_PREFIXES = (
     # are panel-locked account features. Group-subscription purchase
     # stays OPEN (like wallet) — its buyers have no subscription yet.
     "/api/miniapp/reporter", "/api/miniapp/dedicated-bot",
+    "/api/miniapp/free-sub",
     "/api/miniapp/reseller-dashboard",
 )
 
@@ -2198,6 +2199,34 @@ async def miniapp_hafez(request: Request):
     except Exception:
         fal["image_base64"] = ""
     return fal
+
+
+@app.get("/api/miniapp/free-sub")
+async def miniapp_free_sub(request: Request):
+    """کانفینگ ساب رایگان: دو لینک اشتراک رایگان برای همه کاربران
+    (پیش‌فرض مالک؛ ادمین از پنل ادمین عوضشان می‌کند)."""
+    _ctx = _miniapp_auth(request)
+    from cianet.free_sub import free_sub_payload
+    return free_sub_payload(_miniapp_db_path())
+
+
+class MiniappFreeSubRequest(BaseModel):
+    link1: str
+    link2: str
+
+
+@app.post("/api/miniapp/admin/free-sub")
+async def miniapp_admin_free_sub_set(req: MiniappFreeSubRequest,
+                                     request: Request):
+    """ادمین لینک‌های ساب رایگان را بدون تغییر سورس عوض می‌کند."""
+    ctx = _miniapp_auth(request)
+    _miniapp_require_admin(ctx)
+    from cianet.free_sub import set_free_sub_links
+    try:
+        links = set_free_sub_links(_miniapp_db_path(), req.link1, req.link2)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "links": links}
 
 
 @app.get("/api/miniapp/converter")

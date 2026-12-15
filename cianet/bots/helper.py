@@ -588,6 +588,8 @@ class HelperBot:
             ("🌦️ آب‌وهوا", "🌦️ Weather", "hp:weather"),
             ("🧮 ماشین‌حساب و مبدل ارز", "🧮 Calculator & converter",
              "hp:calc"),
+            ("🌐 کانفینگ ساب رایگان", "🌐 Free config subscription",
+             "hfreesub:fa"),
             ("👛 کیف پول، خرید و کد هدیه", "👛 Wallet, buy & redeem",
              "hp:wallet"),
             ("👤 پروفایل سلف", "👤 Self profile", "hp:selfProfile"),
@@ -750,6 +752,32 @@ class HelperBot:
         # عکس می‌ماند؛ پس اول پیام پنل پاک و فال متنی جدا فرستاده
         # می‌شود. اگر پاک/ارسال نشد (پنل اینلاین در گروه)، همان
         # پیام ویرایش می‌شود تا دکمه‌ها از کار نیفتند.
+        try:
+            await event.delete()
+        except Exception:
+            pass
+        try:
+            return await event.respond(text, buttons=own,
+                                       parse_mode="html")
+        except Exception:
+            return await event.edit(text, buttons=own,
+                                    parse_mode="html")
+
+    @staticmethod
+    async def send_free_sub(event, lang: str = "fa"):
+        """کانفینگ ساب رایگان در پنل ربات: هر دو لینک در نقل‌قول
+        برجسته با <code> (ضربه = کپی) + دکمه باز کردن هر ساب."""
+        from cianet.free_sub import free_sub_html, get_free_sub_links
+        links = get_free_sub_links(DB_PATH)
+        buttons = [
+            [UI.url("🔗 باز کردن ساب اول", links[0]["url"]),
+             UI.url("🔗 باز کردن ساب دوم", links[1]["url"])],
+            [UI.go("⬅️ ابزارها", "hb:fa:tools"),
+             UI.danger("بستن پنل", "hclose")],
+        ]
+        own = HelperBot._own_buttons(
+            buttons, getattr(event, "sender_id", None))
+        text = free_sub_html(DB_PATH)
         try:
             await event.delete()
         except Exception:
@@ -2003,6 +2031,9 @@ class HelperBot:
                 elif data.startswith("hfal:"):
                     _lang = data.split(":", 1)[1] or "fa"
                     await self.send_hafez_fal(event, _lang)
+                elif data.startswith("hfreesub:"):
+                    _lang = data.split(":", 1)[1] or "fa"
+                    await self.send_free_sub(event, _lang)
                 elif data.startswith("hspeed:"):
                     _lang = data.split(":", 1)[1] or "fa"
                     await self.send_speed_test(event, _lang)

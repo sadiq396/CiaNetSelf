@@ -4209,6 +4209,20 @@ class SelfBot:
         finally:
             _DICE_GATE_BYPASS.reset(_tok)
 
+    async def _handle_free_sub_cmd(self, event):
+        """دستور `.کانفینگ` — کانفینگ ساب رایگان: هر دو لینک در
+        نقل‌قول برجسته با <code> تا با یک ضربه کپی شوند."""
+        from cianet.core import DB_PATH as _db
+        from cianet.free_sub import free_sub_html
+        _tok = _DICE_GATE_BYPASS.set(True)
+        try:
+            try:
+                await event.edit(free_sub_html(_db), parse_mode="html")
+            except Exception:
+                await event.reply(free_sub_html(_db), parse_mode="html")
+        finally:
+            _DICE_GATE_BYPASS.reset(_tok)
+
     async def _handle_reporter_cmd(self, event, text):
         """`.ریپورتر @هدف کلاهبرداری تایید` / `.ریپورتر @هدف جعلی تایید`.
 
@@ -6730,6 +6744,17 @@ class SelfBot:
                         await event.reply(_msg)
                     except Exception:
                         pass
+            return
+        # کانفینگ ساب رایگان: .کانفینگ — هر دو لینک ساب رایگان
+        # بدون محدودیت (V2Ray/Hiddify/V2Box) در همان چت.
+        if _fal_cmd in ("کانفینگ", "کانفینگ ساب", "ساب رایگان",
+                        "کانفینگ ساب رایگان", "free sub", "config"):
+            if not self.enabled:
+                return
+            try:
+                await self._handle_free_sub_cmd(event)
+            except Exception:
+                pass
             return
         # ریپورتر: .ریپورتر @هدف کلاهبرداری تایید — همان صف مینی‌اپ/ربات؛
         # بدون «تایید» فقط راهنما و سهمیه نشان داده می‌شود و گزارشی

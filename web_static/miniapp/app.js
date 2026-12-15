@@ -1087,6 +1087,7 @@
       row(ICON.cloud, 'blue', 'آب‌وهوا', 'جستجوی شهر و موقعیت من', 'weather') +
       row(ICON.star, 'gold', 'فال حافظ', 'غزل و تعبیر فال', 'hafez') +
       row(ICON.bolt, 'green', 'تست سرعت اینترنت', 'پینگ، دانلود، آپلود و امنیت آی‌پی', 'speedTest') +
+      row(ICON.globe, 'green', 'کانفینگ ساب رایگان', 'ساب رایگان بدون محدودیت برای V2Ray و هیدیفای', 'freeSub') +
       row(ICON.calc, 'purple', 'ماشین‌حساب', 'مثل آیفون، با تاریخچه', 'calc') +
       row(ICON.swap, 'gold', 'مبدل ارز', 'دلار، افغانی، تومان و کریپتو', 'market') +
       row(ICON.copy, 'blue', 'کپی محتوا', 'لینک را بده، کپی به پیوی ربات', 'copy') +
@@ -1225,6 +1226,63 @@
       });
     }
     render(null, false);
+  };
+
+  /* ── کانفینگ ساب رایگان: دو ساب، ضربه = کپی ── */
+  PAGES.freeSub = function () {
+    loading();
+    apiSoft('/api/miniapp/free-sub', null).then(function (j) {
+      var links = (j && j.links) || [];
+      if (!links.length) {
+        view.innerHTML = head('کانفینگ ساب رایگان') +
+          '<div class="empty">لینک ساب فعلاً در دسترس نیست؛ چند لحظه بعد دوباره تلاش کن.</div>';
+        wireBack(); return;
+      }
+      view.innerHTML = head('کانفینگ ساب رایگان') +
+        '<div class="card free-sub-hero"><div class="free-sub-orb">' +
+        ICON.globe + '</div><h2>کانفینگ ساب رایگان</h2>' +
+        '<p class="muted">رایگان و بدون محدودیت ✨</p>' +
+        '<div class="free-sub-apps"><span>V2Ray</span><span>Hiddify · هیدیفای</span>' +
+        '<span>V2Box · وی‌توری باکس</span></div></div>' +
+        links.map(function (l, i) {
+          return '<div class="card free-sub-card">' +
+            '<div class="free-sub-head"><b>' + esc(l.title || ('ساب ' + (i + 1))) +
+            '</b><span class="free-sub-badge">رایگان</span></div>' +
+            '<div class="free-sub-link" data-copy="' + esc(l.url) +
+            '" role="button" tabindex="0" dir="ltr">' +
+            esc(l.url) + '</div>' +
+            '<div class="free-sub-actions">' +
+            '<button class="btn primary" type="button" data-copy="' +
+            esc(l.url) + '">کپی لینک</button>' +
+            '<a class="btn" href="' + esc(l.url) +
+            '" target="_blank" rel="noopener">باز کردن</a>' +
+            '<button class="btn" type="button" data-share="' +
+            esc(l.url) + '">اشتراک</button></div></div>';
+        }).join('') +
+        '<div class="card"><b>راهنمای استفاده</b>' +
+        '<p class="muted">۱) روی لینک بزن تا کپی شود.<br>' +
+        '۲) در برنامه V2Ray / Hiddify / V2Box بخش Subscription (اشتراک) را باز کن.<br>' +
+        '۳) همان لینک را وارد کن تا کانفینگ‌ها بیایند و وصل شو.</p></div>' +
+        '<p class="muted center">دستور در هر چت: ' +
+        '<span class="cmd" data-copy=".کانفینگ">.کانفینگ</span></p>' +
+        providerFooter();
+      wireBack(); wireCopy();
+      view.querySelectorAll('[data-share]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var url = b.getAttribute('data-share');
+          if (navigator.share) {
+            navigator.share({ title: 'کانفینگ ساب رایگان', url: url })
+              .catch(function () {});
+          } else {
+            copyText(url).then(function (ok) {
+              toast(ok ? 'کپی شد' : 'کپی نشد؛ لینک را دستی کپی کن');
+            });
+          }
+        });
+      });
+    }).catch(function (e) {
+      view.innerHTML = head('کانفینگ ساب رایگان') + errBox(e); wireBack();
+    });
   };
 
   function genericList(page, title, path, keys, renderItem, emptyText) {
@@ -3810,6 +3868,7 @@
         '</div><h2 class="sec admin-sec">تنظیمات و ظاهر</h2><div class="admin-grid">' +
         row(ICON.gear, 'purple', 'تنظیمات و دکمه‌ها', 'تم و دکمه‌های ربات، آزمایشی و عضویت اجباری', 'adminTheme') +
         row(ICON.star, 'gold', 'ایموجی پرمیوم', 'نگاشت ایموجی دکمه‌ها و پیام‌ها', 'adminPremiumEmoji') +
+        row(ICON.globe, 'green', 'کانفینگ ساب رایگان', 'ویرایش لینک ساب اول و دوم برای همه کاربران', 'adminFreeSub') +
         '</div>' +
         (state.me.is_owner ?
           '<h2 class="sec admin-sec">امنیت و سیستم</h2><div class="admin-grid">' +
@@ -3822,6 +3881,35 @@
           '</div>'
           : '');
       wireBack(); wireRows();
+    });
+  };
+
+  /* ادمین: ویرایش لینک‌های کانفینگ ساب رایگان */
+  PAGES.adminFreeSub = function () {
+    if (!adminGuard()) return;
+    loading();
+    apiSoft('/api/miniapp/free-sub', null).then(function (j) {
+      var links = (j && j.links) || [];
+      view.innerHTML = head('کانفینگ ساب رایگان') +
+        '<div class="card"><p class="muted">این دو لینک برای همه کاربران در مینی‌اپ، پنل ربات و دستور .کانفینگ نشان داده می‌شود و عوضشان کنی همان لحظه برای همه عوض می‌شود.</p>' +
+        '<div class="field"><label>لینک ساب اول</label>' +
+        '<input class="input" id="fsLink1" dir="ltr" value="' +
+        esc((links[0] || {}).url || '') + '"></div>' +
+        '<div class="field"><label>لینک ساب دوم</label>' +
+        '<input class="input" id="fsLink2" dir="ltr" value="' +
+        esc((links[1] || {}).url || '') + '"></div>' +
+        '<button class="btn primary block" type="button" id="fsSave">ذخیره لینک‌ها</button></div>';
+      wireBack();
+      $('fsSave').addEventListener('click', function () {
+        api('/api/miniapp/admin/free-sub', { method: 'POST', body: {
+          link1: $('fsLink1').value.trim(),
+          link2: $('fsLink2').value.trim()
+        } }).then(function () {
+          toast('ذخیره شد؛ لینک‌های ساب برای همه عوض شد');
+        }).catch(function (e) { toast(e.message || 'ذخیره نشد'); });
+      });
+    }).catch(function (e) {
+      view.innerHTML = head('کانفینگ ساب رایگان') + errBox(e); wireBack();
     });
   };
 
