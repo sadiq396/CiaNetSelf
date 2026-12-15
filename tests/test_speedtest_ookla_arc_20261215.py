@@ -28,7 +28,7 @@ for frame in range(120):
 assert abs(f2v(cur)-3.96)<0.05
 # measurement method
 assert "SAMPLES = 15" in js and "warm" in js
-assert "STREAMS = 6" in js and "RAMP_MS = 2500" in js
+assert "STREAMS = 4" in js and "RAMP_MS = 1500" in js
 assert "sent += CHUNK" in js  # upload counts completed chunks only
 assert "e.loaded" not in js.split("function uploadTest")[1].split("function setRunning")[0]
 assert "cf-meta-city" in js
