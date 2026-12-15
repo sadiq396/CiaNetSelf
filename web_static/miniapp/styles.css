@@ -1154,16 +1154,12 @@ html[data-theme] #view .calc-display{position:relative;direction:ltr;
   justify-content:flex-end;margin-bottom:0}
 html[data-theme] #view .calc-display .expr{font-size:15px;min-height:21px;
   color:var(--muted);font-variant-numeric:tabular-nums;word-break:break-all;
-  padding-left:44px}
+}
 html[data-theme] #view .calc-display .val{font-size:48px;font-weight:800;
   line-height:1.12;letter-spacing:-1px;font-variant-numeric:tabular-nums;
   word-break:break-all}
 html[data-theme] #view .calc-display .val.small{font-size:37px}
 html[data-theme] #view .calc-display .val.tiny{font-size:28px}
-html[data-theme] #view .calc-sign{position:absolute;top:10px;left:12px;
-  right:auto;width:36px;height:36px;border-radius:12px;cursor:pointer;
-  border:1px solid var(--line);background:rgba(127,127,140,.16);
-  color:#ff9f2e;font-size:16px;font-weight:800;display:grid;place-items:center}
 html[data-theme] #view .calc-grid{display:grid;direction:ltr;
   grid-template-columns:repeat(4,1fr);gap:9px;margin-top:11px}
 html[data-theme] #view .calc-grid button{aspect-ratio:auto;

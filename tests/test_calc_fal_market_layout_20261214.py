@@ -22,6 +22,14 @@ def test_calculator_ltr_compact():
     # 390px phone: 5 rows * 62 + gaps/display fits above bottom nav
     assert 5 * 62 + 4 * 9 + 110 < 700
 
+def test_no_sign_button_on_display():
+    # ± روی صفحه مزاحم بود (2026-12-15): حذف شد، نگه‌داشتن «−» علامت را عوض می‌کند
+    assert "calc-sign" not in APP and "calcSign" not in APP
+    assert "calc-sign" not in CSS
+    assert "±</button>" not in APP
+    assert "querySelector('[data-k=\"−\"]')" in APP
+    assert "signFired" in APP
+
 
 def test_fal_single_card_no_duplicate_banner():
     assert "fal-banner" not in APP.split("function banner")[1].split("}")[0] \
@@ -52,6 +60,7 @@ def test_live_tick_still_1s_and_updates_usd():
 
 if __name__ == "__main__":
     test_calculator_ltr_compact()
+    test_no_sign_button_on_display()
     test_fal_single_card_no_duplicate_banner()
     test_market_usd_top_toman_afn_below()
     test_converter_fiat_names_stay_persian()

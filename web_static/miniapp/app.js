@@ -1834,8 +1834,6 @@
     view.innerHTML = head('ماشین‌حساب') +
       '<div class="calc-page"><div class="calc-wrap" dir="ltr">' +
       '<div class="calc-display">' +
-      '<button class="calc-sign" type="button" id="calcSign" ' +
-      'aria-label="مثبت / منفی" title="مثبت / منفی">±</button>' +
       '<div class="expr" id="calcExpr" dir="ltr"></div>' +
       '<div class="val" id="calcVal" dir="ltr">0</div></div>' +
       '<div class="calc-grid" id="calcGrid"></div></div>' +
@@ -1906,12 +1904,33 @@
     $('calcClearHist').addEventListener('click', function () {
       state.calcHist = []; saveHist();
     });
-    $('calcSign').addEventListener('click', function () {
-      if (val !== '0' && val !== 'خطا') {
-        val = val.charAt(0) === '-' ? val.slice(1) : '-' + val;
-      }
-      draw();
-    });
+    /* مثبت/منفی روی صفحه نیست (مزاحم بود)؛ نگه‌داشتن کلید «−» علامت را عوض می‌کند. */
+    var minusBtn = $('calcGrid').querySelector('[data-k="−"]');
+    var signTimer = null, signFired = false;
+    if (minusBtn) {
+      minusBtn.title = 'نگه دار: مثبت / منفی';
+      minusBtn.addEventListener('pointerdown', function () {
+        signFired = false;
+        signTimer = setTimeout(function () {
+          signFired = true;
+          if (val !== '0' && val !== 'خطا') {
+            val = val.charAt(0) === '-' ? val.slice(1) : '-' + val;
+          }
+          try {
+            if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred('medium');
+          } catch (e) {}
+          draw();
+        }, 500);
+      });
+      ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
+        minusBtn.addEventListener(ev, function () {
+          if (signTimer) { clearTimeout(signTimer); signTimer = null; }
+        });
+      });
+      minusBtn.addEventListener('click', function (e) {
+        if (signFired) { e.stopImmediatePropagation(); e.preventDefault(); signFired = false; }
+      }, true);
+    }
     Array.prototype.forEach.call($('calcGrid').querySelectorAll('[data-k]'), function (b) {
       b.addEventListener('click', function () {
         var k = b.dataset.k;

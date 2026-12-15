@@ -56,7 +56,7 @@ app = (ROOT / "web_static/miniapp/app.js").read_text()
 assert "MuhammadSadiq" in app and "𓏴" not in app and "𓀦" not in app
 css = (ROOT / "web_static/miniapp/styles.css").read_text()
 assert ".card.center>svg{width:44px" in css
-assert "?v=78" in (ROOT / "web_static/miniapp/index.html").read_text()
+assert "?v=79" in (ROOT / "web_static/miniapp/index.html").read_text()
 
 # shared activation: bot-recorded activation unlocks Mini App truth
 with tempfile.TemporaryDirectory() as td:
