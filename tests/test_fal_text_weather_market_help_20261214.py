@@ -85,7 +85,7 @@ def test_miniapp_never_cached_root_cause():
     panel = _read("web_panel.py")
     assert "_miniapp_no_cache" in panel and "no-store" in panel
     index = _read("web_static/miniapp/index.html")
-    assert "?v=77" in index and "?v=73" not in index
+    assert "?v=78" in index and "?v=73" not in index
 
 
 def test_market_live_ticking_in_place():
@@ -115,7 +115,7 @@ if __name__ == "__main__":
 
 def test_edit_log_only_reply_to_user():
     src = _read("cianet/bots/self.py")
-    assert "فقط ادیتِ پیامی که ریپلای به پیام" in src
+    assert "فقط ویرایشِ ریپلای به پیام خود کاربر" in src
     assert "_tracker_notify_budget" in src
     # gate logic: random group edit (no reply) -> nothing; reply to
     # user's own message -> allowed once (budget caps spam)

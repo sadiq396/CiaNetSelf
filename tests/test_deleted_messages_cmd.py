@@ -11,20 +11,20 @@ OWNER, SENDER, OTHER, GROUP = 111, 7606881561, 222, -100123
 with tempfile.TemporaryDirectory() as td:
     db = str(pathlib.Path(td) / "saas.db")
     # group deletion + private deletion + other sender + edited row
-    api.add_tracker_log(db, OWNER, "deleted", chat_id=GROUP,
+    api.add_tracker_log(db, OWNER, "deleted", reply_to_me=True, chat_id=GROUP,
                         sender_id=SENDER, sender_name="Albert",
                         old_text="پیام گروهی حذف‌شده", media_type=None,
                         sender_username="@albert", chat_title="گروه تست",
                         chat_username="@testgroup")
-    api.add_tracker_log(db, OWNER, "deleted", chat_id=SENDER,
+    api.add_tracker_log(db, OWNER, "deleted", reply_to_me=True, chat_id=SENDER,
                         sender_id=SENDER, sender_name="Albert",
                         old_text="", media_type="photo",
                         sender_username="albert",
                         chat_title="چت خصوصی (پیوی)")
-    api.add_tracker_log(db, OWNER, "deleted", chat_id=GROUP,
+    api.add_tracker_log(db, OWNER, "deleted", reply_to_me=True, chat_id=GROUP,
                         sender_id=OTHER, sender_name="Other",
                         old_text="نباید بیاید")
-    api.add_tracker_log(db, OWNER, "edited", chat_id=GROUP,
+    api.add_tracker_log(db, OWNER, "edited", reply_to_me=True, chat_id=GROUP,
                         sender_id=SENDER, sender_name="Albert",
                         old_text="قدیمی", new_text="جدید")
 

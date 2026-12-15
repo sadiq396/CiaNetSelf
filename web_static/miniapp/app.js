@@ -1522,7 +1522,8 @@
       '<div class="stat"><small>آپلود</small><b id="spUp">—</b></div></div>' +
       '<button class="btn primary block" type="button" id="spGo">شروع تست سرعت</button>' +
       '<button class="btn danger block hidden" type="button" id="spStop">توقف تست</button>' +
-      '<div class="muted" style="margin-top:8px">فقط سرعت اینترنت گوشی/اتصال خودت سنجیده می‌شود؛ سرعت سرور نیست.</div></div>' +
+      '<div class="muted" id="spServer" style="margin-top:8px">سرور تست: نزدیک‌ترین سرور Cloudflare</div>' +
+      '<div class="muted">فقط سرعت اینترنت گوشی/اتصال خودت سنجیده می‌شود؛ سرعت سرور نیست.</div></div>' +
       '<div id="spIp"><div class="loading"><div class="spin"></div>در حال بررسی آی‌پی…</div></div>';
     wireBack();
     var ARC = 267; /* طول تقریبی نیم‌دایره گیج */
@@ -1554,18 +1555,26 @@
       if (!run || run.stopped || (run.ctrl && run.ctrl.signal.aborted)) throw abortErr();
       if (!$('spGo')) { stopRun(true); throw abortErr(); } /* از صفحه رفت */
     }
+    /* سنجش دقیق: چند اتصال موازی، گرم‌کردن حذف‌شده از حساب،
+       بار تطبیقی، پینگ میانه چند نمونه — عدد واقعی، بدون باد کردن */
+    function mbps(bytes, sec) { return sec > 0 ? bytes * 8 / sec / 1e6 : 0; }
+    function median(a) {
+      var b = a.slice().sort(function (x, y) { return x - y; });
+      return b.length ? b[Math.floor(b.length / 2)] : 0;
+    }
     function pingTest() {
       var times = [], i = 0;
       function once() {
         checkAlive();
-        if (i >= 6) {
-          times.sort(function (a, b) { return a - b; });
-          var best = times[0], med = times[Math.floor(times.length / 2)];
-          return Promise.resolve({ ping: best, jitter: med - best });
+        if (i >= 11) {
+          var samples = times.slice(1); /* اولی گرم‌کردن اتصال است */
+          var med = median(samples);
+          var jit = median(samples.map(function (t) { return Math.abs(t - med); }));
+          return Promise.resolve({ ping: med, jitter: jit });
         }
-        i++; bar(i / 6 * 0.15);
+        i++; bar(i / 11 * 0.12);
         var t0 = performance.now();
-        return fetch('https://speed.cloudflare.com/__down?bytes=0&r=' + Date.now() + i,
+        return fetch('https://speed.cloudflare.com/__down?bytes=0&r=' + Date.now() + '-' + i,
           { cache: 'no-store', signal: run.ctrl.signal })
           .then(function (r) { return r.text(); })
           .catch(function (e) {
@@ -1583,76 +1592,106 @@
       return once();
     }
     function downloadTest() {
-      var total = 12000000, got = 0, t0 = performance.now();
-      return fetch('https://speed.cloudflare.com/__down?bytes=' + total + '&r=' + Date.now(),
-        { cache: 'no-store', signal: run.ctrl.signal }).catch(function (e) {
-          if (run.stopped || (e && e.name === 'AbortError')) throw abortErr();
-          return fetch('/api/miniapp/speedtest/download?bytes=' + total,
-            { headers: authHeaders(), cache: 'no-store', signal: run.ctrl.signal });
-        }).then(function (r) {
-        checkAlive();
-        if (!r.body || !r.body.getReader) {
-          return r.arrayBuffer().then(function (b) {
-            checkAlive();
-            var dt = (performance.now() - t0) / 1000;
-            return b.byteLength * 8 / dt / 1e6;
-          });
-        }
-        var reader = r.body.getReader();
-        run.reader = reader;
-        function pump() {
-          return reader.read().then(function (res) {
-            checkAlive();
-            if (res.done) {
-              var dt = (performance.now() - t0) / 1000;
-              return got * 8 / dt / 1e6;
+      var STREAMS = 4, WARM_MS = 1200, RUN_MS = 8000;
+      var got = 0, warmBytes = null, t0 = performance.now(), stopAt = t0 + WARM_MS + RUN_MS;
+      function stream(n) {
+        var size = 25000000;
+        return fetch('https://speed.cloudflare.com/__down?bytes=' + size +
+                     '&r=' + Date.now() + '-' + n,
+          { cache: 'no-store', signal: run.ctrl.signal })
+          .then(function (r) {
+            if (!r.body || !r.body.getReader) return r.arrayBuffer().then(function (b) { got += b.byteLength; });
+            var reader = r.body.getReader();
+            (run.readers = run.readers || []).push(reader);
+            function pump() {
+              return reader.read().then(function (res) {
+                checkAlive();
+                if (res.done) return null;
+                got += res.value.length;
+                var now = performance.now();
+                if (warmBytes === null && now - t0 >= WARM_MS) warmBytes = got;
+                if (warmBytes !== null) {
+                  var dt = (now - t0 - WARM_MS) / 1000;
+                  if (dt > 0.2) gauge(mbps(got - warmBytes, dt));
+                }
+                bar(0.12 + Math.min(1, (now - t0) / (WARM_MS + RUN_MS)) * 0.48);
+                if (now >= stopAt) { try { reader.cancel(); } catch (e) {} return null; }
+                return pump();
+              });
             }
-            got += res.value.length;
-            bar(0.15 + Math.min(1, got / total) * 0.45);
-            var dt2 = (performance.now() - t0) / 1000;
-            if (dt2 > 0.15) gauge(got * 8 / dt2 / 1e6);
             return pump();
+          })
+          .catch(function (e) {
+            if (run.stopped || (e && e.name === 'AbortError')) throw abortErr();
+            return null; /* یک جریان افتاد، بقیه ادامه می‌دهند */
           });
+      }
+      var jobs = [];
+      for (var n = 0; n < STREAMS; n++) jobs.push(stream(n));
+      return Promise.all(jobs).then(function () {
+        checkAlive();
+        var dt = Math.min(RUN_MS, performance.now() - t0 - WARM_MS) / 1000;
+        if (warmBytes === null || dt <= 0.2) {
+          return mbps(got, (performance.now() - t0) / 1000);
         }
-        return pump();
+        return mbps(got - warmBytes, dt);
       });
     }
     function uploadTest() {
       return new Promise(function (resolve, reject) {
-        var size = 6000000;
+        var STREAMS = 3, WARM_MS = 1000, RUN_MS = 7000, size = 8000000;
         var buf = new Uint8Array(size);
         for (var i = 0; i < size; i += 65536) {
           var part = new Uint8Array(Math.min(65536, size - i));
           if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(part);
           buf.set(part, i);
         }
-        function attempt(url, withAuth, isFallback) {
+        var loaded = [0, 0, 0], done = 0, failed = 0, warmBytes = null;
+        var t0 = performance.now(), finished = false;
+        function totalLoaded() { return loaded[0] + loaded[1] + loaded[2]; }
+        function finish() {
+          if (finished) return; finished = true;
+          var now = performance.now();
+          var dt = Math.min(RUN_MS, now - t0 - WARM_MS) / 1000;
+          if (warmBytes === null || dt <= 0.2) resolve(mbps(totalLoaded(), (now - t0) / 1000));
+          else resolve(mbps(totalLoaded() - warmBytes, dt));
+        }
+        var timer = setTimeout(function () {
+          (run.xhrs || []).forEach(function (x) { try { x.abort(); } catch (e) {} });
+          if (!run.stopped) finish();
+        }, WARM_MS + RUN_MS);
+        function attempt(idx, url, withAuth, isFallback) {
           var xhr = new XMLHttpRequest();
-          var t0 = performance.now();
           run.xhrs.push(xhr);
           xhr.open('POST', url);
           if (withAuth && INIT) xhr.setRequestHeader('X-Telegram-Init-Data', INIT);
           xhr.setRequestHeader('Content-Type', 'application/octet-stream');
           xhr.upload.onprogress = function (e) {
-            if (run.stopped) return;
-            if (e.lengthComputable && e.total) bar(0.6 + (e.loaded / e.total) * 0.4);
-            var dt = (performance.now() - t0) / 1000;
-            if (dt > 0.15 && e.loaded) gauge(e.loaded * 8 / dt / 1e6);
+            if (run.stopped || finished) return;
+            loaded[idx] = e.loaded || 0;
+            var now = performance.now();
+            if (warmBytes === null && now - t0 >= WARM_MS) warmBytes = totalLoaded();
+            if (warmBytes !== null) {
+              var dt = (now - t0 - WARM_MS) / 1000;
+              if (dt > 0.2) gauge(mbps(totalLoaded() - warmBytes, dt));
+            }
+            bar(0.6 + Math.min(1, (now - t0) / (WARM_MS + RUN_MS)) * 0.4);
           };
           xhr.onload = function () {
-            if (run.stopped) { reject(abortErr()); return; }
-            resolve(size * 8 / ((performance.now() - t0) / 1000) / 1e6);
+            loaded[idx] = size;
+            if (++done + failed >= STREAMS) { clearTimeout(timer); finish(); }
           };
-          xhr.onabort = function () { reject(abortErr()); };
+          xhr.onabort = function () {
+            if (run.stopped) { clearTimeout(timer); reject(abortErr()); }
+          };
           xhr.onerror = function () {
-            if (run.stopped) { reject(abortErr()); return; }
-            if (!isFallback) attempt('/api/miniapp/speedtest/upload', true, true);
-            else reject(new Error('آپلود ناموفق بود'));
+            if (run.stopped) { clearTimeout(timer); reject(abortErr()); return; }
+            if (!isFallback) attempt(idx, '/api/miniapp/speedtest/upload', true, true);
+            else if (++failed + done >= STREAMS) { clearTimeout(timer); finish(); }
           };
           xhr.send(buf);
         }
-        /* مستقیم از گوشی کاربر؛ بدون هدر تلگرام به نقطه تست عمومی */
-        attempt('https://speed.cloudflare.com/__up', false, false);
+        for (var k = 0; k < STREAMS; k++) attempt(k, 'https://speed.cloudflare.com/__up', false, false);
       });
     }
     function setRunning(on) {
@@ -1665,7 +1704,7 @@
       run.stopped = true;
       try { if (run.ctrl) run.ctrl.abort(); } catch (e) {}
       (run.xhrs || []).forEach(function (x) { try { x.abort(); } catch (e) {} });
-      try { if (run.reader) run.reader.cancel(); } catch (e) {}
+      (run.readers || []).forEach(function (r) { try { r.cancel(); } catch (e) {} });
       if (!silent) {
         phase('تست متوقف شد');
         bar(0); gauge(0);
@@ -1684,6 +1723,14 @@
       $('spUp').textContent = '…'; $('spJitter').textContent = '';
       gauge(0); bar(0);
       phase('در حال پینگ…');
+      fetch('https://speed.cloudflare.com/meta', { cache: 'no-store' })
+        .then(function (r) { return r.json(); })
+        .then(function (m) {
+          var el = $('spServer');
+          if (el && m) el.textContent = 'سرور تست: Cloudflare' +
+            (m.city ? ' • ' + m.city : '') + (m.colo ? ' (' + m.colo + ')' : '') +
+            (m.country ? ' • ' + m.country : '');
+        }).catch(function () {});
       pingTest().then(function (p) {
         checkAlive();
         $('spPing').textContent = enNum(p.ping, 0) + ' ms';
@@ -1724,7 +1771,7 @@
       var yn = function (v) { return v == null ? 'نامشخص' : (v ? 'بله' : 'خیر'); };
       var el = $('spIp'); if (!el) return;
       el.innerHTML =
-        '<h2 class="sec">امنیت و اطلاعات آی‌پی</h2>' +
+        '<h2 class="sec">اطلاعات کامل آی‌پی</h2>' +
         '<div class="card center"><div class="muted">آی‌پی تو</div>' +
         '<div style="font-size:24px;font-weight:900;direction:ltr">' +
         esc((d.flag ? d.flag + ' ' : '') + (d.ip || '—')) + '</div>' +
@@ -1737,18 +1784,35 @@
             esc(d.security_risks_fa.join(' • ')) + '</div>' : '') +
         '</div>' +
         kvCard({
-          country: d.country, region: d.region, city: d.city,
+          ip: d.ip, ip_type: d.ip_type,
+          country: (d.flag ? d.flag + ' ' : '') + (d.country || ''),
+          continent: d.continent, province: d.province || d.region,
+          region: d.region, city: d.city,
+          line1: d.address_line1 || '—', line2: d.address_line2 || '—',
           postal: d.postal || d.zip, address: d.address,
-          isp: d.isp, asn: d.asn, org: d.org, timezone: d.timezone,
-          proxy: yn(d.proxy), hosting: yn(d.hosting), mobile: yn(d.mobile),
-          coords: (d.lat != null && d.lon != null)
-            ? d.lat + ', ' + d.lon : null
-        }, { country: 'کشور', region: 'منطقه', city: 'شهر',
-          postal: 'کد پستی (زیپ‌کد)', address: 'آدرس / موقعیت',
-          isp: 'ارائه‌دهنده اینترنت (ISP)', asn: 'ASN', org: 'سازمان',
-          timezone: 'منطقه زمانی', proxy: 'پروکسی / VPN',
+          capital: d.capital, calling: d.calling_code ? '+' + d.calling_code : null,
+          currency: d.currency, isp: d.isp, org: d.org,
+          asn: d.asn ? ('AS' + d.asn + (d.asn_name ? ' • ' + d.asn_name : '')) : null,
+          domain: d.domain, usage: d.usage_type_fa,
+          timezone: d.timezone, coords: (d.lat != null && d.lon != null)
+            ? enNum(d.lat, 4) + ', ' + enNum(d.lon, 4) : null,
+          proxy: yn(d.vpn_proxy != null ? d.vpn_proxy : d.proxy),
+          tor: d.tor == null ? 'نامشخص' : yn(d.tor),
+          hosting: yn(d.hosting), mobile: yn(d.mobile),
+          native_ip: d.native_ip_fa,
+          score: score == null ? null : enNum(score, 0) + '/100'
+        }, { ip: 'آی‌پی', ip_type: 'نوع آی‌پی', country: 'کشور',
+          continent: 'قاره', province: 'استان', region: 'منطقه', city: 'شهر',
+          line1: 'آدرس خط اول (تقریبی)', line2: 'آدرس خط دوم (تقریبی)',
+          postal: 'کد پستی (ZIP)', address: 'آدرس / موقعیت',
+          capital: 'پایتخت', calling: 'کد تماس کشور', currency: 'واحد پول',
+          isp: 'ارائه‌دهنده اینترنت (ISP)', org: 'سازمان', asn: 'ASN',
+          domain: 'دامنه', usage: 'نوع کاربری', timezone: 'منطقه زمانی',
+          coords: 'مختصات', proxy: 'VPN / پروکسی', tor: 'Tor',
           hosting: 'دیتاسنتر / سرور', mobile: 'اتصال موبایل',
-          coords: 'مختصات' });
+          native_ip: 'آی‌پی بومی', score: 'امتیاز تمیزی' }) +
+        '<p class="muted" style="margin-top:8px">' +
+        esc(d.location_note_fa || 'موقعیت تقریبی است.') + '</p>';
     });
   };
   PAGES.ipTest = PAGES.speedTest;
@@ -2365,18 +2429,30 @@
   PAGES.tracker = function () {
     loading();
     apiSoft('/api/miniapp/tracker', { enabled: false, log: [] }).then(function (j) {
-      var items = arr(j, ['log', 'items', 'events', 'logs']);
+      var items = arr(j, ['log', 'items', 'events', 'logs']).filter(function (it) { return (it.old_text || '').trim() || (it.new_text || '').trim() || it.media_type; });
       view.innerHTML = head('ضدحذف و ضدویرایش') +
         switchRow('trackerOn', 'ضدحذف و ضدویرایش (پیوی و گروه)',
-          'نسخه قبلی پیام حذف یا ویرایش‌شده اینجا ثبت می‌شود؛ با ریپلای و .پیام حذف کرده هم دیده می‌شود', !!j.enabled) +
-        (items.length ? items.map(function (it) {
-          return '<div class="card"><b>' + esc(it.kind_fa || it.kind || 'پیام') + '</b>' +
-            '<p class="muted">' + esc(it.text || it.old_text || '') + '</p>' +
-            '<small class="muted">' + esc(it.from_name || it.sender || '') + '</small></div>';
-        }).join('') : '<div class="empty">هنوز پیام حذف یا ویرایش‌شده‌ای ثبت نشده.</div>') +
+          'فقط ریپلای به پیام خودت که حذف یا ویرایش شده اینجا می‌آید؛ با .پیام حذف کرده هم دیده می‌شود', !!j.enabled) +
+        (items.length ? '<p class="notif-hint">برای انتخاب و حذف، روی کارت نگه دار</p>' + selBarHtml() + items.map(function (it) {
+          return '<div class="card tracker-card" data-id="' + esc(it.id) + '">' +
+            '<div class="notif-top"><input class="sel-check" type="checkbox" aria-label="انتخاب"><b>' +
+            esc(it.kind_fa || (it.kind === 'edited' ? 'ویرایش شد' : 'حذف شد')) + '</b></div>' +
+            ((it.old_text || it.new_text) ? '<p class="muted">' + esc(it.old_text || '') +
+              (it.new_text ? '<br>⬇️ ' + esc(it.new_text) : '') + '</p>' : '') +
+            '<small class="muted">' + esc(it.sender_name || it.from_name || '') + '</small></div>';
+        }).join('') : '<div class="empty">هنوز چیزی ثبت نشده؛ فقط ریپلای به پیام خودت که حذف یا ویرایش شود اینجا می‌آید.</div>') +
         (items.length
           ? '<button class="btn danger block" type="button" id="trackerClear">پاک کردن لاگ</button>' : '');
       wireBack();
+      var _tbar = view.querySelector('.sel-bar');
+      if (_tbar) wireLongPressSelect(view, '.tracker-card', _tbar, function (sel) {
+        askConfirm('مطمئنی؟', faNum(sel.length, 0) + ' مورد حذف شود؟', function () {
+          api('/api/miniapp/tracker/delete',
+            { method: 'POST', body: { ids: sel.map(function (c) { return Number(c.dataset.id); }) } })
+            .then(function () { toast('حذف شد'); PAGES.tracker(); })
+            .catch(function (err) { toast(err.message); });
+        }, 'تأیید', 'لغو');
+      });
       $('trackerOn').addEventListener('change', function (e) {
         api('/api/miniapp/tracker', { method: 'POST', body: { enabled: e.target.checked } })
           .then(function () { toast(e.target.checked ? 'ضدحذف روشن شد' : 'ضدحذف خاموش شد'); })
@@ -3154,6 +3230,63 @@
 
   /* ── زنگوله اعلان‌ها: پیام همگانی با عکس و قالب، خوانده/ناخوانده،
      حذف تکی/همه؛ بازکردن صفحه اعلان‌های دیده‌شده را seen می‌کند ── */
+  /* نگه‌داشتن کارت (~0.55 ثانیه) = انتخاب چندتایی؛ لمس عادی = باز/خوانده */
+  function wireLongPressSelect(container, cardSel, bar, onDelete) {
+    var selecting = false;
+    function cards() { return Array.prototype.slice.call(container.querySelectorAll(cardSel)); }
+    function selected() { return cards().filter(function (c) { return c.classList.contains('selected'); }); }
+    function paint() {
+      bar.querySelector('.sel-count').textContent = faNum(selected().length, 0) + ' انتخاب شده';
+      bar.querySelector('.sel-trash').disabled = !selected().length;
+      cards().forEach(function (c) {
+        var cb = c.querySelector('.sel-check');
+        if (cb) cb.checked = c.classList.contains('selected');
+      });
+    }
+    function setSelecting(on, first) {
+      selecting = on;
+      container.classList.toggle('selecting', on);
+      bar.classList.toggle('on', on);
+      if (!on) cards().forEach(function (c) { c.classList.remove('selected'); });
+      if (on && first) first.classList.add('selected');
+      paint();
+      if (on && navigator.vibrate) navigator.vibrate(15);
+    }
+    cards().forEach(function (c) {
+      var timer = null, longFired = false;
+      c.addEventListener('pointerdown', function (e) {
+        if (e.target.closest('button,input,a,[data-copy]')) return;
+        longFired = false;
+        timer = setTimeout(function () { longFired = true; setSelecting(true, c); }, 550);
+      });
+      ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
+        c.addEventListener(ev, function () { clearTimeout(timer); });
+      });
+      c.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+      c.addEventListener('click', function (e) {
+        if (longFired) { e.preventDefault(); e.stopPropagation(); longFired = false; return; }
+        if (selecting && !e.target.closest('button,a,[data-copy]')) {
+          e.preventDefault(); e.stopPropagation();
+          c.classList.toggle('selected'); paint();
+        }
+      }, true);
+    });
+    bar.querySelector('.sel-all').addEventListener('click', function () {
+      cards().forEach(function (c) { c.classList.add('selected'); }); paint();
+    });
+    bar.querySelector('.sel-cancel').addEventListener('click', function () { setSelecting(false); });
+    bar.querySelector('.sel-trash').addEventListener('click', function () {
+      var sel = selected();
+      if (sel.length) onDelete(sel);
+    });
+  }
+  function selBarHtml() {
+    return '<div class="sel-bar"><span class="grow sel-count">0 انتخاب شده</span>' +
+      '<button class="btn ghost small sel-all" type="button">انتخاب همه</button>' +
+      '<button class="btn ghost small sel-cancel" type="button">لغو</button>' +
+      '<button class="sel-trash" type="button" disabled aria-label="حذف انتخاب‌شده‌ها">' +
+      ICON.trash + 'حذف</button></div>';
+  }
   PAGES.notifications = function () {
     loading();
     apiSoft('/api/miniapp/notifications', { items: [], unread: 0 }).then(function (j) {
@@ -3163,8 +3296,7 @@
       }
       view.innerHTML = head('اعلان‌ها') +
         (items.length
-          ? '<button class="btn danger small" type="button" id="notifDelAll">' +
-            'حذف همه اعلان‌ها</button><div style="height:9px"></div>' +
+          ? '<p class="notif-hint">برای انتخاب و حذف، روی اعلان نگه دار</p>' + selBarHtml() +
             items.map(function (n) {
               var isTicket = n.kind === 'ticket_reply' && n.ticket_id;
               var isBroadcast = n.kind === 'broadcast';
@@ -3178,12 +3310,11 @@
               return '<div class="card notif-card' +
                 (isTicket ? ' tappable' : '') +
                 (unread ? ' unread' : ' read') + '"' +
+                '" data-key="' + esc(keyOf(n)) + '"' +
                 (isTicket ? ' data-ticket="' + esc(n.ticket_id) + '"' : '') + '>' +
-                '<div class="notif-top"><b>' +
+                '<div class="notif-top"><input class="sel-check" type="checkbox" aria-label="انتخاب اعلان"><b>' +
                 (unread ? '<span class="notif-dot" aria-label="ناخوانده"></span>' : '') +
-                esc(title) + '</b>' +
-                '<button class="notif-del" type="button" data-del="' +
-                esc(keyOf(n)) + '" aria-label="حذف اعلان">✕</button></div>' +
+                esc(title) + '</b></div>' +
                 (n.has_photo || n.photo_url
                   ? authPhotoHtml(n.photo_url, 'notif-photo') : '') +
                 (n.code ? '<p><span class="cmd" data-copy="' + esc(n.code) + '">' +
@@ -3208,30 +3339,17 @@
       wireBack(); wireCopy(); wireAuthPhotos(view); wireSpoilers(view);
       Array.prototype.forEach.call(view.querySelectorAll('[data-ticket]'), function (c) {
         c.addEventListener('click', function (e) {
-          if (e.target.closest('[data-del],[data-copy],.fmt-spoiler')) return;
+          if (e.target.closest('[data-copy],.fmt-spoiler,input')) return;
           state.ticketId = c.dataset.ticket;
           sub('ticketDetail');
         });
       });
-      Array.prototype.forEach.call(view.querySelectorAll('[data-del]'), function (b) {
-        b.addEventListener('click', function (e) {
-          e.stopPropagation();
-          /* حذف اعلان فقط بعد از تأیید در دیالوگ شیشه‌ای؛ لغو = می‌ماند */
-          askConfirm('مطمئنی؟', 'این اعلان حذف شود؟', function () {
-            api('/api/miniapp/notifications/delete',
-              { method: 'POST', body: { key: b.dataset.del } })
-              .then(function () { toast('اعلان حذف شد'); PAGES.notifications(); })
-              .catch(function (err) { toast(err.message); });
-          }, 'تأیید', 'لغو');
-        });
-      });
-      var delAll = $('notifDelAll');
-      if (delAll) delAll.addEventListener('click', function () {
-        askConfirm('مطمئنی؟', 'همه اعلان‌ها حذف شوند؟', function () {
+      var _bar = view.querySelector('.sel-bar');
+      if (_bar) wireLongPressSelect(view, '.notif-card', _bar, function (sel) {
+        askConfirm('مطمئنی؟', faNum(sel.length, 0) + ' اعلان حذف شود؟', function () {
           api('/api/miniapp/notifications/delete',
-            { method: 'POST', body: { all: true } })
-            .then(function () { toast('همه اعلان‌ها حذف شد'); paintBell(0);
-              PAGES.notifications(); })
+            { method: 'POST', body: { keys: sel.map(function (c) { return c.dataset.key; }) } })
+            .then(function () { toast('اعلان‌ها حذف شد'); PAGES.notifications(); })
             .catch(function (err) { toast(err.message); });
         }, 'تأیید', 'لغو');
       });

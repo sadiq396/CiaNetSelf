@@ -870,6 +870,13 @@ def ensure_copy_tracker_tables(db_path):
             if _c not in _cols:
                 conn.execute(
                     f"ALTER TABLE tracker_log ADD COLUMN {_c} TEXT")
+        # 2026-12-15: قانون ریپلای‌محور — ردیف‌های قدیمی بدون این ستون
+        # از هر گروهی ثبت شده بودند (اسپم)؛ یک‌بار پاک می‌شوند.
+        if "reply_to_me" not in _cols:
+            conn.execute(
+                "ALTER TABLE tracker_log ADD COLUMN reply_to_me"
+                " INTEGER NOT NULL DEFAULT 0")
+            conn.execute("DELETE FROM tracker_log")
 
 
 def _copy_row(row):
@@ -1526,18 +1533,24 @@ TRACKER_LOG_MAX_PER_USER = 200
 def add_tracker_log(db_path, user_id, kind, chat_id=None, sender_id=None,
                     sender_name="", old_text="", new_text="",
                     media_type=None, sender_username="", chat_title="",
-                    chat_username=""):
+                    chat_username="", reply_to_me=False):
     """Store one deleted/edited previous-version entry for the Mini App
-    log view. Keeps only the newest TRACKER_LOG_MAX_PER_USER rows."""
+    log view. Keeps only the newest TRACKER_LOG_MAX_PER_USER rows.
+    قانون کاربر: فقط ریپلای به پیام خود کاربر ثبت می‌شود."""
     if kind not in ("deleted", "edited"):
         raise ValueError("kind must be 'deleted' or 'edited'")
+    if not reply_to_me:
+        return None
+    if not str(old_text or "").strip() and not str(new_text or "").strip() \
+            and not media_type:
+        return None
     ensure_copy_tracker_tables(db_path)
     with _connect(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO tracker_log (user_id, kind, chat_id, sender_id,"
             " sender_name, old_text, new_text, media_type, created_at,"
-            " sender_username, chat_title, chat_username)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)",
+            " sender_username, chat_title, chat_username, reply_to_me)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, 1)",
             (int(user_id), kind,
              int(chat_id) if chat_id is not None else None,
              int(sender_id) if sender_id is not None else None,
@@ -1559,10 +1572,16 @@ def list_tracker_log(db_path, user_id, limit=50):
     with _connect(db_path) as conn:
         rows = conn.execute(
             "SELECT * FROM tracker_log WHERE user_id = ?"
+            " AND reply_to_me = 1"
+            " AND (TRIM(COALESCE(old_text,'')) <> ''"
+            "      OR TRIM(COALESCE(new_text,'')) <> ''"
+            "      OR media_type IS NOT NULL)"
             " ORDER BY id DESC LIMIT ?",
             (int(user_id), max(1, min(int(limit), 200)))).fetchall()
     return [{
-        "id": r["id"], "kind": r["kind"], "chat_id": r["chat_id"],
+        "id": r["id"], "kind": r["kind"],
+        "kind_fa": "ویرایش شد" if r["kind"] == "edited" else "حذف شد",
+        "chat_id": r["chat_id"],
         "sender_id": r["sender_id"], "sender_name": r["sender_name"],
         "old_text": r["old_text"], "new_text": r["new_text"],
         "media_type": r["media_type"], "created_at": r["created_at"],
@@ -1579,6 +1598,7 @@ def deleted_messages_for_sender(db_path, user_id, sender_id, limit=10):
     with _connect(db_path) as conn:
         rows = conn.execute(
             "SELECT * FROM tracker_log WHERE user_id = ?"
+            " AND reply_to_me = 1"
             " AND kind = 'deleted' AND sender_id = ?"
             " ORDER BY id DESC LIMIT ?",
             (int(user_id), int(sender_id),
@@ -1626,6 +1646,18 @@ def deleted_messages_text(rows, sender_name="", sender_id=None,
         lines.append("")
     lines.append("━━━━━━━━━━━━━━")
     return "\n".join(lines).strip()
+
+
+def delete_tracker_log_ids(db_path, user_id, ids):
+    ensure_copy_tracker_tables(db_path)
+    clean = [int(i) for i in (ids or []) if str(i).strip().isdigit()]
+    if not clean:
+        return 0
+    with _connect(db_path) as conn:
+        cur = conn.executemany(
+            "DELETE FROM tracker_log WHERE user_id = ? AND id = ?",
+            [(int(user_id), i) for i in clean])
+        return cur.rowcount
 
 
 def clear_tracker_log(db_path, user_id):
@@ -3285,7 +3317,11 @@ def fetch_ip_info(ip=None):
                 "lon": d.get("longitude"),
                 "timezone": tz.get("id") if isinstance(tz, dict) else tz,
                 "isp": conn.get("isp"), "org": conn.get("org"),
-                "asn": conn.get("asn"),
+                "asn": conn.get("asn"), "asn_name": conn.get("org"),
+                "continent": d.get("continent"),
+                "calling_code": d.get("calling_code"),
+                "capital": d.get("capital"), "ip_type": d.get("type"),
+                "domain": conn.get("domain"),
             })
     except Exception:
         pass
@@ -3323,7 +3359,7 @@ def fetch_ip_info(ip=None):
         target = info.get("ip") or ip
         d = _http_get_json(
             "http://ip-api.com/json/" + urllib.parse.quote(str(target))
-            + "?fields=status,proxy,hosting,mobile,zip,isp,org,as")
+            + "?fields=status,proxy,hosting,mobile,zip,isp,org,as,asname,continent,currency,regionName,city,country")
         if d and d.get("status") == "success":
             info["proxy"] = bool(d.get("proxy"))
             info["hosting"] = bool(d.get("hosting"))
@@ -3331,6 +3367,9 @@ def fetch_ip_info(ip=None):
             info["postal"] = info.get("postal") or d.get("zip")
             info["isp"] = info.get("isp") or d.get("isp")
             info["org"] = info.get("org") or d.get("org")
+            info["asn_name"] = info.get("asn_name") or d.get("asname")
+            info["continent"] = info.get("continent") or d.get("continent")
+            info["currency"] = d.get("currency")
     except Exception:
         pass
     # Clean verdict: proxy/VPN or datacenter hosting = not clean.
@@ -3362,6 +3401,51 @@ def fetch_ip_info(ip=None):
         "امن و تمیز" if _score >= 90 else
         "متوسط" if _score >= 60 else "پرخطر / ناتمیز")
     info["security_risks_fa"] = _risks
+    # نوع کاربری + آی‌پی بومی (تقریبی، صادقانه برچسب می‌خورد)
+    if info.get("mobile"):
+        info["usage_type_fa"] = "موبایل"
+    elif info.get("hosting"):
+        info["usage_type_fa"] = "دیتاسنتر / سرور"
+    elif info.get("proxy"):
+        info["usage_type_fa"] = "پروکسی / VPN"
+    elif info.get("proxy") is False:
+        info["usage_type_fa"] = "خانگی / مسکونی"
+    else:
+        info["usage_type_fa"] = "نامشخص"
+    info["tor"] = None  # منبع رایگان پرچم Tor جدا نمی‌دهد
+    info["vpn_proxy"] = info.get("proxy")
+    _tz = str(info.get("timezone") or "")
+    _cc = str(info.get("country_code") or "")
+    info["native_ip"] = bool(_tz and _cc and not info.get("proxy")
+                             and not info.get("hosting"))
+    info["native_ip_fa"] = ("بومی به نظر می‌رسد" if info["native_ip"]
+                            else "بومی نیست / مشخص نیست")
+    info["location_note_fa"] = "موقعیت تقریبی است و از روی آی‌پی حدس زده می‌شود."
+    # خط اول/دوم آدرس: API آی‌پی نمی‌دهد؛ از مختصات با ژئوکد معکوس
+    # (Nominatim) بهترین حدس تقریبی — هرگز آدرس دقیق خانه ساخته نمی‌شود.
+    info["address_line1"] = None
+    info["address_line2"] = None
+    if info.get("lat") is not None and info.get("lon") is not None:
+        try:
+            _req = urllib.request.Request(
+                "https://nominatim.openstreetmap.org/reverse?format=jsonv2"
+                f"&lat={info['lat']}&lon={info['lon']}&zoom=14"
+                "&accept-language=fa",
+                headers={"User-Agent": "CiaNetSelf/1.3 (miniapp ip-info)"})
+            with urllib.request.urlopen(_req, timeout=5) as _resp:
+                d = json.loads(_resp.read().decode("utf-8"))
+            a = (d or {}).get("address") or {}
+            road = a.get("road") or a.get("pedestrian") or a.get("suburb")
+            area = (a.get("suburb") or a.get("neighbourhood")
+                    or a.get("city_district") or a.get("county"))
+            info["address_line1"] = road
+            info["address_line2"] = (area if area != road
+                                     else a.get("county"))
+            info["province"] = a.get("state") or info.get("region")
+            info["postal"] = info.get("postal") or a.get("postcode")
+        except Exception:
+            pass
+    info.setdefault("province", info.get("region"))
     info["flag"] = _flag_emoji(info.get("country_code"))
     parts = [info.get("city"), info.get("region"), info.get("country")]
     info["address"] = "، ".join(str(x) for x in parts if x)

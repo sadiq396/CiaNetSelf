@@ -8,7 +8,7 @@ assert 'فقط سرعت اینترنت گوشی/اتصال خودت' in app
 assert 'سرعت سرور نیست' in app
 assert 'تا سرور CiaNet سنجیده' not in app
 # own endpoints only as fallback payload/sink, client-side timing
-assert app.count('/api/miniapp/speedtest/')>=3
+assert app.count('/api/miniapp/speedtest/')>=2
 assert 'performance.now()' in app
 assert 'PAGES.speedTest' in app
 # Bot panel/tools hub: no speed-test button; .تست سرعت only redirects

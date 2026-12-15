@@ -214,16 +214,12 @@ def test_notification_delete_confirm():
     app = (ROOT / "web_static/miniapp/app.js").read_text(encoding="utf-8")
     page = app[app.index("PAGES.notifications"):
                app.index("function paintBell")]
-    # single delete: confirm first, delete only inside callback
-    single = page[page.index("[data-del]"):page.index("var delAll")]
-    assert "askConfirm('مطمئنی؟', 'این اعلان حذف شود؟'" in single
-    assert single.index("askConfirm") < single.index(
+    # long-press multi-select: no ×, trash icon, confirm before delete
+    assert "notif-del" not in page and "wireLongPressSelect" in page
+    assert "sel-trash" in app and "ICON.trash" in app
+    assert page.index("askConfirm") < page.index(
         "/api/miniapp/notifications/delete")
-    assert "'تأیید', 'لغو'" in single
-    # clear-all: same confirm dialog
-    clear = page[page.index("var delAll"):]
-    assert "askConfirm('مطمئنی؟', 'همه اعلان‌ها حذف شوند؟'" in clear
-    assert "'تأیید', 'لغو'" in clear
+    assert "'تأیید', 'لغو'" in page
     # cancel keeps it: modalNo only hides + drops callback, no delete
     modal_no = app[app.index("$('modalNo')"):app.index("function api(")]
     assert "confirmCb = null" in modal_no

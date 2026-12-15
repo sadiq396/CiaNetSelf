@@ -1654,8 +1654,10 @@ class SelfBot:
     def _tracker_log(self, kind, chat_id, sender_id, sender_name,
                      old_text="", new_text="", media_type=None,
                      sender_username="", chat_title="",
-                     chat_username=""):
-        """ثبت نسخه‌ی قبلی در لاگ مینی‌اپ (best-effort)."""
+                     chat_username="", reply_to_me=False):
+        """ثبت نسخه‌ی قبلی در لاگ مینی‌اپ — فقط ریپلای به خود کاربر."""
+        if not reply_to_me:
+            return
         owner = self._owner_uid()
         if not owner:
             return
@@ -1667,7 +1669,7 @@ class SelfBot:
                 sender_name=sender_name, old_text=old_text,
                 new_text=new_text, media_type=media_type,
                 sender_username=sender_username, chat_title=chat_title,
-                chat_username=chat_username)
+                chat_username=chat_username, reply_to_me=True)
         except Exception:
             pass
 
@@ -2773,6 +2775,7 @@ class SelfBot:
                 "sender_id": message.sender_id,
                 "sender_name": sender_name,
                 "sender_username": getattr(sender, "username", None),
+                "sender_is_bot": bool(getattr(sender, "bot", False)),
                 "out": bool(message.out),
                 "date": message.date,
                 "media_bytes": media_bytes,
@@ -5122,6 +5125,25 @@ class SelfBot:
         return bool((cached or {}).get("reply_to_me")
                     or (replied_entry and replied_entry.get("out")))
 
+    async def _tracker_group_notify(self, chat_id, text):
+        """ارسال خبر ویرایش/حذفِ ریپلای به کاربر، داخل همان گروه
+        (مثل نسخه اول) — نقل‌قول برجسته، حذف خودکار بعد 120 ثانیه."""
+        try:
+            sent = await self.client.send_message(
+                chat_id, text, parse_mode="md")
+        except Exception:
+            return
+        async def _cleanup():
+            try:
+                await asyncio.sleep(120)
+                await sent.delete(revoke=True)
+            except Exception:
+                pass
+        try:
+            asyncio.create_task(_cleanup())
+        except Exception:
+            pass
+
     async def _on_edited(self, event):
         if not self._sync_tracker_setting():
             return
@@ -5154,6 +5176,19 @@ class SelfBot:
                 event.chat_id)
             return
         if not old_text.strip() and not new_text.strip():
+            return
+        if (cached or {}).get("sender_is_bot"):
+            cached["text"] = new_text
+            return
+        # قانون کاربر 2026-12-15: فقط ویرایشِ ریپلای به پیام خود کاربر
+        # ثبت/اعلان می‌شود؛ بقیه (گروه، بازی، ربات) هیچ‌جا نمی‌آید.
+        _reply_id = (cached or {}).get("reply_to_msg_id") or getattr(
+            event.message, "reply_to_msg_id", None)
+        _replied = self._msg_cache.get((event.chat_id, _reply_id)) \
+            if _reply_id else None
+        _reply_to_me = self._reply_to_me(cached, _replied)
+        if not _reply_to_me:
+            cached["text"] = new_text
             return
         sender = event.sender
         if sender is None:
@@ -5206,18 +5241,9 @@ class SelfBot:
             media_type=(cached or {}).get("media_type"),
             sender_username=sender_username,
             chat_title=("چت خصوصی (پیوی)" if _is_priv else where),
-            chat_username=(cached or {}).get("chat_username") or "")
-        # قانون کاربر 2026-12-14: فقط ادیتِ پیامی که ریپلای به پیام
-        # خود کاربر است به پیوی ربات می‌رود — نه از هرجا (گروه،
-        # کانال، ربات، پیویِ بدون ریپلای). بقیه فقط بی‌صدا در لاگ
-        # می‌مانند. سقف کلی هم هست تا هرگز اسپم/هنگ نشود.
-        _reply_id = (cached or {}).get("reply_to_msg_id") or getattr(
-            event.message, "reply_to_msg_id", None)
-        _replied = self._msg_cache.get((event.chat_id, _reply_id)) \
-            if _reply_id else None
-        _reply_to_me = bool((cached or {}).get("reply_to_me")
-                            or (_replied and _replied.get("out")))
-        if _reply_to_me and self._tracker_notify_budget():
+            chat_username=(cached or {}).get("chat_username") or "",
+            reply_to_me=True)
+        if self._tracker_notify_budget():
             _dedupe = getattr(self, "_edit_notify_seen", None)
             if _dedupe is None:
                 _dedupe = self._edit_notify_seen = {}
@@ -5237,6 +5263,13 @@ class SelfBot:
                     print(f"⏳ [tracker:{self.tag}] FloodWait {_wait}s در نوتیف ادیت")
                 except Exception:
                     pass
+                if not _is_priv:
+                    await self._tracker_group_notify(
+                        event.chat_id,
+                        "> ✏️ **ویرایش شد** — " + sender_name
+                        + " پیام ریپلای به من را ویرایش کرد\n"
+                        + "> **قبلی:** " + (old_text or "—") + "\n"
+                        + "> **جدید:** " + (new_text or "—"))
         if cached:
             cached["text"] = new_text
             cached["sender_username"] = sender_username
@@ -5282,6 +5315,14 @@ class SelfBot:
                         self._msg_chat_index.pop(mid, None)
                 if entry is None or entry.get("out"):
                     continue
+                # قانون کاربر: فقط حذفِ ریپلای به پیام خود کاربر؛
+                # بقیه هیچ‌جا (لاگ/پیوی/گروه) نمی‌آید.
+                if not entry.get("reply_to_me") \
+                        or entry.get("sender_is_bot"):
+                    continue
+                if not (entry.get("text") or "").strip() \
+                        and not entry.get("media_type"):
+                    continue
                 e = dict(entry)
                 e["msg_id"] = mid
                 self._remember_deleted(e, chat_id)
@@ -5292,7 +5333,26 @@ class SelfBot:
                     media_type=e.get("media_type"),
                     sender_username=e.get("sender_username") or "",
                     chat_title=e.get("chat_title") or "گروه",
-                    chat_username=e.get("chat_username") or "")
+                    chat_username=e.get("chat_username") or "",
+                    reply_to_me=True)
+                if self._tracker_notify_budget():
+                    _who = e.get("sender_name") or str(e.get("sender_id"))
+                    _txt = (e.get("text") or "").strip() or "[رسانه]"
+                    try:
+                        await self._deliver_to_bot_pv(text=(
+                            "🗑 **حذف شد**\n"
+                            f"👤 **نام:** {_who}\n"
+                            f"🆔 **آیدی عددی:** `{e.get('sender_id')}`\n"
+                            f"📍 **محل حذف:** 👥 گروه: "
+                            f"{e.get('chat_title') or 'گروه'}\n\n"
+                            f"**پیام حذف‌شده:**\n{_txt}"))
+                    except Exception:
+                        pass
+                    await self._tracker_group_notify(
+                        chat_id,
+                        "> 🗑 **حذف شد** — " + str(_who)
+                        + " پیام ریپلای به من را حذف کرد\n"
+                        + "> **پیام حذف‌شده:** " + _txt)
             return
 
         resolved_chat_id = None
@@ -5370,12 +5430,13 @@ class SelfBot:
                              + (f" تایم‌دار {_ttl} ثانیه" if _ttl else "")
                              + "]")
             _lines.append("• " + _desc)
-            self._remember_deleted(e, chat_id)
-            self._tracker_log(
-                "deleted", chat_id, e.get("sender_id"), sender_name,
-                old_text=_txt, media_type=_media,
-                sender_username=e.get("sender_username") or "",
-                chat_title="چت خصوصی (پیوی)")
+            if e.get("reply_to_me") and not e.get("sender_is_bot"):
+                self._remember_deleted(e, chat_id)
+                self._tracker_log(
+                    "deleted", chat_id, e.get("sender_id"), sender_name,
+                    old_text=_txt, media_type=_media,
+                    sender_username=e.get("sender_username") or "",
+                    chat_title="چت خصوصی (پیوی)", reply_to_me=True)
         summary = "\n".join(_lines)
         # ضدحذف هم همان قانون: فقط حذفِ ریپلای به پیام خود کاربر
         # به پیوی ربات می‌رود؛ بقیه فقط در لاگ می‌مانند.

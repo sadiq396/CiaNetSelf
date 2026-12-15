@@ -92,7 +92,7 @@ assert "head('ساعت سلف')" in app and "تایم" in app
 assert app.count("'hafez') +") == 1  # only Tools row
 self_src = (ROOT/"cianet/bots/self.py").read_text()
 assert "if _is_priv:" in self_src and "_edit_notify_seen" in self_src
-assert "فقط ادیتِ پیامی که ریپلای به پیام" in self_src
+assert "فقط ویرایشِ ریپلای به پیام خود کاربر" in self_src
 assert self_src.count("markdown_to_blockquote_html") >= 3
 saas = (ROOT/"cianet/bots/saas.py").read_text()
 assert "markdown_to_blockquote_html(text)" in saas

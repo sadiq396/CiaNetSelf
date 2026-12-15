@@ -105,7 +105,7 @@ def test_weather_mapping_search_fallback():
 def test_notifications_ticket_tap_and_delete():
     assert "data-ticket" in APP and "state.ticketId" in APP
     assert "ticketDetail" in APP
-    assert "data-del" in APP and "notifDelAll" in APP
+    assert "wireLongPressSelect" in APP and "sel-trash" in APP
     assert "/api/miniapp/notifications/delete" in APP
     assert "miniapp_notification_dismissed" in PANEL
     assert '"key": f"ticket:{r[\'id\']}"' in PANEL
@@ -194,7 +194,7 @@ def test_button_editor_preview_and_toggle():
                 ".bot-btn.tone-red", ".bot-btn.tone-plain",
                 ".switch.big input:checked"):
         assert cls in CSS, cls
-    assert "?v=77" in INDEX
+    assert "?v=78" in INDEX
 
 
 if __name__ == "__main__":

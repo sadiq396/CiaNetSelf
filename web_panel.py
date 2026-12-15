@@ -2429,6 +2429,10 @@ class MiniappTrackerRequest(BaseModel):
     enabled: bool
 
 
+class MiniappTrackerDeleteRequest(BaseModel):
+    ids: Optional[List[int]] = None
+
+
 @app.get("/api/miniapp/tracker")
 async def miniapp_tracker_get(request: Request):
     ctx = _miniapp_auth(request)
@@ -2444,6 +2448,15 @@ async def miniapp_tracker_set(req: MiniappTrackerRequest, request: Request):
     enabled = _miniapp_api().set_tracker_enabled(
         _miniapp_db_path(), ctx["user_id"], req.enabled)
     return {"ok": True, "enabled": enabled}
+
+
+@app.post("/api/miniapp/tracker/delete")
+async def miniapp_tracker_delete(req: MiniappTrackerDeleteRequest,
+                                 request: Request):
+    ctx = _miniapp_auth(request)
+    deleted = _miniapp_api().delete_tracker_log_ids(
+        _miniapp_db_path(), ctx["user_id"], req.ids or [])
+    return {"ok": True, "deleted": deleted}
 
 
 @app.post("/api/miniapp/tracker/clear")
