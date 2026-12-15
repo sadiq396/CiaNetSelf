@@ -405,7 +405,7 @@
     'موقعیت در این دستگاه در دسترس نیست': 'Location is not available on this device',
     'آفتابی': 'Sunny', 'ابری': 'Cloudy', '• رطوبت': '• Humidity', '• باد': '• Wind', 'کیلومتر': 'km/h',
     'تست سرعت اینترنت': 'Internet speed test', 'پینگ، دانلود، آپلود و امنیت آی‌پی': 'Ping, download, upload & IP security',
-    'امنیت و اطلاعات آی‌پی': 'IP security & info', 'شروع تست سرعت': 'Start speed test', 'تست دوباره': 'Test again',
+    'امنیت و اطلاعات آی‌پی': 'IP security & info', 'شروع تست اینترنت': 'Start internet test', 'تست دوباره': 'Test again',
     'پینگ': 'Ping', 'دانلود': 'Download', 'آپلود': 'Upload', 'مگابیت بر ثانیه': 'Mbps',
     'آی‌پی تو': 'Your IP', 'کشور': 'Country', 'شهر': 'City', 'منطقه': 'Region', 'کد پستی': 'Postal code',
     'منطقه زمانی': 'Time zone', 'ارائه‌دهنده اینترنت': 'Internet provider',

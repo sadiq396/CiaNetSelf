@@ -251,6 +251,6 @@ assert "hfreesub:fa" in registry and "'section': 'helper_home'" in \
     registry.split("hfreesub:fa")[1][:80]
 
 index = (ROOT / "web_static/miniapp/index.html").read_text()
-assert "?v=88" in index
+assert "?v=89" in index
 
 print("test_free_sub_20261215 OK")

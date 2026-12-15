@@ -1613,35 +1613,44 @@
     });
     view.innerHTML = head('تست سرعت اینترنت') +
       '<div class="card center speed-card">' +
-      '<div class="speed-top" dir="ltr">' +
-      '<div class="speed-top-col"><div class="speed-top-label down">↓ دانلود <span>Mbps</span></div>' +
-      '<b id="spDown">—</b></div>' +
-      '<div class="speed-top-col"><div class="speed-top-label up">↑ آپلود <span>Mbps</span></div>' +
-      '<b id="spUp">—</b></div></div>' +
-      '<div class="speed-pingrow" dir="ltr"><span>Ping ms</span>' +
-      '<b id="spPing">—</b><span class="muted">Jitter</span><b id="spJitter">—</b></div>' +
-      '<div class="speed-gauge"><svg viewBox="0 0 200 200">' +
-      '<defs><linearGradient id="spNeedleGrad" x1="0" y1="0" x2="1" y2="0">' +
-      '<stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/>' +
-      '</linearGradient></defs>' +
+      '<div class="speed-metrics">' +
+      '<div class="speed-metric ping" id="spCardPing"><span class="speed-metric-label">پینگ</span>' +
+      '<b id="spPing" dir="ltr">—</b><small>جیتر <span id="spJitter" dir="ltr">—</span></small></div>' +
+      '<div class="speed-metric down" id="spCardDown"><span class="speed-metric-label">↓ دانلود</span>' +
+      '<b id="spDown" dir="ltr">—</b><small>Mbps</small></div>' +
+      '<div class="speed-metric up" id="spCardUp"><span class="speed-metric-label">↑ آپلود</span>' +
+      '<b id="spUp" dir="ltr">—</b><small>Mbps</small></div></div>' +
+      '<div class="speed-gauge"><svg viewBox="0 0 200 190" aria-hidden="true">' +
+      '<defs>' +
+      '<linearGradient id="spArcGrad" x1="0" y1="1" x2="1" y2="0">' +
+      '<stop offset="0" stop-color="#00e5ff"/><stop offset=".55" stop-color="#0091ff"/>' +
+      '<stop offset="1" stop-color="#7c4dff"/></linearGradient>' +
+      '<linearGradient id="spNeedleGrad" x1="0" y1="0" x2="1" y2="0">' +
+      '<stop offset="0" stop-color="#ffffff"/><stop offset=".7" stop-color="#bfe9ff"/>' +
+      '<stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>' +
+      '<filter id="spGlow" x="-60%" y="-60%" width="220%" height="220%">' +
+      '<feGaussianBlur stdDeviation="3.2" result="b"/>' +
+      '<feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>' +
+      '</defs>' +
       '<path class="gauge-bg" d="M42 158 A82 82 0 1 1 158 158"/>' +
       '<path class="gauge-fg" id="spArc" d="M42 158 A82 82 0 1 1 158 158"/>' +
       scaleLabels +
-      '<g id="spNeedle" transform="rotate(-45 100 100)"><polygon class="gauge-needle-shape" points="38,96 38,104 96,101.5 96,98.5"/></g>' +
+      '<g id="spNeedle" transform="rotate(-45 100 100)">' +
+      '<polygon class="gauge-needle-shape" points="34,98.2 34,101.8 94,100.7 94,99.3"/></g>' +
+      '<circle class="gauge-tip" id="spTip" cx="42" cy="158" r="5.5"/>' +
       '</svg>' +
-      '<div class="speed-num" id="spNum" dir="ltr">0</div>' +
-      '<div class="muted" id="spUnit">↓ Mbps</div></div>' +
+      '<div class="speed-num" id="spNum" dir="ltr">0.00</div>' +
+      '<div class="speed-unit" id="spUnit" dir="ltr">↓ Mbps</div></div>' +
       '<div class="speed-phase-wrap"><div class="pill green" id="spPhase">آماده تست</div></div>' +
       '<div class="speed-bar"><span id="spBar"></span></div>' +
       '<div class="speed-bottom" dir="ltr">' +
       '<div class="speed-isp"><b id="spIsp">—</b><span id="spMyIp">—</span></div>' +
       '<div class="speed-server"><b id="spServerName">Cloudflare</b><span id="spServer">نزدیک‌ترین سرور</span></div></div>' +
       '<div class="speed-summary hidden" id="spSummary"></div>' +
-      '<div class="speed-go-wrap"><button class="speed-go" type="button" id="spGo">' +
-      '<span class="speed-go-main" dir="ltr">GO</span>' +
-      '<span class="speed-go-sub" id="spGoSub">شروع تست سرعت</span></button></div>' +
+      '<button class="speed-start" type="button" id="spGo">' +
+      '<span id="spGoSub">شروع تست اینترنت</span></button>' +
       '<button class="btn danger block hidden" type="button" id="spStop">توقف تست</button>' +
-      '<div class="muted">فقط سرعت اینترنت گوشی/اتصال خودت سنجیده می‌شود؛ سرعت سرور نیست.</div></div>' +
+      '<div class="muted speed-note">فقط سرعت اینترنت گوشی/اتصال خودت سنجیده می‌شود؛ سرعت سرور نیست.</div></div>' +
       '<div id="spIp"><div class="loading"><div class="spin"></div>در حال بررسی آی‌پی…</div></div>';
     wireBack();
     var ARC = 386;
@@ -1663,6 +1672,12 @@
       if (needle) needle.setAttribute('transform',
         'rotate(' + (-45 + gCur.frac * 270).toFixed(2) + ' 100 100)');
       var arc = $('spArc');
+      var tip = $('spTip');
+      if (tip) {
+        var ta = (135 + gCur.frac * 270) * Math.PI / 180;
+        tip.setAttribute('cx', (100 + 82 * Math.cos(ta)).toFixed(2));
+        tip.setAttribute('cy', (100 + 82 * Math.sin(ta)).toFixed(2));
+      }
       arc.style.strokeDasharray = ARC;
       arc.style.strokeDashoffset = ARC * (1 - Math.max(0, Math.min(1, gCur.frac)));
       /* عدد از همان قوس ساخته می‌شود: وارون مقیاس لگاریتمی گیج */
@@ -1706,6 +1721,8 @@
       if (needle) needle.setAttribute('transform', 'rotate(-45 100 100)');
       var arc = $('spArc');
       if (arc) { arc.style.strokeDasharray = ARC; arc.style.strokeDashoffset = ARC; }
+      var tip = $('spTip');
+      if (tip) { tip.setAttribute('cx', '42'); tip.setAttribute('cy', '158'); }
       if ($('spNum')) $('spNum').textContent = '0.00';
     }
     gauge(0);
@@ -1734,6 +1751,11 @@
     }
     function phase(t) {
       if ($('spPhase')) $('spPhase').textContent = t;
+      [['spCardPing', 'پینگ'], ['spCardDown', 'دانلود'],
+       ['spCardUp', 'آپلود']].forEach(function (pair) {
+        var el = $(pair[0]);
+        if (el) el.classList.toggle('active', t.indexOf(pair[1]) >= 0);
+      });
       if (t.indexOf('پینگ') >= 0) setStep(0);
       else if (t.indexOf('دانلود') >= 0) setStep(1);
       else if (t.indexOf('آپلود') >= 0) setStep(2);
@@ -2009,7 +2031,7 @@
         phase('تست متوقف شد');
         bar(0); gaugeReset();
         setRunning(false);
-        var sub = $('spGoSub'); if (sub) sub.textContent = 'شروع تست سرعت';
+        var sub = $('spGoSub'); if (sub) sub.textContent = 'شروع تست اینترنت';
       }
     }
     $('spStop').addEventListener('click', function () { stopRun(false); });
