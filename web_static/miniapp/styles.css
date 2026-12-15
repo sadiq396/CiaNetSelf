@@ -1328,3 +1328,8 @@ html[data-theme] #view #calcHist{max-width:360px;margin:0 auto 8px}
 .speed-go{width:72px;height:72px}.speed-go-main{font-size:22px}.speed-go-sub{font-size:8.5px}
 .speed-go-wrap{padding:2px 0 4px}
 .speed-card .muted{font-size:10.5px}
+
+/* speed status pill: below unit, never overlaps */
+.speed-phase-wrap{display:flex;justify-content:center;margin:10px 0 2px;min-height:24px}
+.speed-phase-wrap .pill{position:static;margin:0;font-size:11.5px;padding:4px 14px;line-height:1.6}
+.speed-gauge #spUnit{bottom:6%}

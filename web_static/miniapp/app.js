@@ -1627,12 +1627,12 @@
       '<path class="gauge-bg" d="M42 158 A82 82 0 1 1 158 158"/>' +
       '<path class="gauge-fg" id="spArc" d="M42 158 A82 82 0 1 1 158 158"/>' +
       scaleLabels +
-      '<g id="spNeedle"><polygon class="gauge-needle-shape" points="38,96 38,104 96,101.5 96,98.5"/></g>' +
+      '<g id="spNeedle" transform="rotate(-45 100 100)"><polygon class="gauge-needle-shape" points="38,96 38,104 96,101.5 96,98.5"/></g>' +
       '</svg>' +
       '<div class="speed-num" id="spNum" dir="ltr">0</div>' +
-      '<div class="muted" id="spUnit">↓ Mbps</div>' +
-      '<div class="pill green" id="spPhase">آماده تست</div>' +
-      '<div class="speed-bar"><span id="spBar"></span></div></div>' +
+      '<div class="muted" id="spUnit">↓ Mbps</div></div>' +
+      '<div class="speed-phase-wrap"><div class="pill green" id="spPhase">آماده تست</div></div>' +
+      '<div class="speed-bar"><span id="spBar"></span></div>' +
       '<div class="speed-bottom" dir="ltr">' +
       '<div class="speed-isp"><b id="spIsp">—</b><span id="spMyIp">—</span></div>' +
       '<div class="speed-server"><b id="spServerName">Cloudflare</b><span id="spServer">نزدیک‌ترین سرور</span></div></div>' +
@@ -1661,7 +1661,7 @@
       if (Math.abs(gTarget.frac - gCur.frac) < 0.0005) gCur.frac = gTarget.frac;
       var needle = $('spNeedle');
       if (needle) needle.setAttribute('transform',
-        'rotate(' + (45 + gCur.frac * 270).toFixed(2) + ' 100 100)');
+        'rotate(' + (-45 + gCur.frac * 270).toFixed(2) + ' 100 100)');
       var arc = $('spArc');
       arc.style.strokeDasharray = ARC;
       arc.style.strokeDashoffset = ARC * (1 - Math.max(0, Math.min(1, gCur.frac)));
@@ -1703,7 +1703,7 @@
     function gaugeReset() {
       gCur.frac = gTarget.frac = 0; gDec = 2; gLast = 0;
       var needle = $('spNeedle');
-      if (needle) needle.setAttribute('transform', 'rotate(45 100 100)');
+      if (needle) needle.setAttribute('transform', 'rotate(-45 100 100)');
       var arc = $('spArc');
       if (arc) { arc.style.strokeDasharray = ARC; arc.style.strokeDashoffset = ARC; }
       if ($('spNum')) $('spNum').textContent = '0.00';
@@ -1723,7 +1723,7 @@
       }
       requestAnimationFrame(frame);
     }
-    sweep(null);
+    gaugeReset();
     function setStep(active) {
       ['Ping', 'Down', 'Up'].forEach(function (name, idx) {
         var el = $('spStep' + name);
@@ -1742,7 +1742,7 @@
       var unit = $('spUnit');
       if (unit) {
         unit.textContent = t.indexOf('پینگ') >= 0
-          ? 'Ping ms' : '↓ Mbps';
+          ? 'Ping ms' : (t.indexOf('آپلود') >= 0 ? '↑ Mbps' : '↓ Mbps');
       }
     }
     function bar(frac) {
