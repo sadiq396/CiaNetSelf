@@ -2590,9 +2590,11 @@
         html += '<div class="card"><b>' + faNum(scan.found_count, 0) +
           ' حساب حذف‌شده پیدا شد</b>';
         (scan.preview || []).slice(0, 50).forEach(function (it) {
-          html += '<div class="kv"><span>' + esc(it.name || 'حساب حذف‌شده') +
-            ' · ' + esc(kindFa[it.kind] || it.kind || '') + '</span><b>' +
-            esc(it.id) + '</b></div>';
+          html += '<div class="ic-row"><span class="ic-main">' +
+            '<span class="ic-name">' + esc(it.name || 'حساب حذف‌شده') +
+            '</span><span class="ic-meta">' +
+            esc(kindFa[it.kind] || it.kind || '') + '</span></span>' +
+            '<b class="ic-id" dir="ltr">' + esc(it.id) + '</b></div>';
         });
         if ((scan.preview || []).length > 50) {
           html += '<p class="muted">و ' + faNum(scan.preview.length - 50, 0) + ' مورد دیگر…</p>';
@@ -2691,22 +2693,27 @@
           preview.forEach(function (it) {
             var last = it.last_activity ? String(it.last_activity).slice(0, 10) : '—';
             var typeFa = it.kind === 'channel' ? 'کانال' : 'گروه';
-            html += '<label class="kv" style="cursor:pointer"><span>' +
-              '<input class="ic-check" type="checkbox" ' +
-              'style="width:20px;height:20px;vertical-align:middle" value="' +
-              esc(it.id) + '"> ' + esc(it.name || noun) +
-              ' (' + typeFa + ')' +
-              (it.username ? ' · @' + esc(it.username) : '') +
-              '</span><b>آخرین فعالیت: ' + esc(last) + ' · ' +
-              faNum(it.days_inactive, 0) + ' روز' +
+            html += '<label class="ic-row">' +
+              '<input class="ic-check" type="checkbox" value="' +
+              esc(it.id) + '">' +
+              '<span class="ic-main"><span class="ic-name">' +
+              esc(it.name || noun) + '</span>' +
+              '<span class="ic-meta">' + typeFa +
+              (it.username
+                ? ' · <span dir="ltr">@' + esc(it.username) + '</span>' : '') +
               (it.members_count != null
                 ? ' · ' + faNum(it.members_count, 0) + ' عضو' : '') +
-              '</b></label>';
+              '</span>' +
+              '<span class="ic-meta">آخرین فعالیت: ' +
+              '<span dir="ltr">' + esc(last) + '</span> · ' +
+              faNum(it.days_inactive, 0) + ' روز بی‌فعالیت</span>' +
+              '</span></label>';
           });
           html += '</div>';
           if (preview.length) {
-            html += '<button class="btn ghost block" type="button" id="icAll">انتخاب همه</button>' +
-              '<button class="btn danger block" type="button" id="icRun">تایید و خروج از انتخاب‌شده‌ها</button>';
+            html += '<div class="ic-actions">' +
+              '<button class="btn ghost block" type="button" id="icAll">انتخاب همه</button>' +
+              '<button class="btn danger block" type="button" id="icRun">تایید و خروج از انتخاب‌شده‌ها</button></div>';
           }
         }
         if (items.length) {

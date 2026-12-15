@@ -1333,3 +1333,20 @@ html[data-theme] #view #calcHist{max-width:360px;margin:0 auto 8px}
 .speed-phase-wrap{display:flex;justify-content:center;margin:10px 0 2px;min-height:24px}
 .speed-phase-wrap .pill{position:static;margin:0;font-size:11.5px;padding:4px 14px;line-height:1.6}
 .speed-gauge #spUnit{bottom:6%}
+
+/* ── اصلاح 2026-12-15: لیست بی‌فعالیت‌ها عمودی می‌شد ──
+   علت: .kv>span:first-child{flex:none} اسم بلند کل عرض را می‌گرفت و
+   ستون تاریخ به یک حرف فشرده و عمودی چاپ می‌شد. */
+.kv>span:first-child{flex:1 1 45%;min-width:0;overflow-wrap:anywhere}
+.kv>b,.kv>span:last-child{flex:1 1 45%;min-width:0;overflow-wrap:anywhere}
+.ic-row{display:flex;align-items:flex-start;gap:10px;padding:10px 2px;
+  border-bottom:1px solid var(--line);cursor:pointer;font-size:13.5px}
+.ic-row:last-child{border-bottom:none}
+.ic-row .ic-check{flex:none;width:20px;height:20px;margin:2px 0 0;accent-color:#e75480}
+.ic-main{flex:1;min-width:0;display:block}
+.ic-name{display:block;font-weight:800;line-height:1.6;overflow-wrap:anywhere}
+.ic-meta{display:block;color:var(--muted);font-size:11.5px;line-height:1.8;overflow-wrap:anywhere}
+.ic-id{flex:none;font-variant-numeric:tabular-nums;font-size:12.5px}
+.ic-actions{position:sticky;bottom:96px;z-index:5;display:grid;gap:8px;
+  padding:8px 0 2px}
+.ic-actions .btn{margin:0}

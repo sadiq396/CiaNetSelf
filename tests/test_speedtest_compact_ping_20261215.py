@@ -13,5 +13,5 @@ assert '.speed-go{width:96px;height:96px}' in css
 assert 'candidates' in app and 'SAMPLES = 15' in app and 'TIMEOUT = 2500' in app
 assert 'median(low)' in app and 'mn * 3' in app
 assert 'bytes=0&r=' in app
-assert '?v=86' in idx
+assert '?v=88' in idx
 print('speedtest compact ping PASS')
