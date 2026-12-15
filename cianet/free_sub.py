@@ -23,13 +23,32 @@ FREE_SUB_TITLES = ("ساب اول", "ساب دوم")
 FREE_SUB_APPS = "Hiddify · V2Box"
 # برنامه‌های سازگار: لوگوی رسمی هر برنامه در مینی‌اپ نشان داده می‌شود و
 # ضربه روی کارت، صفحه دانلود همان برنامه در گوگل‌پلی را باز می‌کند.
+# دانلود رسمی هر برنامه به تفکیک پلتفرم (بررسی 2026-12-15):
+# Hiddify: گوگل‌پلی + اپ‌استور (id6596777532) + ویندوز از ریلیز رسمی گیت‌هاب.
+# V2Box: گوگل‌پلی + اپ‌استور (id6446814690)؛ نسخه رسمی ویندوز ندارد و
+# لینک ویندوز برایش ساخته نمی‌شود.
 FREE_SUB_COMPAT_APPS = [
     {"name": "Hiddify", "package": "app.hiddify.com",
      "play_url": "https://play.google.com/store/apps/details?id=app.hiddify.com",
-     "icon": "/miniapp/assets/apps/hiddify.png"},
+     "icon": "/miniapp/assets/apps/hiddify.png",
+     "downloads": [
+         {"platform": "android", "label": "اندروید",
+          "url": "https://play.google.com/store/apps/details?id=app.hiddify.com"},
+         {"platform": "ios", "label": "آیفون",
+          "url": "https://apps.apple.com/app/hiddify-proxy-vpn/id6596777532"},
+         {"platform": "windows", "label": "ویندوز",
+          "url": "https://github.com/hiddify/hiddify-app/releases/latest/"
+                 "download/Hiddify-Windows-Setup-x64.exe"},
+     ]},
     {"name": "V2Box", "package": "dev.hexasoftware.v2box",
      "play_url": "https://play.google.com/store/apps/details?id=dev.hexasoftware.v2box",
-     "icon": "/miniapp/assets/apps/v2box.png"},
+     "icon": "/miniapp/assets/apps/v2box.png",
+     "downloads": [
+         {"platform": "android", "label": "اندروید",
+          "url": "https://play.google.com/store/apps/details?id=dev.hexasoftware.v2box"},
+         {"platform": "ios", "label": "آیفون",
+          "url": "https://apps.apple.com/app/v2box-v2ray-client/id6446814690"},
+     ]},
 ]
 
 _URL_RE = re.compile(r"^https?://[^\s<>\"']+$")
@@ -120,9 +139,10 @@ def free_sub_html(db_path) -> str:
         lines.append("")
     lines += ["📱 <b>سازگار با برنامه</b>"]
     for app in FREE_SUB_COMPAT_APPS:
-        lines.append(
-            f'⬇️ <a href="{html.escape(app["play_url"])}">'
-            f'دانلود {html.escape(app["name"])} از گوگل‌پلی</a>')
+        dl = " · ".join(
+            f'<a href="{html.escape(d["url"])}">{html.escape(d["label"])}</a>'
+            for d in app["downloads"])
+        lines.append(f'⬇️ <b>{html.escape(app["name"])}</b>: {dl}')
     lines += ["", "دستور در هر چت: <code>.کانفینگ</code>"]
     body = "\n".join(lines)
     return f"<blockquote expandable>{body}</blockquote>"

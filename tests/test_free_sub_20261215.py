@@ -34,6 +34,19 @@ with tempfile.TemporaryDirectory() as td:
     for a in compat.values():
         assert a["play_url"].startswith(
             "https://play.google.com/store/apps/details?id=")
+    # دانلود پلتفرمی رسمی: اندروید/آیفون هر دو، ویندوز فقط Hiddify
+    hid = {d["platform"]: d["url"] for d in compat["Hiddify"]["downloads"]}
+    assert hid["android"].endswith("id=app.hiddify.com")
+    assert hid["ios"] == ("https://apps.apple.com/app/"
+                          "hiddify-proxy-vpn/id6596777532")
+    assert hid["windows"].startswith(
+        "https://github.com/hiddify/hiddify-app/releases/latest/download/")
+    v2 = {d["platform"]: d["url"] for d in compat["V2Box"]["downloads"]}
+    assert v2["android"].endswith("id=dev.hexasoftware.v2box")
+    assert v2["ios"] == ("https://apps.apple.com/app/"
+                         "v2box-v2ray-client/id6446814690")
+    assert "windows" not in v2  # نسخه رسمی ویندوز ندارد
+    for a in compat.values():
         icon = ROOT / "web_static/miniapp" / a["icon"].removeprefix("/miniapp/")
         assert icon.exists() and icon.stat().st_size > 1000, icon
 
@@ -45,8 +58,10 @@ with tempfile.TemporaryDirectory() as td:
     assert "رایگان و بدون محدودیت" in html_text
     assert ".کانفینگ" in html_text
     assert "سازگار با برنامه" in html_text
-    assert "دانلود Hiddify از گوگل‌پلی" in html_text
-    assert "دانلود V2Box از گوگل‌پلی" in html_text
+    assert "Hiddify" in html_text and "V2Box" in html_text
+    assert "اندروید" in html_text and "آیفون" in html_text
+    assert "ویندوز" in html_text
+    assert "id6596777532" in html_text and "id6446814690" in html_text
     assert "کار می‌کند در" not in html_text
     assert "راهنما: لینک را کپی کن" not in html_text
 
@@ -77,7 +92,9 @@ assert "PAGES.adminFreeSub" in app_js
 assert "/api/miniapp/admin/free-sub" in app_js
 assert "data-copy" in app_js and "کپی لینک" in app_js
 assert "سازگار با برنامه" in app_js and "compat_apps" in app_js
-assert "دانلود از گوگل‌پلی" in app_js
+assert "free-sub-plat" in app_js and "PLAT_ICON" in app_js
+assert "data-share" not in app_js.split("PAGES.freeSub")[1].split("genericList")[0]
+assert ">باز کردن</a>" not in app_js.split("PAGES.freeSub")[1].split("genericList")[0]
 assert "کار می‌کند در" not in app_js
 
 web = (ROOT / "web_panel.py").read_text()
@@ -88,6 +105,7 @@ assert "_miniapp_require_admin(ctx)" in web.split(
 
 helper = (ROOT / "cianet/bots/helper.py").read_text()
 assert "کانفینگ ساب رایگان" in helper and "hfreesub:" in helper
+assert "باز کردن ساب" not in helper
 assert "send_free_sub" in helper
 
 self_py = (ROOT / "cianet/bots/self.py").read_text()
@@ -102,6 +120,6 @@ registry = (ROOT / "cianet/button_registry.py").read_text()
 assert "hfreesub:fa" in registry
 
 index = (ROOT / "web_static/miniapp/index.html").read_text()
-assert "?v=81" in index
+assert "?v=82" in index
 
 print("test_free_sub_20261215 OK")

@@ -1228,6 +1228,13 @@
     render(null, false);
   };
 
+  /* لوگوی پلتفرم‌ها برای دانلود برنامه‌ها (خطی، تک‌رنگ) */
+  var PLAT_ICON = {
+    android: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7.2 16.5v-5.6a4.8 4.8 0 0 1 9.6 0v5.6a1 1 0 0 1-1 1h-.9v2.4a1.6 1.6 0 0 1-3.2 0v-2.4h-.9v2.4a1.6 1.6 0 0 1-3.2 0v-2.4h-.9a1 1 0 0 1-.5-1Zm2-6.9a.9.9 0 1 0 0-1.8.9.9 0 0 0 0 1.8Zm5.6 0a.9.9 0 1 0 0-1.8.9.9 0 0 0 0 1.8ZM6.4 4.6 8 7.3a6.2 6.2 0 0 1 8 0l1.6-2.7a.7.7 0 0 0-1.2-.7L14.9 6a7.6 7.6 0 0 0-5.8 0L7.6 3.9a.7.7 0 0 0-1.2.7ZM4.5 10.9a1.6 1.6 0 0 0-1.6 1.6v3.9a1.6 1.6 0 0 0 3.2 0v-3.9a1.6 1.6 0 0 0-1.6-1.6Zm15 0a1.6 1.6 0 0 0-1.6 1.6v3.9a1.6 1.6 0 0 0 3.2 0v-3.9a1.6 1.6 0 0 0-1.6-1.6Z"/></svg>',
+    ios: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M16.7 12.9c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.9-1.6 0-3.1 1-4 2.4-1.7 2.9-.4 7.3 1.2 9.7.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.1-.8s1.9.8 3.2.8c1.3 0 2.2-1.2 3-2.4.9-1.4 1.3-2.7 1.3-2.8-.1 0-2.5-1-2.5-3.7ZM14.2 5.6c.6-.8 1.1-1.9 1-3-.9 0-2 .6-2.6 1.4-.6.7-1.1 1.8-1 2.9 1 .1 2-.5 2.6-1.3Z"/></svg>',
+    windows: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.6 10.8 4.5v7H3Zm0 7.4h7.8v7L3 18.9Zm9.3-8.6L21 3v8.5h-8.7Zm0 9.1H21V21l-8.7-1.2Z"/></svg>'
+  };
+
   /* ── کانفینگ ساب رایگان: دو ساب، ضربه = کپی ── */
   PAGES.freeSub = function () {
     loading();
@@ -1251,39 +1258,26 @@
             esc(l.url) + '</div>' +
             '<div class="free-sub-actions">' +
             '<button class="btn primary" type="button" data-copy="' +
-            esc(l.url) + '">کپی لینک</button>' +
-            '<a class="btn" href="' + esc(l.url) +
-            '" target="_blank" rel="noopener">باز کردن</a>' +
-            '<button class="btn" type="button" data-share="' +
-            esc(l.url) + '">اشتراک</button></div></div>';
+            esc(l.url) + '">کپی لینک</button></div></div>';
         }).join('') +
         '<div class="card free-sub-compat"><b>سازگار با برنامه</b>' +
         '<div class="free-sub-app-row">' +
         ((j && j.compat_apps) || []).map(function (a) {
-          return '<a class="free-sub-app" href="' + esc(a.play_url) +
-            '" target="_blank" rel="noopener">' +
+          var chips = (a.downloads || []).map(function (d) {
+            return '<a class="free-sub-plat" href="' + esc(d.url) +
+              '" target="_blank" rel="noopener">' +
+              (PLAT_ICON[d.platform] || '') + esc(d.label) + '</a>';
+          }).join('');
+          return '<div class="free-sub-app">' +
             '<img src="' + esc(a.icon) + '" alt="' + esc(a.name) +
-            '" width="56" height="56" loading="lazy">' +
+            '" width="42" height="42" loading="lazy">' +
             '<b dir="ltr">' + esc(a.name) + '</b>' +
-            '<small>دانلود از گوگل‌پلی</small></a>';
+            '<div class="free-sub-plats">' + chips + '</div></div>';
         }).join('') + '</div></div>' +
         '<p class="muted center">دستور در هر چت: ' +
         '<span class="cmd" data-copy=".کانفینگ">.کانفینگ</span></p>' +
         providerFooter();
       wireBack(); wireCopy();
-      view.querySelectorAll('[data-share]').forEach(function (b) {
-        b.addEventListener('click', function () {
-          var url = b.getAttribute('data-share');
-          if (navigator.share) {
-            navigator.share({ title: 'کانفینگ ساب رایگان', url: url })
-              .catch(function () {});
-          } else {
-            copyText(url).then(function (ok) {
-              toast(ok ? 'کپی شد' : 'کپی نشد؛ لینک را دستی کپی کن');
-            });
-          }
-        });
-      });
     }).catch(function (e) {
       view.innerHTML = head('کانفینگ ساب رایگان') + errBox(e); wireBack();
     });
