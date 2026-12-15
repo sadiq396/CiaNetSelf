@@ -1700,6 +1700,14 @@
     function gauge(mbps) {
       gaugeFrac(valueToFrac(mbps), mbps, null);
     }
+    function gaugeReset() {
+      gCur.frac = gTarget.frac = 0; gDec = 2; gLast = 0;
+      var needle = $('spNeedle');
+      if (needle) needle.setAttribute('transform', 'rotate(45 100 100)');
+      var arc = $('spArc');
+      if (arc) { arc.style.strokeDasharray = ARC; arc.style.strokeDashoffset = ARC; }
+      if ($('spNum')) $('spNum').textContent = '0.00';
+    }
     gauge(0);
     function sweep(done) {
       var t0 = performance.now(), DUR = 900;
@@ -1711,7 +1719,7 @@
         gDec = 0;
         if (!gRaf) gRaf = requestAnimationFrame(gFrame);
         if (k < 1) requestAnimationFrame(frame);
-        else { gauge(0); if (done) done(); }
+        else { gaugeReset(); if (done) done(); }
       }
       requestAnimationFrame(frame);
     }
@@ -1790,25 +1798,42 @@
             .catch(function (e) { clearTimeout(to); reject(e); });
         });
       }
-      var cfUrl = function (i) {
-        return 'https://speed.cloudflare.com/__down?bytes=0&r=' + Date.now() + '-' + i;
-      };
-      var ownUrl = function (i) {
-        return '/api/miniapp/speedtest/ping?t=' + Date.now() + '-' + i;
-      };
-      /* انتخاب سرور + گرم‌کردن (حساب نمی‌شود) */
-      return timed(cfUrl('warm')).then(function () {
-        return { url: cfUrl, headers: null };
-      }).catch(function (e) {
-        if (run.stopped) throw abortErr();
-        return timed(ownUrl('warm'), authHeaders()).then(function () {
-          return { url: ownUrl, headers: authHeaders() };
+      var candidates = [
+        { name: 'Cloudflare', url: function (i) { return 'https://speed.cloudflare.com/__down?bytes=0&r=' + Date.now() + '-' + i; } },
+        { name: 'Google', url: function (i) { return 'https://www.google.com/generate_204?r=' + Date.now() + '-' + i; }, noCors: true },
+        { name: 'Cloudflare DNS', url: function (i) { return 'https://1.1.1.1/cdn-cgi/trace?r=' + Date.now() + '-' + i; }, noCors: true },
+        { name: 'jsDelivr', url: function (i) { return 'https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js?r=' + Date.now() + '-' + i; }, noCors: true }
+      ];
+      function timedCand(c, i) {
+        return new Promise(function (resolve, reject) {
+          var ctrl = window.AbortController ? new AbortController() : null;
+          var to = setTimeout(function () { if (ctrl) ctrl.abort(); }, TIMEOUT);
+          var t0 = performance.now();
+          fetch(c.url(i), { cache: 'no-store', mode: c.noCors ? 'no-cors' : 'cors',
+            signal: ctrl ? ctrl.signal : run.ctrl.signal })
+            .then(function (r) { return c.noCors ? null : r.text(); })
+            .then(function () { clearTimeout(to); resolve(performance.now() - t0); })
+            .catch(function (e) { clearTimeout(to); reject(e); });
         });
+      }
+      /* نزدیک‌ترین سرور: هر کاندید ۲ بار گرم، کمترین زمان انتخاب */
+      return Promise.all(candidates.map(function (c) {
+        return timedCand(c, 'w1').then(function () {
+          return timedCand(c, 'w2');
+        }).then(function (ms) { return { c: c, ms: ms }; })
+          .catch(function () { return null; });
+      })).then(function (res) {
+        if (run.stopped) throw abortErr();
+        var ok = res.filter(Boolean).sort(function (a, b) { return a.ms - b.ms; });
+        if (!ok.length) throw new Error('پینگ گرفته نشد');
+        var best = ok[0].c;
+        var nameEl = $('spServerName'); if (nameEl) nameEl.textContent = best.name;
+        return { url: best.url, cand: best };
       }).then(function (srv) {
         var warm = Promise.resolve();
-        [1, 2, 3].forEach(function (w) {
+        [1, 2].forEach(function (w) {
           warm = warm.then(function () {
-            return timed(srv.url('warm' + w), srv.headers).catch(function () {});
+            return timedCand(srv.cand, 'warm' + w).catch(function () {});
           });
         });
         return warm.then(function () { return srv; });
@@ -1824,7 +1849,7 @@
               return t <= Math.max(mn * 3, mn + 150);
             });
             var sorted = clean.slice().sort(function (a, b) { return a - b; });
-            var low = sorted.slice(0, Math.max(3, Math.ceil(sorted.length * 0.6)));
+            var low = sorted.slice(0, Math.max(3, Math.ceil(sorted.length * 0.5)));
             var med = median(low);
             var diffs = [];
             for (var k = 1; k < clean.length; k++)
@@ -1832,7 +1857,7 @@
             return { ping: med, jitter: diffs.length ? median(diffs) : 0 };
           }
           i++; bar(i / SAMPLES * 0.12);
-          return timed(srv.url(i), srv.headers).then(function (ms) {
+          return timedCand(srv.cand, i).then(function (ms) {
             times.push(ms);
             var live = median(times);
             gaugeFrac(valueToFrac(live), live, 0);
@@ -1850,7 +1875,7 @@
       /* دانلود واقعی: ۶ جریان موازی، تکه‌های پی‌درپی، ۱۲ ثانیه؛
          ۲٫۵ ثانیه اول (رمپ) حذف، نرخ نهایی میانگین پیراسته
          پنجره‌های ۲۵۰ میلی‌ثانیه‌ای بعد از رمپ است. */
-      var STREAMS = 6, RAMP_MS = 2500, RUN_MS = 12000, CHUNK = 10000000;
+      var STREAMS = 4, RAMP_MS = 1500, RUN_MS = 8000, CHUNK = 5000000;
       var got = 0, t0 = performance.now(), stopAt = t0 + RUN_MS;
       var windows = [], lastBytes = 0, lastT = t0, ema = 0;
       var sampler = setInterval(function () {
@@ -1887,13 +1912,17 @@
           })
           .then(function () { return stream(n); })
           .catch(function (e) {
-            if (run.stopped || (e && e.name === 'AbortError')) throw abortErr();
+            if (run.stopped) throw abortErr();
+            if (performance.now() < stopAt - 500)
+              return new Promise(function (r) { setTimeout(r, 300); })
+                .then(function () { return stream(n); });
             return null;
           });
       }
       var jobs = [];
       for (var n = 0; n < STREAMS; n++) jobs.push(stream(n));
-      return Promise.all(jobs).then(function () {
+      var deadline = new Promise(function (r) { setTimeout(r, RUN_MS + 1500); });
+      return Promise.race([Promise.all(jobs), deadline]).then(function () {
         clearInterval(sampler);
         checkAlive();
         if (windows.length >= 4) {
@@ -1910,7 +1939,7 @@
          کامل‌شده شمرده می‌شود؛ بایت بافرشده در سوکت (که عدد را
          باد می‌کرد) حساب نمی‌شود. */
       return new Promise(function (resolve, reject) {
-        var STREAMS = 4, RAMP_MS = 2000, RUN_MS = 10000, CHUNK = 524288;
+        var STREAMS = 3, RAMP_MS = 1200, RUN_MS = 6000, CHUNK = 262144;
         var buf = new Uint8Array(CHUNK);
         for (var i = 0; i < CHUNK; i += 65536) {
           var part = new Uint8Array(Math.min(65536, CHUNK - i));
@@ -1978,7 +2007,7 @@
       (run.readers || []).forEach(function (r) { try { r.cancel(); } catch (e) {} });
       if (!silent) {
         phase('تست متوقف شد');
-        bar(0); gauge(0);
+        bar(0); gaugeReset();
         setRunning(false);
         var sub = $('spGoSub'); if (sub) sub.textContent = 'شروع تست سرعت';
       }
@@ -2010,7 +2039,7 @@
         result.ping = p.ping; result.jitter = p.jitter;
         $('spPing').textContent = enNum(p.ping, 0) + ' ms';
         $('spJitter').textContent = enNum(p.jitter, 0) + ' ms';
-        gauge(0);
+        gaugeReset();
         phase('در حال دانلود…');
         return downloadTest();
       }).then(function (down) {
@@ -2024,7 +2053,7 @@
         checkAlive();
         result.up = up;
         $('spUp').textContent = enNum(up, 1) + ' Mbps';
-        gauge(result.down); bar(1);
+        gaugeReset(); bar(1);
         phase('تست تمام شد ✓');
         var quality = result.down >= 100 ? 'عالی 🚀' :
           result.down >= 50 ? 'خیلی خوب' : result.down >= 25 ? 'خوب' :
@@ -2042,6 +2071,7 @@
         var sub2 = $('spGoSub'); if (sub2) sub2.textContent = 'تست دوباره';
         if (run === myRun) run = null;
       }).catch(function (e) {
+        gaugeReset();
         if (myRun.stopped || (e && e.name === 'AbortError')) {
           if ($('spGo')) { phase('تست متوقف شد'); setRunning(false); }
         } else {

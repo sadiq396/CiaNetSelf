@@ -1311,3 +1311,20 @@ html[data-theme] #view #calcHist{max-width:360px;margin:0 auto 8px}
 .speed-bottom .speed-server{text-align:right}
 .speed-bottom b{display:block;font-size:14px}
 .speed-bottom span{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+
+/* compact speed card fits one screen */
+.speed-card{padding:10px 12px 8px}
+.speed-top{gap:6px}.speed-top-label{font-size:11px}.speed-top-col b{font-size:16px;margin-top:0}
+.speed-pingrow{font-size:11px;margin-top:2px;gap:8px}
+.speed-gauge{max-width:185px}
+.speed-gauge .gauge-bg,.speed-gauge .gauge-fg{stroke-width:13}
+.gauge-scale-num{font-size:9px}
+.speed-num{font-size:30px;bottom:16%}
+.speed-gauge #spUnit{font-size:11px;bottom:8%}
+.speed-gauge .pill{font-size:11px;padding:3px 10px}
+.speed-bar{height:4px;margin-top:6px}
+.speed-bottom{margin:6px 0 2px}.speed-bottom b{font-size:11.5px}.speed-bottom span{font-size:10.5px}
+.speed-summary{font-size:11.5px;padding:6px 8px;margin-bottom:4px;line-height:1.7}
+.speed-go{width:72px;height:72px}.speed-go-main{font-size:22px}.speed-go-sub{font-size:8.5px}
+.speed-go-wrap{padding:2px 0 4px}
+.speed-card .muted{font-size:10.5px}
