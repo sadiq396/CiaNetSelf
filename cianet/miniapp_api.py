@@ -1309,8 +1309,10 @@ def finish_cleanup_request(db_path, request_id, ok, found_count=0,
 # فعالیت + روزهای بی‌فعالیتی) ذخیره می‌کند؛ خروج فقط بعد از تایید
 # کاربر و فقط از همان فهرست تاییدشده. access_hash فقط در DB می‌ماند.
 
-INACTIVE_KINDS = ("channel", "group")
+INACTIVE_KINDS = ("channel", "group", "all")
 INACTIVE_DEFAULT_DAYS = 60
+INACTIVE_MIN_MONTHS = 1
+INACTIVE_MAX_MONTHS = 24
 
 
 def _inactive_kind(kind):
@@ -1326,6 +1328,21 @@ def _inactive_days(days):
     except (TypeError, ValueError):
         days = INACTIVE_DEFAULT_DAYS
     return max(1, min(days, 3650))
+
+
+def inactive_months_to_days(months):
+    """بازه دلخواه ۱ تا ۲۴ ماه (۱ ماه تا ۲ سال) ← روز.
+
+    ماه در این پاکسازی ۳۰ روز حساب می‌شود تا انتخاب مینی‌اپ/پنل/
+    دستور دقیق و قابل‌پیش‌بینی باشد (۱۲ ماه = ۳۶۰ روز، ۲۴ = ۷۲۰).
+    """
+    try:
+        months = int(str(months).strip())
+    except (TypeError, ValueError, AttributeError):
+        raise ValueError("بازه را بین 1 تا 24 ماه انتخاب کن")
+    if months < INACTIVE_MIN_MONTHS or months > INACTIVE_MAX_MONTHS:
+        raise ValueError("بازه باید بین 1 ماه تا 2 سال (24 ماه) باشد")
+    return months * 30
 
 
 def ensure_inactive_tables(db_path):
@@ -1359,7 +1376,8 @@ def _inactive_preview(row, public=True):
                   "username": it.get("username"),
                   "kind": it.get("kind"),
                   "last_activity": it.get("last_activity"),
-                  "days_inactive": it.get("days_inactive")}
+                  "days_inactive": it.get("days_inactive"),
+                  "members_count": it.get("members_count")}
                  for it in items if isinstance(it, dict)]
     return items
 
@@ -1369,6 +1387,8 @@ def _inactive_row(row, public=True):
         "id": row["id"], "user_id": row["user_id"],
         "kind": row["kind"], "action": row["action"],
         "scan_id": row["scan_id"], "days": row["days"],
+        "months": (round(row["days"] / 30)
+                   if row["days"] and row["days"] % 30 == 0 else None),
         "status": row["status"], "found_count": row["found_count"],
         "deleted_count": row["deleted_count"],
         "preview": _inactive_preview(row, public=public),
@@ -1378,18 +1398,23 @@ def _inactive_row(row, public=True):
 
 
 def enqueue_inactive_request(db_path, user_id, kind, action,
-                             scan_id=None, days=None):
+                             scan_id=None, days=None, months=None,
+                             selected_ids=None):
     """Queue an inactive channel/group scan/run.
 
-    ``run`` requires ``scan_id`` of the user's own finished scan of
-    the SAME kind with at least one found chat — leaving only ever
-    touches that confirmed preview list.
+    ``months`` (1..24) is the user-facing period and wins over the
+    legacy ``days``. ``run`` requires ``scan_id`` of the user's own
+    finished scan of the SAME kind; ``selected_ids`` (when given)
+    narrows leaving to exactly those preview items the user ticked —
+    an empty selection is an error, never "leave everything".
     """
     kind = _inactive_kind(kind)
     action = str(action or "").strip().lower()
     if action not in ("scan", "run"):
         raise ValueError("عملیات نامعتبر است؛ اول اسکن کن")
-    days = _inactive_days(days)
+    days = (inactive_months_to_days(months) if months is not None
+            else _inactive_days(days))
+    selected_preview = None
     ensure_inactive_tables(db_path)
     with _connect(db_path) as conn:
         if action == "run":
@@ -1404,13 +1429,30 @@ def enqueue_inactive_request(db_path, user_id, kind, action,
                 raise ValueError(
                     "اسکن معتبری پیدا نشد؛ دوباره اسکن کن و تایید کن")
             days = scan["days"]
+            if selected_ids is not None:
+                try:
+                    wanted = {int(x) for x in selected_ids}
+                except (TypeError, ValueError):
+                    raise ValueError("انتخاب‌ها نامعتبر است؛ دوباره انتخاب کن")
+                if not wanted:
+                    raise ValueError(
+                        "هیچ موردی انتخاب نشده؛ اول موارد را انتخاب کن")
+                selected_preview = [
+                    it for it in _inactive_preview(scan, public=False)
+                    if int(it.get("id") or 0) in wanted]
+                if not selected_preview:
+                    raise ValueError(
+                        "موارد انتخاب‌شده در این اسکن نیست؛ دوباره اسکن کن")
         cur = conn.execute(
             "INSERT INTO inactive_cleanup_requests (user_id, kind,"
-            " action, scan_id, days, status, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, 'pending', datetime('now'),"
+            " action, scan_id, days, status, preview, created_at,"
+            " updated_at)"
+            " VALUES (?, ?, ?, ?, ?, 'pending', ?, datetime('now'),"
             " datetime('now'))",
             (int(user_id), kind, action,
-             int(scan_id) if scan_id else None, days))
+             int(scan_id) if scan_id else None, days,
+             json.dumps(selected_preview, ensure_ascii=False)
+             if selected_preview is not None else None))
         row = conn.execute(
             "SELECT * FROM inactive_cleanup_requests WHERE id = ?",
             (cur.lastrowid,)).fetchone()

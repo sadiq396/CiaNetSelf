@@ -510,9 +510,24 @@ class HelperBot:
                     f"hfal:{lang}"))
             else:
                 items.append(UI.go(topics[k][0], f"hb:{lang}:{k}"))
-        rows, _page, _pages = HelperBot._paginate(
-            items, page,
-            lambda pg, ps: HelperBot._page_nav(lang, pg, ps, "hpage"))
+        # «کانفینگ رایگان» داخل ابزارها نیست: ردیف جدا و تمام‌عرض در
+        # پنل اصلی، زیر ردیف بازی‌ها/پروفایل (ابزارها|راهنما،
+        # تبچی|فال حافظ، تیک|سکوت، بازی‌ها|پروفایل، کانفینگ رایگان).
+        free_sub_btn = UI.go(
+            "🌐 کانفینگ رایگان" if lang == "fa" else "🌐 Free config",
+            f"hfreesub:{lang}")
+        if int(page or 0) <= 0:
+            rows, _page, _pages = HelperBot._paginate(
+                items[:8], 0,
+                lambda pg, ps: HelperBot._page_nav(lang, pg, ps, "hpage"))
+            if not getattr(free_sub_btn, "_cianet_hidden", False):
+                rows.append([free_sub_btn])
+            rows.append(HelperBot._page_nav(lang, 0, 2, "hpage"))
+        else:
+            rows, _page, _pages = HelperBot._paginate(
+                items[8:], 0,
+                lambda pg, ps: HelperBot._page_nav(lang, pg, ps, "hpage"))
+            rows.append(HelperBot._page_nav(lang, 1, 2, "hpage"))
         rows.append(HelperBot._panel_footer(lang))
         return rows
 
@@ -588,8 +603,6 @@ class HelperBot:
             ("🌦️ آب‌وهوا", "🌦️ Weather", "hp:weather"),
             ("🧮 ماشین‌حساب و مبدل ارز", "🧮 Calculator & converter",
              "hp:calc"),
-            ("🌐 کانفینگ ساب رایگان", "🌐 Free config subscription",
-             "hfreesub:fa"),
             ("👛 کیف پول، خرید و کد هدیه", "👛 Wallet, buy & redeem",
              "hp:wallet"),
             ("👤 پروفایل سلف", "👤 Self profile", "hp:selfProfile"),
@@ -765,19 +778,17 @@ class HelperBot:
 
     @staticmethod
     async def send_free_sub(event, lang: str = "fa"):
-        """کانفینگ ساب رایگان در پنل ربات: هر دو لینک در نقل‌قول
-        برجسته با <code> (ضربه = کپی) + دکمه دانلود برنامه‌ها."""
-        from cianet.free_sub import FREE_SUB_COMPAT_APPS, free_sub_html
-        _plat_icon = {"android": "🤖", "ios": "🍎", "windows": "🪟"}
-        buttons = [
-            [UI.url(_plat_icon[d["platform"]] + " " + a["name"]
-                    + " " + d["label"], d["url"])
-             for d in a["downloads"]]
-            for a in FREE_SUB_COMPAT_APPS
-        ] + [
-            [UI.go("⬅️ ابزارها", "hb:fa:tools"),
-             UI.danger("بستن پنل", "hclose")],
-        ]
+        """کانفینگ رایگان در پنل اصلی ربات: هر دو لینک در نقل‌قول
+        برجسته با <code> (ضربه = کپی) و دانلود برنامه‌ها فقط متنِ
+        لینک‌دار داخل همان متن — بدون هیچ دکمه دانلود شیشه‌ای؛
+        فقط بازگشت به پنل اصلی + بستن پنل."""
+        from cianet.free_sub import free_sub_html
+        buttons = [[
+            UI.go("⬅️ پنل اصلی" if lang == "fa" else "⬅️ Main panel",
+                  f"hh:{lang}"),
+            UI.danger("بستن پنل" if lang == "fa" else "Close panel",
+                      "hclose"),
+        ]]
         own = HelperBot._own_buttons(
             buttons, getattr(event, "sender_id", None))
         text = free_sub_html(DB_PATH)
@@ -1021,11 +1032,13 @@ class HelperBot:
         st = {"pending": "⏳ در صف", "running": "🔄 در حال انجام",
               "done": "✅ انجام شد", "failed": "❌ ناموفق"}
         lines = [f"🧹 **حذف {noun}‌های بی‌فعالیت**\n",
-                 f"{noun}‌هایی که ۲ ماه (۶۰ روز) هیچ فعالیتی "
-                 "نداشتند پیدا می‌شوند؛ اول اسکن و فهرست با "
-                 "آخرین فعالیت را می‌بینی و فقط بعد از تایید تو "
-                 "از آن‌ها خارج می‌شوی. ⚠️ خروج برگشت ندارد.",
-                 f"دستور: `{cmd}`"]
+                 f"بازه بی‌فعالیتی را انتخاب کن (1 ماه تا 2 سال)؛ "
+                 f"{noun}‌هایی که در آن بازه هیچ فعالیتی نداشتند "
+                 "پیدا می‌شوند، اول فهرست با آخرین فعالیت و تعداد "
+                 "اعضا را می‌بینی و فقط بعد از تایید تو از آن‌ها "
+                 "خارج می‌شوی. ⚠️ خروج برگشت ندارد. در مینی‌اپ "
+                 "می‌توانی موردها را تک‌تک انتخاب کنی.",
+                 f"دستور: `{cmd} 6 ماه` (1 تا 24 ماه)"]
         scan = next((it for it in items if it["action"] == "scan"
                      and it["status"] == "done"), None)
         if scan:
@@ -1034,12 +1047,16 @@ class HelperBot:
                 "پیدا شد:**")
             for it in (scan.get("preview") or [])[:20]:
                 last = str(it.get("last_activity") or "")[:10]
+                type_fa = ("کانال" if it.get("kind") == "channel"
+                           else "گروه")
                 lines.append(
-                    f"• {it.get('name') or noun}"
+                    f"• {it.get('name') or noun} ({type_fa})"
                     + (f" (@{it['username']})"
                        if it.get("username") else "")
                     + f" — آخرین فعالیت: {last}"
-                    + f" ({it.get('days_inactive')} روز)")
+                    + f" ({it.get('days_inactive')} روز)"
+                    + (f" · {it['members_count']} عضو"
+                       if it.get("members_count") is not None else ""))
             if len(scan.get("preview") or []) > 20:
                 lines.append(
                     f"… و {len(scan['preview']) - 20} مورد دیگر")
@@ -1054,8 +1071,11 @@ class HelperBot:
                     f"{what} · {n}")
                 if it.get("result"):
                     lines.append(f"  {it['result']}")
-        rows = [[UI.go("🔍 اسکن کن", f"hinactscan:{kind}"),
-                 UI.neutral("🔄 بروزرسانی", f"hinact:{kind}")]]
+        # انتخاب بازه ۱ تا ۲۴ ماه (دکمه‌های کوچک، ردیف‌های ۶تایی)
+        rows = [[UI.go(f"🔍 {m} ماه", f"hinactscan:{kind}:{m}")
+                 for m in range(start, min(start + 6, 25))]
+                for start in (1, 7, 13, 19)]
+        rows.append([UI.neutral("🔄 بروزرسانی", f"hinact:{kind}")])
         if scan and scan["found_count"] > 0:
             rows.append([UI.danger(
                 "🗑 تایید و خروج از همه",
@@ -1337,8 +1357,9 @@ class HelperBot:
         st = {"pending": "⏳ در صف", "running": "🔄 در حال شمردن",
               "done": "✅ انجام شد", "failed": "❌ ناموفق"}
         lines = ["📊 **آمار گروه و اعضای فعال**\n",
-                 "آیدی یا یوزرنیم گروه را بفرست (اگر خواستی بازه‌ی روز "
-                 "را هم کنارش بنویس، پیش‌فرض ۷ روز)."]
+                 "لینک گروه، @یوزرنیم یا آیدی عددی گروه را بفرست "
+                 "(اگر خواستی بازه‌ی روز را هم کنارش بنویس، "
+                 "پیش‌فرض ۷ روز؛ مثل https://t.me/group 7)."]
         for it in items:
             lines.append(f"• {st.get(it['status'], it['status'])} — "
                          f"{it['chat_ref']} · {it['days']} روز")
@@ -2217,10 +2238,13 @@ class HelperBot:
                     await event.edit(_txt, buttons=_btns)
                 elif data.startswith("hinactscan:"):
                     from cianet import miniapp_api as _api
-                    _kind = data.split(":", 1)[1]
+                    _parts = data.split(":")
+                    _kind = _parts[1]
+                    _months = (int(_parts[2]) if len(_parts) > 2
+                               and _parts[2].isdigit() else 2)
                     _api.enqueue_inactive_request(
                         DB_PATH, event.sender_id, _kind, "scan",
-                        days=60)
+                        months=max(1, min(_months, 24)))
                     _txt, _btns = self.inactive_cleanup_page(
                         event.sender_id, _kind)
                     await event.edit(

@@ -4,13 +4,16 @@ from cianet import miniapp_phase2 as mp2
 from cianet.downloader_worker import process_one
 
 class Msg:
-    async def edit(self, text): self.text = text
+    def __init__(self): self.text=""; self.edits=[]
+    async def edit(self, text): self.text = text; self.edits.append(text)
 class Client:
-    def __init__(self): self.sent=[]; self.files=[]
+    def __init__(self): self.sent=[]; self.files=[]; self.msgs=[]
     async def send_message(self, uid, text):
-        self.sent.append((uid,text)); return Msg()
-    async def send_file(self, uid, path, caption=None, supports_streaming=False):
+        self.sent.append((uid,text)); m=Msg(); m.text=text; self.msgs.append(m); return m
+    async def send_file(self, uid, path, caption=None, supports_streaming=False,
+                        progress_callback=None):
         assert os.path.isfile(path)
+        if progress_callback: progress_callback(5, 10); progress_callback(10, 10)
         self.files.append((uid, os.path.basename(path), caption, supports_streaming))
 
 def fake_download(url, out_dir, progress_callback=None, max_bytes=None):
@@ -30,6 +33,12 @@ async def main():
         row=sqlite3.connect(db).execute(
             "SELECT status,note,file_name FROM p2_downloads WHERE id=?",(r["id"],)).fetchone()
         assert row[0]=="done" and "ارسال شد" in row[1], row
+        # live ▰▱ progress: 0% start, download %, upload, 100% finish
+        edits = c.msgs[0].edits
+        assert "▱▱▱▱▱▱▱▱▱▱ 0%" in c.sent[0][1], c.sent
+        assert any("▰▰▰▰▰▱▱▱▱▱ 50%" in e for e in edits), edits
+        assert any("در حال ارسال فایل" in e for e in edits), edits
+        assert "▰▰▰▰▰▰▰▰▰▰ 100%" in edits[-1], edits
         # failure path notifies and marks failed
         r2=mp2.download_request(db, 123, {"url":"https://www.tiktok.com/@x/video/1"})
         def boom(*a,**k): raise RuntimeError("yt-dlp نصب نیست")

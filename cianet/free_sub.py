@@ -137,12 +137,27 @@ def free_sub_html(db_path) -> str:
         lines.append(f"🔗 <b>{html.escape(item['title'])}</b> — روی لینک بزن تا کپی شود:")
         lines.append(f"<code>{html.escape(item['url'])}</code>")
         lines.append("")
-    lines += ["📱 <b>سازگار با برنامه</b>"]
-    for app in FREE_SUB_COMPAT_APPS:
-        dl = " · ".join(
-            f'<a href="{html.escape(d["url"])}">{html.escape(d["label"])}</a>'
-            for d in app["downloads"])
-        lines.append(f'⬇️ <b>{html.escape(app["name"])}</b>: {dl}')
+    # دانلود برنامه‌ها فقط متن است (بدون دکمه شیشه‌ای): اسم هر برنامه
+    # خودش لینک دانلود رسمی همان پلتفرم است، با قالب دقیق خواسته‌شده.
+    _fancy = {"Hiddify": "ʜɪᴅᴅɪꜰʏ", "V2Box": "ᴠ2ʙᴏx"}
+    _platforms = (("android", "ᴀɴᴅʀᴏɪᴅ", "اندروید"),
+                  ("ios", "ɪᴏꜱ", "آیفون"),
+                  ("windows", "ᴡɪɴᴅᴏᴡꜱ", "ویندوز"))
+    lines.append("📥 دانلود برنامه‌های سازگار ▾")
+    for platform, fancy_platform, label in _platforms:
+        apps = []
+        for app in FREE_SUB_COMPAT_APPS:
+            for d in app["downloads"]:
+                if d["platform"] == platform:
+                    apps.append((app["name"], d["url"]))
+        if not apps:
+            continue
+        lines.append(f"◈ {fancy_platform} ({label})")
+        for i, (name, url) in enumerate(apps):
+            branch = "└─" if i == len(apps) - 1 else "├─"
+            lines.append(
+                f'{branch} ✦ <a href="{html.escape(url)}">'
+                f'{_fancy.get(name, html.escape(name))}</a>')
     lines += ["", "دستور در هر چت: <code>.کانفینگ</code>"]
     body = "\n".join(lines)
     return f"<blockquote expandable>{body}</blockquote>"

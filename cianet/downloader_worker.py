@@ -12,6 +12,10 @@ import sqlite3
 import tempfile
 import time
 
+from cianet.progress_bar import (
+    ProgressThrottle, format_bytes_mb, percent_of, progress_text,
+)
+
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v"}
 MAX_MB = int(os.environ.get("CIANET_DOWNLOAD_MAX_MB", "200") or 200)
 
@@ -81,7 +85,9 @@ async def process_one(db_path, client, download_fn=None, max_mb=None):
     status_msg = None
     tmpdir = tempfile.mkdtemp(prefix=f"cianet_dl_{job_id}_")
     loop = asyncio.get_running_loop()
-    last = {"pct": -10, "ts": 0.0}
+    # نوار ▰▱ مشترک، ادیت throttle‌شده (~1.8 ثانیه یا هر ~5٪).
+    throttle = ProgressThrottle(min_interval=1.8, min_delta_pct=5)
+    tick = {"n": 0}
 
     async def _edit(text):
         if status_msg is not None:
@@ -90,19 +96,44 @@ async def process_one(db_path, client, download_fn=None, max_mb=None):
             except Exception:
                 pass
 
-    def _progress(pct):
-        now = time.time()
-        if pct - last["pct"] < 10 and now - last["ts"] < 5:
+    def _progress(pct, done_bytes=None):
+        # از ترد yt-dlp صدا زده می‌شود؛ pct=None یعنی کل نامعلوم.
+        if not throttle.should_emit(pct):
             return
-        last["pct"], last["ts"] = pct, now
-        _update(db_path, job_id, "downloading", f"در حال دانلود… {pct:.0f}٪")
-        asyncio.run_coroutine_threadsafe(
-            _edit(f"📥 در حال دانلود از {platform}… {pct:.0f}٪"), loop)
+        tick["n"] += 1
+        if pct is None:
+            note = (f"در حال دانلود… {format_bytes_mb(done_bytes)}")
+            text = progress_text(
+                f"📥 در حال دانلود از {platform}…", None,
+                tick=tick["n"], detail=format_bytes_mb(done_bytes))
+        else:
+            note = f"در حال دانلود… {pct:.0f}%"
+            text = progress_text(
+                f"📥 در حال دانلود از {platform}…", pct,
+                detail=format_bytes_mb(done_bytes)
+                if done_bytes else None)
+        _update(db_path, job_id, "downloading", note)
+        asyncio.run_coroutine_threadsafe(_edit(text), loop)
+
+    def _upload_progress(current, total):
+        # Telethon send_file progress_callback روی همان لوپ.
+        pct = percent_of(current, total)
+        if not throttle.should_emit(pct):
+            return
+        tick["n"] += 1
+        text = progress_text(
+            "📤 در حال ارسال فایل…", pct, tick=tick["n"],
+            detail=(f"{format_bytes_mb(current)} / "
+                    f"{format_bytes_mb(total)}" if total
+                    else format_bytes_mb(current)))
+        asyncio.ensure_future(_edit(text))
 
     try:
         try:
             status_msg = await client.send_message(
-                user_id, f"📥 دانلود از {platform} شروع شد…")
+                user_id, progress_text(
+                    f"📥 در حال دانلود از {platform}…", 0,
+                    detail=format_bytes_mb(0)))
         except Exception:
             status_msg = None
         if download_fn is None:
@@ -121,17 +152,23 @@ async def process_one(db_path, client, download_fn=None, max_mb=None):
                     f"حجم فایل ({size // 1048576} مگابایت) از سقف "
                     f"{max_bytes // 1048576} مگابایت بیشتر است.")
             ext = os.path.splitext(path)[1].lower()
+            throttle.reset()
+            await _edit(progress_text(
+                "📤 در حال ارسال فایل…", 0,
+                detail=f"0.0 MB / {format_bytes_mb(size)}"))
             await client.send_file(
                 user_id, path,
                 caption=f"✅ دانلود آماده شد ({platform})",
-                supports_streaming=ext in VIDEO_EXTS)
+                supports_streaming=ext in VIDEO_EXTS,
+                progress_callback=_upload_progress)
         names = ", ".join(os.path.basename(f) for f in files)
         with sqlite3.connect(str(db_path), timeout=15) as conn:
             conn.execute(
                 "UPDATE p2_downloads SET status='done', note=?, file_name=?,"
                 " updated_at=? WHERE id=?",
                 ("دانلود شد و داخل ربات ارسال شد", names[:300], _now(), job_id))
-        await _edit("✅ دانلود تمام شد و فایل ارسال شد.")
+        await _edit(progress_text(
+            "✅ دانلود تمام شد و فایل ارسال شد.", 100))
     except Exception as exc:
         msg = str(exc).strip() or type(exc).__name__
         _update(db_path, job_id, "failed", msg)

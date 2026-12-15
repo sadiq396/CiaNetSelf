@@ -802,9 +802,14 @@ def _gstats_days(days):
 
 def gstats_enqueue(db_path, user_id, chat_ref, days=7):
     uid = _uid(user_id)
-    ref = normalize_chat_ref(chat_ref)
+    # لینک عمومی https://t.me/group و @یوزرنیم و آیدی عددی هر سه قبول؛
+    # لینک دعوت خصوصی (t.me/+…) رد می‌شود چون بدون عضویت آماری نیست.
+    ref = normalize_group_ref(chat_ref)
     if not ref:
-        raise ValueError("آیدی عددی یا یوزرنیم گروه را درست وارد کن، مثل @group")
+        raise ValueError(
+            "لینک گروه، @یوزرنیم یا آیدی عددی گروه را درست وارد کن، "
+            "مثل https://t.me/group یا @group؛ لینک دعوت خصوصی "
+            "(t.me/+…) بدون عضویت قابل بررسی نیست")
     ensure_user_feature_tables(db_path)
     with _connect(db_path) as conn:
         cur = conn.execute(
@@ -926,9 +931,11 @@ def format_group_stats_fa(stats, chat_title=""):
     if not stats:
         return "📊 آماری در دسترس نیست."
     lines = [f"📊 **آمار گروه**{(' — ' + chat_title) if chat_title else ''}",
-             f"بازه: {stats['days']} روز اخیر",
-             f"مجموع پیام‌ها: **{stats['total_messages']}**",
-             f"اعضای فعال: **{stats['active_members']}**"]
+             f"بازه: {stats['days']} روز اخیر"]
+    if stats.get("members_count") is not None:
+        lines.append(f"تعداد اعضا: **{stats['members_count']}**")
+    lines += [f"مجموع پیام‌ها: **{stats['total_messages']}**",
+              f"اعضای فعال: **{stats['active_members']}**"]
     if stats.get("ranking"):
         lines.append("\n🏆 **فعال‌ترین اعضا:**")
         for i, r in enumerate(stats["ranking"], 1):
@@ -937,6 +944,20 @@ def format_group_stats_fa(stats, chat_title=""):
                 f"{i}. {who} — {r['count']} پیام ({r['percent']}٪)")
     else:
         lines.append("\nدر این بازه پیامی در گروه نبوده است.")
+    admins = stats.get("admins") or {}
+    if isinstance(admins, dict) and (admins.get("owner")
+                                     or admins.get("admins")):
+        names = []
+        if admins.get("owner"):
+            o = admins["owner"]
+            names.append("👑 " + (o.get("name")
+                                  or ("@" + o["username"]
+                                      if o.get("username") else str(o.get("id")))))
+        for a in (admins.get("admins") or [])[:20]:
+            names.append(a.get("name")
+                         or ("@" + a["username"] if a.get("username")
+                             else str(a.get("id"))))
+        lines.append("\n🛡 **ادمین‌ها:** " + "، ".join(names))
     return "\n".join(lines)
 
 
@@ -1795,11 +1816,14 @@ def _cmd_gstats(db_path, uid, rest, current_chat_ref):
         chat_ref = current_chat_ref
     if not chat_ref:
         return ("ℹ️ در همان گروه بنویس: .آمار گروه\n"
-                "یا یوزرنیم/آیدی گروه را بده: .آمار گروه @group 30\n"
+                "یا لینک/@یوزرنیم/آیدی گروه را بده: "
+                ".آمار گروه https://t.me/group 7\n"
                 "(عدد آخر = بازه‌ی روز، پیش‌فرض ۷)", None)
-    ref = normalize_chat_ref(chat_ref)
+    ref = normalize_group_ref(chat_ref)
     if not ref:
-        raise ValueError("آیدی عددی یا یوزرنیم گروه را درست وارد کن، مثل @group")
+        raise ValueError(
+            "لینک گروه، @یوزرنیم یا آیدی عددی گروه را درست وارد کن، "
+            "مثل https://t.me/group یا @group")
     return ("⏳ در حال شمردن پیام‌های گروه…",
             {"kind": "group_stats", "chat_ref": ref, "days": days})
 

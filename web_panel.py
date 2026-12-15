@@ -2415,10 +2415,12 @@ async def miniapp_deleted_cleanup_enqueue(req: MiniappCleanupRequest,
 
 
 class MiniappInactiveCleanupRequest(BaseModel):
-    kind: str                        # channel | group
+    kind: str                        # channel | group | all
     action: str                      # scan | run
     scan_id: Optional[int] = None    # run: اسکن تاییدشده
-    days: Optional[int] = 60         # پیش‌فرض ۲ ماه
+    days: Optional[int] = 60         # قدیمی؛ پیش‌فرض ۲ ماه
+    months: Optional[int] = None     # بازه دلخواه ۱ تا ۲۴ ماه
+    selected_ids: Optional[List[int]] = None  # run: فقط انتخاب‌شده‌ها
 
 
 @app.get("/api/miniapp/inactive-cleanup")
@@ -2443,10 +2445,12 @@ async def miniapp_inactive_cleanup_enqueue(
     try:
         item = _miniapp_api().enqueue_inactive_request(
             _miniapp_db_path(), ctx["user_id"], req.kind, req.action,
-            req.scan_id, req.days)
+            req.scan_id, req.days, months=req.months,
+            selected_ids=req.selected_ids)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    noun = "کانال" if req.kind == "channel" else "گروه"
+    noun = {"channel": "کانال", "group": "گروه"}.get(
+        req.kind, "گروه و کانال")
     return {"ok": True, "item": item,
             "note_fa": (f"اسکن ثبت شد؛ سلف خودت {noun}های بی‌فعالیت "
                         "را پیدا می‌کند." if req.action == "scan" else
@@ -2858,7 +2862,10 @@ async def miniapp_story_save_file(item_id: int, request: Request):
 
 
 class MiniappGroupStatsRequest(BaseModel):
-    chat_ref: str
+    # فرانت قدیمی/کش‌شده {chat: ...} می‌فرستاد و 422 می‌گرفت؛ هر دو
+    # کلید قبول است تا هیچ‌وقت خطای خام اعتبارسنجی به کاربر نرسد.
+    chat_ref: Optional[str] = None
+    chat: Optional[str] = None
     days: int = 7
 
 
@@ -2874,7 +2881,11 @@ async def miniapp_group_stats_enqueue(req: MiniappGroupStatsRequest,
                                       request: Request):
     ctx = _miniapp_auth(request)
     uf = _user_features()
-    item = _uf_call(uf.gstats_enqueue, ctx["user_id"], req.chat_ref,
+    chat_ref = (req.chat_ref or req.chat or "").strip()
+    if not chat_ref:
+        raise HTTPException(
+            400, "لینک گروه، @یوزرنیم یا آیدی عددی گروه را وارد کن")
+    item = _uf_call(uf.gstats_enqueue, ctx["user_id"], chat_ref,
                     req.days)
     return {"ok": True, "item": item,
             "note_fa": "درخواست ثبت شد؛ سلف خودت پیام‌های گروه را "

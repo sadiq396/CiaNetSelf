@@ -41,6 +41,11 @@ import subprocess
 import time
 from datetime import timezone
 
+from cianet.progress_bar import (
+    ProgressThrottle, format_bytes_mb, percent_of, progress_bar,
+    progress_text,
+)
+
 # پیشوند دستورهای سلف‌بات (UPGRADE_PLAN §3): همه‌ی دستورها با «.» هم کار
 # می‌کنند (مثل `.پنل`)؛ شکل بدون نقطه دستور نیست و کار نمی‌کند. پیشوند از
 # همین‌جا قابل تغییر است؛ فقط یک کاراکترِ اولِ پیام برداشته می‌شود.
@@ -1377,7 +1382,7 @@ class SelfBot:
         return ids[0] if ids else None
 
     async def _deliver_to_bot_pv(self, text=None, file=None, caption=None,
-                                 voice_note=False):
+                                 voice_note=False, progress_callback=None):
         """تحویل به پیوی ربات کاربر؛ اگر ربات در دسترس نبود، Saved
         Messages تا محتوا گم نشود. برچسب مقصد را برمی‌گرداند."""
         owner = self._owner_uid()
@@ -1386,7 +1391,8 @@ class SelfBot:
                 if file is not None:
                     if await _deliver_file_via_bot(
                             owner, file, caption=caption,
-                            voice_note=voice_note):
+                            voice_note=voice_note,
+                            progress_callback=progress_callback):
                         return "پیوی ربات"
                 elif text and await _deliver_via_bot(owner, text):
                     return "پیوی ربات"
@@ -1401,11 +1407,13 @@ class SelfBot:
                     caption=(markdown_to_blockquote_html(caption)
                              if caption else None),
                     parse_mode="html" if caption else None,
-                    voice_note=bool(voice_note))
+                    voice_note=bool(voice_note),
+                    progress_callback=progress_callback)
             except Exception:
                 sent = await self.client.send_file(
                     "me", file, caption=caption or None,
-                    voice_note=bool(voice_note))
+                    voice_note=bool(voice_note),
+                    progress_callback=progress_callback)
         else:
             try:
                 sent = await self.client.send_message(
@@ -2225,6 +2233,26 @@ class SelfBot:
         except Exception:
             pass
 
+    @staticmethod
+    def _gstats_error_fa(e):
+        """خطای تلگرام ← پیام فارسی واضح (نه اسم خام خطا به‌تنهایی)."""
+        name = type(e).__name__
+        if name in ("UsernameNotOccupiedError", "UsernameInvalidError",
+                    "PeerIdInvalidError", "ValueError"):
+            return ("❌ آمار گرفته نشد: این گروه پیدا نشد. لینک، "
+                    "@یوزرنیم یا آیدی عددی گروه را دوباره چک کن.")
+        if name in ("ChannelPrivateError", "ChatAdminRequiredError",
+                    "UserNotParticipantError", "ChatForbiddenError",
+                    "InviteHashExpiredError", "InviteHashInvalidError"):
+            return ("❌ آمار گرفته نشد: اکانتت عضو این گروه نیست یا "
+                    "گروه خصوصی است و به آن دسترسی نداری. اول با همان "
+                    "اکانت عضو گروه شو، بعد دوباره آمار بگیر.")
+        if name == "FloodWaitError":
+            return ("❌ آمار گرفته نشد: تلگرام موقتاً محدودیت گذاشته؛ "
+                    "چند دقیقه بعد دوباره تلاش کن.")
+        return ("❌ آمار گرفته نشد: گروه پیدا نشد یا اکانتت عضو آن "
+                f"نیست/به آن دسترسی ندارد ({name}).")
+
     async def _compute_gstats(self, chat_ref, days):
         """آمار گروه با اکانت خود کاربر: حداکثر ۳۰۰۰ پیام اخیرِ بازه."""
         from cianet import user_features as _uf
@@ -2234,6 +2262,11 @@ class SelfBot:
                 entity, "megagroup", False):
             raise ValueError(
                 "این یک کانال است، نه گروه؛ آمار اعضای فعال برای گروه است")
+        if not (getattr(entity, "megagroup", False)
+                or getattr(entity, "title", None)):
+            raise ValueError(
+                "این گروه نیست؛ لینک، @یوزرنیم یا آیدی عددی یک گروه "
+                "را بده")
         title = (getattr(entity, "title", None)
                  or getattr(entity, "first_name", None) or str(chat_ref))
         since = time.time() - int(days) * 86400
@@ -2270,7 +2303,26 @@ class SelfBot:
                     pass
         stats["chat_ref"] = str(chat_ref)
         stats["chat_title"] = title
+        stats["chat_username"] = getattr(entity, "username", None) or ""
         stats["scanned"] = len(messages)
+        # تعداد اعضا: از خود entity، وگرنه شمارش شرکت‌کننده‌ها
+        members = getattr(entity, "participants_count", None)
+        if members is None:
+            try:
+                total = await asyncio.wait_for(
+                    self.client.get_participants(entity, limit=0),
+                    timeout=20)
+                members = getattr(total, "total", None)
+            except Exception:
+                members = None
+        stats["members_count"] = (int(members)
+                                  if members is not None else None)
+        # ادمین‌ها اگر قابل‌دسترسی باشند (شکستش آمار را خراب نمی‌کند)
+        try:
+            stats["admins"] = await asyncio.wait_for(
+                self._compute_group_admins(chat_ref), timeout=45)
+        except Exception:
+            stats["admins"] = None
         return stats
 
     async def _run_gstats_request(self, req):
@@ -2290,8 +2342,7 @@ class SelfBot:
         except Exception as e:
             await asyncio.to_thread(
                 _uf.finish_gstats_request, _db, req["id"], False, None,
-                "آمار گرفته نشد: گروه پیدا نشد یا اکانتت عضو آن نیست "
-                f"({type(e).__name__})")
+                self._gstats_error_fa(e))
 
     async def _compute_group_admins(self, chat_ref):
         """مالک + ادمین‌های گروه با اکانت خود کاربر.
@@ -2375,6 +2426,38 @@ class SelfBot:
         except Exception:
             pass
 
+    @staticmethod
+    def _media_progress_callback(edit, title):
+        """Telethon progress_callback(current, total) -> نوار ▰▱ زنده.
+
+        ``edit`` یک callable ناهمگامِ (text) است (پیام وضعیت). ادیت‌ها
+        throttle می‌شوند (~1.8 ثانیه یا هر ~5٪)؛ کلِ نامعلوم = نوار
+        چرخان + مگابایت دانلودشده، بدون درصد ساختگی.
+        """
+        throttle = ProgressThrottle(min_interval=1.8, min_delta_pct=5)
+        tick = [0]
+
+        def _callback(current, total):
+            pct = percent_of(current, total)
+            if not throttle.should_emit(pct):
+                return
+            tick[0] += 1
+            if pct is None:
+                text = progress_text(
+                    title, None, tick=tick[0],
+                    detail=format_bytes_mb(current))
+            else:
+                text = progress_text(
+                    title, pct,
+                    detail=(f"{format_bytes_mb(current)} / "
+                            f"{format_bytes_mb(total)}"))
+            try:
+                asyncio.get_running_loop().create_task(edit(text))
+            except RuntimeError:
+                pass
+
+        return _callback
+
     async def _handle_reply_copy(self, event) -> None:
         """`.کپی` با ریپلای روی هر پیام، هرجا (گروه/پیوی/کانال):
         همان پیام کپی و در پیوی ربات ارسال می‌شود. رسانه دانلود و
@@ -2385,6 +2468,14 @@ class SelfBot:
             try:
                 await self._deliver_to_bot_pv(
                     text="📥 کپی انجام نشد:\n" + msg)
+            except Exception:
+                pass
+
+        async def _edit_status(text):
+            # پیام دستور، پیام پیشرفت است و در پایان (finally) پاک
+            # می‌شود؛ اگر ادیت ممکن نبود، کپی بدون نوار ادامه می‌دهد.
+            try:
+                await event.edit(text)
             except Exception:
                 pass
 
@@ -2423,9 +2514,15 @@ class SelfBot:
                 DOWNLOADS_DIR,
                 f"replycopy_{random.randint(100000, 9999999)}")
             path = base
+            await _edit_status(progress_text(
+                "📥 در حال دانلود…", 0 if size else None,
+                detail=format_bytes_mb(0)))
             try:
                 dl = await asyncio.wait_for(
-                    msg.download_media(file=base),
+                    msg.download_media(
+                        file=base,
+                        progress_callback=self._media_progress_callback(
+                            _edit_status, "📥 در حال دانلود…")),
                     timeout=self.COPY_TIMEOUT)
                 path = dl if isinstance(dl, str) else base
             except asyncio.TimeoutError:
@@ -2445,9 +2542,14 @@ class SelfBot:
                                 f"({type(e).__name__}).")
                 return
             if dl:
+                await _edit_status(progress_text(
+                    "📤 در حال ارسال…", 0,
+                    detail=format_bytes_mb(0)))
                 dest = await self._deliver_to_bot_pv(
                     file=dl, caption=caption or None,
-                    voice_note=bool(getattr(msg, "voice", None)))
+                    voice_note=bool(getattr(msg, "voice", None)),
+                    progress_callback=self._media_progress_callback(
+                        _edit_status, "📤 در حال ارسال…"))
                 if not dest:
                     await _fail("محدودیت ارسال فعال است؛ کمی بعد "
                                 "دوباره بزن.")
@@ -2486,6 +2588,15 @@ class SelfBot:
             _final["msg"] = txt
             if txt.startswith("✅"):
                 _final["ok"] = True
+            if event is not None:
+                try:
+                    await event.edit(txt)
+                except Exception:
+                    pass
+
+        async def _edit_progress(txt):
+            # فقط نمایش زنده؛ نتیجه‌ی نهایی (_final) را دست نمی‌زند تا
+            # ادیت دیررسِ پیشرفت، پیام موفقیت/خطا را خراب نکند.
             if event is not None:
                 try:
                     await event.edit(txt)
@@ -2561,8 +2672,10 @@ class SelfBot:
             if size and size > self.COPY_MAX_BYTES:
                 await _edit(f"❌ حجمِ فایل ({size // (1024 * 1024)}MB) بیش از حدِ مجاز است.")
                 return
-            if size:
-                await _edit(f"⏳ در حال دانلود ({max(1, size // (1024 * 1024))}MB)...")
+            await _edit_progress(progress_text(
+                "📥 در حال دانلود…", 0 if size else None,
+                detail=(f"0.0 MB / {format_bytes_mb(size)}" if size
+                        else format_bytes_mb(0))))
 
             # ۵) دانلود با تایم‌اوتِ سخت
             base = os.path.join(DOWNLOADS_DIR, f"copy_{random.randint(100000, 9999999)}")
@@ -2572,7 +2685,11 @@ class SelfBot:
             path = base
             try:
                 dl = await asyncio.wait_for(
-                    msg.download_media(file=base), timeout=self.COPY_TIMEOUT
+                    msg.download_media(
+                        file=base,
+                        progress_callback=self._media_progress_callback(
+                            _edit_progress, "📥 در حال دانلود…")),
+                    timeout=self.COPY_TIMEOUT
                 )
                 # مسیرِ واقعی (با پسوندی که telethon می‌افزاید) برای پاک‌سازی
                 path = dl if isinstance(dl, str) else base
@@ -2594,9 +2711,13 @@ class SelfBot:
 
             # ۶) ارسال کپی به پیوی ربات (جایگزین: Saved Messages)
             if dl:
+                await _edit_progress(progress_text(
+                    "📤 در حال ارسال…", 0, detail=format_bytes_mb(0)))
                 _dest = await self._deliver_to_bot_pv(
                     file=dl, caption=caption or None,
-                    voice_note=bool(getattr(msg, "voice", None)))
+                    voice_note=bool(getattr(msg, "voice", None)),
+                    progress_callback=self._media_progress_callback(
+                        _edit_progress, "📤 در حال ارسال…"))
                 if _dest is None:
                     # گیتِ ضدبن رد کرد — پیامِ موفقیتِ دروغ نده.
                     await _edit("🛡️ محدودیتِ ارسالِ ضدبن فعال است — کپی الان انجام نشد؛ کمی بعد دوباره بزن.")
@@ -3865,6 +3986,12 @@ class SelfBot:
             # چت؛ پس تا رسیدن به سقف اسکن می‌کنیم. برای «همه»
             # (limit=None) کل تاریخچه اسکن می‌شود.
             _scan_cap = None if limit is None else max(limit * 10, 500)
+            # دسته‌ی کوچک‌تر برای تعداد کم تا نوار پیشرفت واقعاً
+            # مرحله‌مرحله جلو برود (نه پرش 0→100 در یک درخواست).
+            _batch = (self._DELETE_MY_BATCH if limit is None else
+                      max(5, min(self._DELETE_MY_BATCH,
+                                 -(-int(limit) // 10))))
+            _found = 0  # کل پیامِ خودیِ جمع‌شده (ids بعد از هر دسته خالی می‌شود)
             async for m in self.client.iter_messages(chat):
                 scanned += 1
                 if _scan_cap is not None and scanned > _scan_cap:
@@ -3876,9 +4003,10 @@ class SelfBot:
                         or m.sender_id == self.my_id):
                     continue
                 ids.append(m.id)
-                if limit is not None and len(ids) >= limit:
+                _found += 1
+                if limit is not None and _found >= limit:
                     break
-                if len(ids) >= self._DELETE_MY_BATCH:
+                if len(ids) >= _batch:
                     if await _flush(ids):
                         deleted += len(ids)
                     ids = []
@@ -3920,19 +4048,30 @@ class SelfBot:
         """
         chat_id = event.chat_id
         cmd_id = event.id
-        _last_edit = [0.0]
+        # پیشرفت زنده 0→100 با نوار ▰▱ (هلپر مشترک): ادیت‌ها throttle
+        # می‌شوند (~1.8 ثانیه یا هر ~5٪) تا FloodWait نگیریم. وقتی
+        # تعداد مشخص است درصد واقعی deleted/limit است؛ «همه» (limit
+        # خالی) کلِ نامعلوم دارد، پس نوار چرخان + شمارش حذف‌شده نشان
+        # داده می‌شود و درصد الکی ساخته نمی‌شود.
+        _throttle = ProgressThrottle(min_interval=1.8, min_delta_pct=5)
+        _tick = [0]
 
         async def _progress(deleted):
-            _now = time.time()
-            if _now - _last_edit[0] > 5:
-                _last_edit[0] = _now
-                try:
-                    await self.client.edit_message(
-                        chat_id, cmd_id,
-                        f"⏳ در حال حذف پیام‌های شما…\n"
-                        f"✅ تا اینجا حذف شد: {deleted}")
-                except Exception:
-                    pass
+            _pct = percent_of(deleted, limit)
+            if not _throttle.should_emit(_pct):
+                return
+            _tick[0] += 1
+            try:
+                await self.client.edit_message(
+                    chat_id, cmd_id,
+                    progress_text(
+                        "⏳ در حال حذف پیام‌های شما…", _pct,
+                        done=deleted, total=limit,
+                        detail=(None if limit else
+                                f"✅ تا اینجا حذف شد: {deleted}"),
+                        tick=_tick[0]))
+            except Exception:
+                pass
 
         deleted, stopped = await self._delete_my_in_chat(
             chat_id, limit, exclude_id=cmd_id, progress=_progress)
@@ -3940,13 +4079,25 @@ class SelfBot:
             if deleted == 0 and stopped is None:
                 await self.client.edit_message(
                     chat_id, cmd_id, "ℹ️ پیامِ خودت در این چت پیدا نشد.")
+            elif stopped:
+                _pct = percent_of(deleted, limit)
+                _bar = (f"{progress_bar(_pct)} {_pct:.0f}%\n"
+                        if _pct is not None else "")
+                await self.client.edit_message(
+                    chat_id, cmd_id,
+                    f"⏸ حذف ناتمام ماند: {deleted} پیامِ شما حذف شد\n"
+                    f"{_bar}⏸ {stopped} — بقیه حذف نشدند؛ "
+                    "دستور را دوباره بزن.\n"
+                    "⚠️ حذف برگشت‌ناپذیر است.")
             else:
-                _txt = (f"✅ حذف شد: {deleted} پیامِ شما\n"
-                        f"⚠️ حذف برگشت‌ناپذیر است.")
-                if stopped:
-                    _txt += (f"\n⏸ {stopped} — بقیه حذف نشدند؛ "
-                             "دستور را دوباره بزن.")
-                await self.client.edit_message(chat_id, cmd_id, _txt)
+                # پایان واقعی کار = 100٪، حتی اگر پیامِ خودت کمتر از
+                # تعداد درخواستی بوده باشد (اسکن تمام شده است).
+                await self.client.edit_message(
+                    chat_id, cmd_id,
+                    progress_text(
+                        f"✅ حذف شد: {deleted} پیامِ شما", 100,
+                        done=deleted, total=deleted,
+                        detail="⚠️ حذف برگشت‌ناپذیر است."))
         except Exception:
             pass
 
@@ -4330,7 +4481,39 @@ class SelfBot:
         await _say(result)
 
     # ─── حذف کانال/گروه بی‌فعالیت (پیش‌فرض ۲ ماه) ─────────────
-    _INACTIVE_NOUN = {"channel": "کانال", "group": "گروه"}
+    _INACTIVE_NOUN = {"channel": "کانال", "group": "گروه",
+                      "all": "گروه و کانال"}
+
+    @staticmethod
+    def _parse_inactive_cmd(cmd):
+        """`.حذف گروه‌های بی‌فعالیت 6 ماه` ← (kind, days, confirm).
+
+        بازه: «N ماه» ۱ تا ۲۴، «N سال» ۱ تا ۲، «N روز» یا عدد تنها
+        (رفتار قدیمی = روز)؛ بدون عدد پیش‌فرض ۲ ماه (۶۰ روز).
+        «گروه و کانال» هر دو را با هم اسکن می‌کند. None = دستور نیست.
+        """
+        text = " ".join(str(cmd or "").replace("‌", " ").split())
+        text = text.translate(str.maketrans(
+            "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        m = re.fullmatch(
+            r"حذف (کانال|گروه)(?: های| ها|های)?"
+            r"(?: و (کانال|گروه)(?: های| ها|های)?)? بی فعالیت"
+            r"(?: (\d+)(?: (ماه|سال|روز))?)?( تایید)?", text)
+        if not m:
+            return None
+        kind = ("all" if m.group(2)
+                else "channel" if m.group(1) == "کانال" else "group")
+        num = int(m.group(3)) if m.group(3) else None
+        unit = m.group(4)
+        if num is None:
+            days = 60
+        elif unit == "ماه":
+            days = max(1, min(num, 24)) * 30
+        elif unit == "سال":
+            days = max(1, min(num, 2)) * 360
+        else:  # روز / عدد تنها (قدیمی)
+            days = max(1, min(num, 3650))
+        return kind, days, bool(m.group(5))
 
     async def _scan_inactive_chats(self, kind, days=60):
         """کانال/گروه‌هایی که دست‌کم ``days`` روز فعالیت نداشته‌اند.
@@ -4339,7 +4522,9 @@ class SelfBot:
         خود کاربر سازنده‌اش است وارد فهرست نمی‌شود (خروج سازنده
         می‌تواند چت را برای همه حذف کند). خروجی:
         [{id, name, username, kind, last_activity, days_inactive,
-          access_hash}] — access_hash بیرون نمی‌رود.
+          members_count, access_hash}] — access_hash بیرون نمی‌رود.
+        kind="all" گروه و کانال را با هم می‌آورد و نوع هر مورد در
+        خود آیتم (group/channel) مشخص است.
         """
         from datetime import datetime as _dt
         now = _dt.now(timezone.utc)
@@ -4349,16 +4534,15 @@ class SelfBot:
             if entity is None:
                 continue
             tname = type(entity).__name__
-            if kind == "channel":
-                if tname != "Channel" or not getattr(
-                        entity, "broadcast", False):
-                    continue
-            else:  # group: سوپرگروه یا گروه عادی
-                if tname == "Channel":
-                    if not getattr(entity, "megagroup", False):
-                        continue
-                elif tname != "Chat":
-                    continue
+            if tname == "Channel" and getattr(entity, "broadcast", False):
+                item_kind = "channel"
+            elif (tname == "Channel"
+                  and getattr(entity, "megagroup", False)) or tname == "Chat":
+                item_kind = "group"  # سوپرگروه یا گروه عادی
+            else:
+                continue
+            if kind in ("channel", "group") and item_kind != kind:
+                continue
             if getattr(entity, "creator", False):
                 continue
             last = None
@@ -4376,13 +4560,16 @@ class SelfBot:
             idle = (now - last).days
             if idle < int(days):
                 continue
+            _members = getattr(entity, "participants_count", None)
             found.append({
                 "id": int(entity.id),
                 "name": getattr(entity, "title", None) or "بدون نام",
                 "username": getattr(entity, "username", None),
-                "kind": kind,
+                "kind": item_kind,
                 "last_activity": last.isoformat(),
                 "days_inactive": int(idle),
+                "members_count": (int(_members)
+                                  if _members is not None else None),
                 "access_hash": getattr(entity, "access_hash", None)})
         return sorted(found, key=lambda x: -x["days_inactive"])
 
@@ -4421,12 +4608,15 @@ class SelfBot:
                  f"(دست‌کم {days} روز بدون فعالیت):"]
         for it in items[:20]:
             last = str(it.get("last_activity") or "")[:10]
+            type_fa = cls._INACTIVE_NOUN.get(it.get("kind"), noun)
             lines.append(
-                f"• {it.get('name') or noun}"
+                f"• {it.get('name') or noun} ({type_fa})"
                 + (f" (@{it['username']})" if it.get("username")
                    else "")
                 + f" — آخرین فعالیت: {last}"
-                + f" ({it.get('days_inactive')} روز)")
+                + f" ({it.get('days_inactive')} روز)"
+                + (f" · {it['members_count']} عضو"
+                   if it.get("members_count") is not None else ""))
         if len(items) > 20:
             lines.append(f"… و {len(items) - 20} مورد دیگر")
         return "\n".join(lines)
@@ -4438,8 +4628,10 @@ class SelfBot:
         kind = req.get("kind") or "channel"
         noun = self._INACTIVE_NOUN.get(kind, "چت")
         days = int(req.get("days") or 60)
-        cmd = (".حذف کانال‌های بی‌فعالیت" if kind == "channel"
-               else ".حذف گروه‌های بی‌فعالیت")
+        cmd = {  # noqa: E501
+            "channel": ".حذف کانال‌های بی‌فعالیت",
+            "group": ".حذف گروه‌های بی‌فعالیت"}.get(
+                kind, ".حذف گروه و کانال‌های بی‌فعالیت")
 
         async def _finish(ok, found, left, preview, result):
             try:
@@ -4469,7 +4661,9 @@ class SelfBot:
                         f"خروج از همه» را بزن یا بنویس: `{cmd} تایید`"
                         "\n⚠️ خروج برگشت ندارد.")
                 return
-            items = await asyncio.to_thread(
+            # انتخاب کاربر در مینی‌اپ روی خود ردیف run ذخیره شده؛
+            # فقط همان‌ها ترک می‌شوند، نه کل اسکن.
+            items = req.get("preview") or await asyncio.to_thread(
                 _ma.get_inactive_scan_items, _db, req.get("scan_id"))
             if not items:
                 await _finish(
@@ -4503,8 +4697,10 @@ class SelfBot:
         بی‌فعالیت` — اول پیش‌نمایش آخرین فعالیت، تایید جدا.
         در گروه/کانال پیام دستور پاک و نتیجه خصوصی می‌رود."""
         noun = self._INACTIVE_NOUN.get(kind, "چت")
-        cmd = (".حذف کانال‌های بی‌فعالیت" if kind == "channel"
-               else ".حذف گروه‌های بی‌فعالیت")
+        cmd = {
+            "channel": ".حذف کانال‌های بی‌فعالیت",
+            "group": ".حذف گروه‌های بی‌فعالیت"}.get(
+                kind, ".حذف گروه و کانال‌های بی‌فعالیت")
         private = bool(event.is_group or event.is_channel)
 
         async def _say(text):
@@ -6472,10 +6668,8 @@ class SelfBot:
                                 _stats, _stats.get("chat_title", ""))
                         except ValueError as _ve:
                             _stats_text = f"❌ {_ve}"
-                        except Exception:
-                            _stats_text = (
-                                "❌ آمار گرفته نشد: گروه پیدا نشد یا "
-                                "اکانتت عضو آن نیست.")
+                        except Exception as _se:
+                            _stats_text = self._gstats_error_fa(_se)
                         try:
                             await event.edit(_stats_text)
                         except Exception:
@@ -6779,18 +6973,13 @@ class SelfBot:
             return
         # حذف کانال/گروه بی‌فعالیت (پیش‌فرض ۲ ماه): فقط با نقطه؛
         # در گروه خصوصی اجرا می‌شود و تایید جدا می‌خواهد.
-        _inactive_m = re.fullmatch(
-            r"حذف (کانال|گروه)(?: های| ها|های)? بی فعالیت"
-            r"(?: (\d+))?( تایید)?", _cleanup_cmd)
-        if _inactive_m:
+        _inactive_parsed = self._parse_inactive_cmd(_cleanup_cmd)
+        if _inactive_parsed:
             if self.enabled:
                 try:
+                    _ik, _idays, _iconfirm = _inactive_parsed
                     await self._handle_inactive_cmd(
-                        event,
-                        "channel" if _inactive_m.group(1) == "کانال"
-                        else "group",
-                        confirm=bool(_inactive_m.group(3)),
-                        days=int(_inactive_m.group(2) or 60))
+                        event, _ik, confirm=_iconfirm, days=_idays)
                 except Exception:
                     pass
             return
@@ -8181,7 +8370,11 @@ class SelfBot:
                             f"عدد کوچک‌تری بفرست یا دستور را چندبار اجرا کن."
                         )
                         return
-                await event.edit("⏳ در حال حذف پیام‌های شما…")
+                await event.edit(progress_text(
+                    "⏳ در حال حذف پیام‌های شما…",
+                    0 if _limit else None, done=0, total=_limit,
+                    detail=(None if _limit else
+                            "✅ تا اینجا حذف شد: 0")))
                 self._delete_my_task = _spawn_bg(
                     self._do_delete_my_messages(event, _limit),
                     f"del_my:{self.tag}",

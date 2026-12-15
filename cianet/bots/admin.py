@@ -23,6 +23,8 @@ import time
 from datetime import timedelta
 from datetime import timezone
 
+from cianet.progress_bar import AnimatedProgress, progress_text
+
 # هسته‌ی مشترک — ثابت‌ها/توابع مشترک
 from cianet.core import (
     ACCOUNTS,
@@ -3100,9 +3102,30 @@ class AdminBot:
             session_path, api_id, api_hash,
             proxy=proxy_cfg,
         )
+        # نوار پیشرفت زنده «در حال درخواست کد…» (هلپر مشترک ▰▱):
+        # متحرک تا سقف 90٪ بالا می‌رود و فقط وقتی کد واقعاً ارسال شد
+        # 100٪ می‌شود؛ در خطا حالت ❌ با نوار منجمد نشان داده می‌شود و
+        # بعد پیام خطای مشخص هر شاخه می‌آید.
+        _progress_msg = None
         try:
-            await asyncio.wait_for(temp_client.connect(), timeout=30)
-            sent = await asyncio.wait_for(temp_client.send_code_request(phone), timeout=30)
+            _progress_msg = await event.respond(progress_text(
+                "📲 در حال درخواست کد ورود…", 0))
+        except Exception:
+            _progress_msg = None
+
+        async def _edit_progress(text):
+            if _progress_msg is not None:
+                await _progress_msg.edit(text)
+
+        _progress = AnimatedProgress(
+            _edit_progress, "📲 در حال درخواست کد ورود…").start()
+        try:
+            try:
+                await asyncio.wait_for(temp_client.connect(), timeout=30)
+                sent = await asyncio.wait_for(temp_client.send_code_request(phone), timeout=30)
+            except BaseException:
+                await _progress.fail("درخواست کد ناموفق بود")
+                raise
         except errors.PhoneNumberInvalidError:
             # تلگرام خودش شماره را رد کرد: خطای واضح و برگشت به مرحله
             # شماره — به مرحله کد نمی‌رود و ویزارد هم لغو نمی‌شود.
@@ -3218,6 +3241,8 @@ class AdminBot:
             self.wizards.pop(event.sender_id, None)
             return
 
+        # کد واقعاً ارسال شد — حالا نوار 100٪ می‌شود (نه قبل از آن).
+        await _progress.finish("✅ کد ورود ارسال شد")
         data["temp_client"] = temp_client
         data["phone_code_hash"] = sent.phone_code_hash
         data["code_errors"] = 0

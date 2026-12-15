@@ -591,11 +591,23 @@ def download_media(url, out_dir="downloads", progress_callback=None,
         if progress_callback and d.get("status") == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
             done = d.get("downloaded_bytes") or 0
-            if total:
+            try:
+                if total:
+                    progress_callback(min(100.0, done * 100.0 / total),
+                                      done)
+                else:
+                    # کل نامعلوم: درصد None + بایت دانلودشده تا
+                    # مصرف‌کننده نوار چرخان + MB نشان دهد.
+                    progress_callback(None, done)
+            except TypeError:
+                # callback قدیمی تک‌آرگومانی
                 try:
-                    progress_callback(min(100.0, done * 100.0 / total))
+                    progress_callback(
+                        min(100.0, done * 100.0 / total) if total else None)
                 except Exception:
                     pass
+            except Exception:
+                pass
 
     mb = max(1, int(max_bytes) // 1048576)
     opts = {

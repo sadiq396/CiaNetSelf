@@ -243,7 +243,8 @@ def test_reply_copy_media_types_and_help():
             self.voice = object() if kind == "voice" else None
             self.file = types.SimpleNamespace(size=100)
 
-        async def download_media(self, file=None):
+        async def download_media(self, file=None, progress_callback=None):
+            if progress_callback: progress_callback(50, 100)
             path = file + ".bin"
             with open(path, "wb") as fh:
                 fh.write(b"x")
@@ -265,7 +266,8 @@ def test_reply_copy_media_types_and_help():
     bot.COPY_TIMEOUT = 30
 
     async def fake_deliver(text=None, file=None, caption=None,
-                           voice_note=False):
+                           voice_note=False, progress_callback=None):
+        if progress_callback: progress_callback(100, 100)
         delivered.append((text, bool(file), caption, voice_note))
         return "پیوی ربات"
 

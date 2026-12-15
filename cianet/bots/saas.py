@@ -321,7 +321,8 @@ async def _deliver_via_bot(owner_id: int, text: str) -> bool:
 
 
 async def _deliver_file_via_bot(owner_id: int, file, caption: str = None,
-                                voice_note: bool = False) -> bool:
+                                voice_note: bool = False,
+                                progress_callback=None) -> bool:
     """
     فرستادنِ فایل به پیویِ مالک از طریقِ رباتِ مدیریت — مقصدِ «کپی
     محتوا» و نسخه‌ی قبلیِ پیامِ حذف/ادیت‌شده، تا کاربر آن را در پیویِ
@@ -339,13 +340,15 @@ async def _deliver_file_via_bot(owner_id: int, file, caption: str = None,
                 await bot.client.send_file(
                     owner_id, file,
                     caption=markdown_to_blockquote_html(_cap),
-                    parse_mode="html", voice_note=bool(voice_note))
+                    parse_mode="html", voice_note=bool(voice_note),
+                    progress_callback=progress_callback)
                 return True
             except Exception:
                 pass
         await bot.client.send_file(
             owner_id, file, caption=_cap,
-            voice_note=bool(voice_note))
+            voice_note=bool(voice_note),
+            progress_callback=progress_callback)
         return True
     except Exception as e:
         print(f"⚠️ [file-delivery] ارسال فایل از طریق ربات ناموفق: {type(e).__name__}")

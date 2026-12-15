@@ -1023,6 +1023,25 @@ html .speed-card .gauge-fg{stroke:url(#spGrad);stroke-width:15;filter:drop-shado
 .speed-stats .stat b{font-size:16px}
 .speed-jitter{display:block;color:var(--muted);font-size:10.5px;direction:ltr;min-height:14px}
 #spStop{margin-top:9px}
+/* تست سرعت شیک سبک Ookla: GO بزرگ، عقربه، مراحل، کارت نتیجه */
+.speed-steps{display:flex;justify-content:center;gap:8px;margin-bottom:6px}
+.speed-step{padding:5px 14px;border-radius:99px;border:1px solid var(--line);background:var(--surface);color:var(--muted);font-size:12px;font-weight:800;transition:all .3s ease}
+.speed-step.active{color:#06281a;background:linear-gradient(135deg,#2ee59d,#7bf0c0);border-color:transparent;box-shadow:0 4px 16px rgba(46,229,157,.45);transform:scale(1.07)}
+.speed-step.done{color:var(--green);border-color:rgba(46,229,157,.5)}
+.gauge-tick{stroke:var(--muted);stroke-width:1.6;stroke-linecap:round;opacity:.55}
+.gauge-needle{stroke:var(--text);stroke-width:3.5;stroke-linecap:round;filter:drop-shadow(0 2px 5px rgba(0,0,0,.45))}
+.gauge-hub{fill:var(--surface);stroke:var(--green);stroke-width:3}
+.speed-stats{grid-template-columns:repeat(4,1fr)}
+.speed-stats .stat b{font-size:14px;white-space:nowrap}
+.speed-summary{margin:4px 0 14px;padding:12px 14px;border-radius:16px;border:1px solid rgba(46,229,157,.45);background:linear-gradient(135deg,rgba(46,229,157,.16),rgba(255,201,77,.10));font-weight:800;font-size:13.5px;line-height:2;font-variant-numeric:tabular-nums}
+.speed-go-wrap{display:flex;justify-content:center;padding:6px 0 10px}
+.speed-go{position:relative;width:124px;height:124px;border-radius:50%;border:3px solid rgba(255,255,255,.35);cursor:pointer;color:#052e1d;background:radial-gradient(circle at 32% 28%,#a7f5d2,#2ee59d 55%,#14b87a);box-shadow:0 14px 38px rgba(46,229,157,.5),inset 0 2px 8px rgba(255,255,255,.65),inset 0 -8px 18px rgba(0,90,55,.35);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;transition:transform .15s ease}
+.speed-go:active{transform:scale(.95)}
+.speed-go::after{content:"";position:absolute;inset:-11px;border-radius:50%;border:2px solid rgba(46,229,157,.55);animation:spPulse 1.8s ease-out infinite;pointer-events:none}
+@keyframes spPulse{0%{transform:scale(.92);opacity:.9}100%{transform:scale(1.18);opacity:0}}
+.speed-go-main{font-size:38px;font-weight:900;letter-spacing:2px;line-height:1}
+.speed-go-sub{font-size:11.5px;font-weight:800;opacity:.85}
+@media(max-width:380px){.speed-stats{grid-template-columns:repeat(2,1fr)}.speed-go{width:112px;height:112px}}
 /* ماشین‌حساب آیفونی شیشه‌ای */
 .calc-wrap{max-width:400px;margin:0 auto}
 .calc-display{position:relative;border-radius:22px;padding:18px 18px 14px;min-height:118px;display:flex;flex-direction:column;justify-content:flex-end}
@@ -1221,20 +1240,23 @@ html[data-theme] #view #calcHist{max-width:360px;margin:0 auto 8px}
   border:1px solid rgba(46,204,113,.45);background:rgba(46,204,113,.10)}
 .free-sub-orb svg{width:30px;height:30px}
 .free-sub-hero h2{margin:10px 0 2px;font-size:21px}
+.free-sub-home-entry{border:1px solid rgba(46,204,113,.45);
+  box-shadow:0 10px 28px rgba(0,0,0,.28),0 0 20px rgba(46,204,113,.13)}
 .free-sub-compat{text-align:center;padding:14px 12px}
-.free-sub-app-row{display:flex;gap:10px;justify-content:center;margin-top:10px}
-.free-sub-app{flex:1;max-width:190px;display:flex;flex-direction:column;align-items:center;gap:5px;
-  padding:12px 8px 10px;border-radius:16px;color:var(--text);
+.free-sub-platform{margin-top:12px}
+.free-sub-platform+.free-sub-platform{border-top:1px solid var(--border);padding-top:12px}
+.free-sub-platform-head{display:flex;align-items:center;justify-content:center;gap:6px;
+  font-size:13px;font-weight:900;color:var(--text)}
+.free-sub-platform-head svg{width:15px;height:15px}
+.free-sub-app-row{display:flex;gap:10px;justify-content:center;margin-top:9px}
+.free-sub-app{flex:1;max-width:170px;display:flex;flex-direction:column;align-items:center;gap:4px;
+  padding:11px 8px 9px;border-radius:16px;color:var(--text);text-decoration:none;
   border:1px solid var(--border);background:rgba(255,255,255,.04)}
-.free-sub-app img{width:42px;height:42px;border-radius:11px;object-fit:cover;
+.free-sub-app:active{transform:scale(.97)}
+.free-sub-app img{width:38px;height:38px;border-radius:10px;object-fit:cover;
   box-shadow:0 6px 16px rgba(0,0,0,.35)}
-.free-sub-app b{font-size:14px}
-.free-sub-plats{display:flex;flex-wrap:wrap;gap:5px;justify-content:center}
-.free-sub-plat{display:inline-flex;align-items:center;gap:4px;padding:4px 9px;
-  border-radius:999px;font-size:11px;font-weight:800;text-decoration:none;
-  color:var(--text);border:1px solid var(--border);background:rgba(255,255,255,.06)}
-.free-sub-plat:active{transform:scale(.96)}
-.free-sub-plat svg{width:13px;height:13px}
+.free-sub-app b{font-size:13.5px}
+.free-sub-app small{font-size:11px;color:var(--muted)}
 .free-sub-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .free-sub-badge{font-size:11px;font-weight:900;color:#2ecc71;
   border:1px solid rgba(46,204,113,.5);background:rgba(46,204,113,.10);
