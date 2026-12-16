@@ -1641,7 +1641,7 @@ class HelperBot:
         await asyncio.wait_for(
             self.client.start(bot_token=HELPER_BOT_TOKEN), timeout=30)
         self._register()
-        me = await self.client.get_me()
+        me = await asyncio.wait_for(self.client.get_me(), timeout=15)
         print(f"🤖 ربات راهنما بالا آمد: @{getattr(me, 'username', '?')}")
         _main_username = (os.environ.get("MAIN_BOT_USERNAME", "")
                           .strip().lstrip("@") or "CiaNet_Self_bot")

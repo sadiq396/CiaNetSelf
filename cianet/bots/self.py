@@ -574,6 +574,7 @@ class SelfBot:
             flood_sleep_threshold=10,
             proxy=proxy_cfg,
         )
+        self._handlers_registered = False
         self._set_status("connecting")
 
         # باگ «اکانت ناگهان آنلاین می‌شود»: وقتی ردیاب روشن بود و اکانت باید
@@ -1113,6 +1114,9 @@ class SelfBot:
             self._api_calls_today = getattr(self, "_api_calls_today", 0) + 1
             return await asyncio.wait_for(self.client(request), timeout=timeout)
         except errors.FloodWaitError as e:
+            if _claimed:
+                from cianet.core import release_processed_message
+                release_processed_message(*_claimed)
             # v2.9.1: ثبت flood_until
             import time as _t
             self._flood_until = _t.time() + (e.seconds or 30) + FLOOD_RECOVER_GRACE
@@ -3019,16 +3023,20 @@ class SelfBot:
         # دستور/پیام ورودی فقط یک بار (ماندگار در DB) اجرا می‌شود.
         if args and is_stale_replay_event(args[0]):
             return
+        _claimed = None
         if name in ("cmd_h", "in_h") and args:
             _ev = args[0]
-            if not claim_processed_message(
-                    f"self:{self.tag}:{name}",
-                    getattr(_ev, "chat_id", None),
-                    getattr(_ev, "id", None)):
+            _claimed = (f"self:{self.tag}:{name}",
+                        getattr(_ev, "chat_id", None),
+                        getattr(_ev, "id", None))
+            if not claim_processed_message(*_claimed):
                 return
         try:
             await asyncio.wait_for(func(*args), timeout=90)
         except asyncio.TimeoutError:
+            if _claimed:
+                from cianet.core import release_processed_message
+                release_processed_message(*_claimed)
             print(f"⏱ [{self.tag}] هندلر {name} بیش از ۹۰ ثانیه طول کشید — لغو شد (بقیه‌ی اکانت سالم می‌ماند)")
         except asyncio.CancelledError:
             raise
@@ -3048,6 +3056,9 @@ class SelfBot:
                 # isinstance در helper ها واقعاً کار کنه.
                 await self._on_fatal_auth(str(e), exc=e)
                 return
+            if _claimed:
+                from cianet.core import release_processed_message
+                release_processed_message(*_claimed)
             print(f"⚠️ [{self.tag}] خطای کنترل‌نشده در هندلر {name}: {e}")
             if DEBUG:
                 import traceback
@@ -9174,6 +9185,8 @@ class SelfBot:
             self.client.session.close()
         except Exception as e:
             print(f"❌ [SESSION][{self.tag}][CLOSE] خطا هنگام بستن سشن: {type(e).__name__}: {str(e)[:120]}")
+        self._handlers_registered = False
+        self.client = None
         self._set_status("stopped")
 
 # ══════════════════════════════════════════════════════════
