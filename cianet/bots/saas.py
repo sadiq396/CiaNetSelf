@@ -527,9 +527,6 @@ class SaaSBot:
         # admin_panel از همان کلاینت مشترک استفاده می‌کند — ولی خودش دیگر
         # هندلر جداگانه ثبت نمی‌کند (فقط متدهایش مستقیماً فراخوانی می‌شوند)
         self.admin_panel.client = self.client
-        # هندلرها بلافاصله ثبت شوند؛ warmup نباید دکمه‌ها را ۴۵ ثانیه
-        # بعد از هر ری‌استارت مرده نگه دارد (2026-12-16).
-        self._register_handlers()
 
         # v2.12.12 (QA4-DEBUG/OWNER): pre-warm dialog cache برای جلوگیری از
         # hang در event.respond / event.edit. وقتی کاربر روی دکمه می‌زنه و
@@ -556,6 +553,8 @@ class SaaSBot:
         except Exception as _e:
             print(f"⚠️ [saas_bot] dialog cache warmup failed (continuing): "
                   f"{type(_e).__name__}: {_e}")
+
+        self._register_handlers()
 
         if self._expiry_task is None or self._expiry_task.done():
             self._expiry_task = asyncio.create_task(self._expiry_loop())

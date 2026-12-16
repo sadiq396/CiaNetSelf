@@ -232,15 +232,7 @@ def is_stale_replay_event(event, max_age_sec: float = REPLAY_GUARD_MAX_AGE_SEC,
     ts = _event_message_ts(event)
     if ts is None:
         return False
-    age = (now if now is not None else time.time()) - ts
-    if age > max_age_sec:
-        # هرگز بی‌صدا نینداز: اگر ساعت سرور جلو باشد همه‌ی پیام‌های
-        # تازه همین‌جا می‌میرند و لاگ تنها راه تشخیص است (2026-12-16).
-        print(f"⏭️ [replay-guard] رویداد قدیمی رد شد: سن={age:.0f}s "
-              f"(سقف {max_age_sec:.0f}s) — اگر پیام تازه بود، ساعت "
-              f"سرور را چک کن (date -u)")
-        return True
-    return False
+    return (now if now is not None else time.time()) - ts > max_age_sec
 
 def claim_processed_message(scope: str, chat_id, msg_id) -> bool:
     """دیده‌بان ماندگار: اولین بار True، تکرار (حتی بعد ری‌استارت) False.
@@ -268,19 +260,6 @@ def claim_processed_message(scope: str, chat_id, msg_id) -> bool:
             return cur.rowcount > 0
     except Exception:
         return True
-
-def release_processed_message(scope: str, chat_id, msg_id) -> None:
-    """claim ناموفق را آزاد می‌کند تا تلاش بعدی همان پیام ممکن شود."""
-    if chat_id is None or msg_id is None:
-        return
-    try:
-        with _bot_db(commit=True) as conn:
-            conn.execute(
-                "DELETE FROM processed_messages WHERE scope=? "
-                "AND chat_id=? AND msg_id=?",
-                (str(scope), int(chat_id), int(msg_id)))
-    except Exception:
-        pass
 
 def db_init_db():
     # کانکشنِ استارتاپ هم با بستنِ تضمین‌شده — اگر یکی از CREATEها
@@ -8394,13 +8373,8 @@ async def run_helper_bot_forever():
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            print(f"⚠️ [helper] قطع شد ({type(e).__name__}: {e}) — "
+            print(f"⚠️ [helper] قطع شد ({type(e).__name__}) — "
                   f"تلاش مجدد در {backoff} ثانیه")
-            try:
-                if bot.client:
-                    await bot.client.disconnect()
-            except Exception:
-                pass
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 300)
         finally:
@@ -8455,11 +8429,6 @@ async def run_saas_bot_forever(selfbot_module):
             if bot is not None:
                 try:
                     await bot._cancel_bg_tasks()
-                except Exception:
-                    pass
-                try:
-                    if getattr(bot, "client", None):
-                        await bot.client.disconnect()
                 except Exception:
                     pass
 
@@ -8906,7 +8875,7 @@ def cleanup_orphan_sessions() -> None:
             f"(مسیر: {CONFIG_FILE}). هیچ سشنی حذف نشد."
         )
         return
-    known = set(cfg.keys()) | {ADMIN_BOT_SESSION_NAME, HELPER_SESSION_NAME}
+    known = set(cfg.keys()) | {ADMIN_BOT_SESSION_NAME}
     now = time.time()
     removed = 0
     for fname in os.listdir(SESSIONS_DIR):
@@ -13204,8 +13173,9 @@ def _run_forever():
                 f"💥 main() کرش کرد (کرش پیاپی #{consecutive_crashes}): {e}\n"
                 f"🔁 تلاش مجدد کامل در {wait_time} ثانیه..."
             )
-            import traceback
-            traceback.print_exc()
+            if DEBUG:
+                import traceback
+                traceback.print_exc()
             time.sleep(wait_time)
 
 
