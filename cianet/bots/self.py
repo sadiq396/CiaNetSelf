@@ -5386,8 +5386,11 @@ class SelfBot:
         """ارسال خبر ویرایش/حذفِ ریپلای به کاربر، داخل همان گروه
         (مثل نسخه اول) — نقل‌قول برجسته، حذف خودکار بعد 120 ثانیه."""
         try:
+            from cianet.miniapp_api import markdown_to_blockquote_html
             sent = await self.client.send_message(
-                chat_id, text, parse_mode="md")
+                chat_id,
+                markdown_to_blockquote_html(text, expandable=False),
+                parse_mode="html")
         except Exception:
             return
         async def _cleanup():
@@ -5443,7 +5446,7 @@ class SelfBot:
             event.message, "reply_to_msg_id", None)
         _replied = self._msg_cache.get((event.chat_id, _reply_id)) \
             if _reply_id else None
-        _reply_to_me = self._reply_to_me(cached, _replied)
+        _reply_to_me = self._reply_to_me(cached, _replied) or _is_priv
         if not _reply_to_me:
             cached["text"] = new_text
             return
@@ -5687,7 +5690,7 @@ class SelfBot:
                              + (f" تایم‌دار {_ttl} ثانیه" if _ttl else "")
                              + "]")
             _lines.append("• " + _desc)
-            if e.get("reply_to_me") and not e.get("sender_is_bot"):
+            if not e.get("sender_is_bot"):
                 self._remember_deleted(e, chat_id)
                 self._tracker_log(
                     "deleted", chat_id, e.get("sender_id"), sender_name,
@@ -5695,9 +5698,9 @@ class SelfBot:
                     sender_username=e.get("sender_username") or "",
                     chat_title="چت خصوصی (پیوی)", reply_to_me=True)
         summary = "\n".join(_lines)
-        # ضدحذف هم همان قانون: فقط حذفِ ریپلای به پیام خود کاربر
-        # به پیوی ربات می‌رود؛ بقیه فقط در لاگ می‌مانند.
-        if not any(e.get("reply_to_me") for e in incoming):
+        # پیوی مثل نسخه اول: حذف پیام طرف مقابل خبر می‌شود؛
+        # گروه همچنان فقط ریپلای به پیام خود کاربر (ضداسپم).
+        if not incoming:
             return
         if not self._tracker_notify_budget():
             return

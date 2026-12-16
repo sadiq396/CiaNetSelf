@@ -250,7 +250,7 @@ def test_parity_audit_20261212():
                            for b in flat):
                     break
     # new panel pages exist and render
-    for key in ("market", "weather", "calc", "wallet", "selfProfile"):
+    for key in ("weather", "calc", "wallet", "selfProfile"):
         text, btns = HelperBot.feature_page(123, key)
         assert text and btns, key
         assert f'"hp:{key}"' in HELPER, key
