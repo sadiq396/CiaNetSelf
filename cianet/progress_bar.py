@@ -212,6 +212,10 @@ class AnimatedProgress:
                 pass
             self._task = None
 
+    async def stop(self):
+        """Silent stop (caller renders the real result right after)."""
+        await self._stop()
+
     async def finish(self, done_title):
         """Real success only: stop animating and show a full 100% bar."""
         await self._stop()

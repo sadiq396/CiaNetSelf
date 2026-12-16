@@ -232,6 +232,10 @@ def ensure_phase2_tables(db_path):
             conn.execute(
                 "ALTER TABLE secretary_settings"
                 " ADD COLUMN welcome_message TEXT NOT NULL DEFAULT ''")
+        if "enabled_until" not in _sec_cols:
+            conn.execute(
+                "ALTER TABLE secretary_settings"
+                " ADD COLUMN enabled_until REAL")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS group_settings ("
             "  chat_id INTEGER PRIMARY KEY,"
@@ -852,7 +856,7 @@ def match_auto_reply(db_path, user_id, text):
 
 def set_secretary_settings(db_path, user_id, enabled, work_start="09:00",
                            work_end="18:00", default_reply="",
-                           welcome_message=None):
+                           welcome_message=None, enabled_until='keep'):
     """تنظیمات منشی: ساعت کاری + متن خوش‌آمد + پاسخ خارج از ساعت کاری.
 
     welcome_message=None یعنی متن خوش‌آمد قبلی دست نخورد؛ رشته خالی
@@ -862,6 +866,11 @@ def set_secretary_settings(db_path, user_id, enabled, work_start="09:00",
         if not re.fullmatch(r"\d{2}:\d{2}", value or ""):
             raise ValueError("ساعت کاری باید به شکل HH:MM باشد (مثلاً 09:00).")
     ensure_phase2_tables(db_path)
+    if enabled_until == 'keep':
+        enabled_until = get_secretary_settings(
+            db_path, user_id).get("enabled_until")
+    if not enabled:
+        enabled_until = None
     if welcome_message is None:
         welcome_message = get_secretary_settings(
             db_path, user_id).get("welcome_message") or ""
@@ -869,15 +878,17 @@ def set_secretary_settings(db_path, user_id, enabled, work_start="09:00",
         conn.execute(
             "INSERT INTO secretary_settings"
             " (user_id, enabled, work_start, work_end, default_reply,"
-            "  welcome_message, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)"
+            "  welcome_message, enabled_until, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(user_id) DO UPDATE SET"
             " enabled = excluded.enabled, work_start = excluded.work_start,"
             " work_end = excluded.work_end, default_reply = excluded.default_reply,"
             " welcome_message = excluded.welcome_message,"
+            " enabled_until = excluded.enabled_until,"
             " updated_at = excluded.updated_at",
             (int(user_id), 1 if enabled else 0, work_start, work_end,
-             default_reply or "", welcome_message or "", _now_iso()),
+             default_reply or "", welcome_message or "", enabled_until,
+             _now_iso()),
         )
     return get_secretary_settings(db_path, user_id)
 
@@ -889,7 +900,8 @@ def get_secretary_settings(db_path, user_id):
         with _connect(db_path) as conn:
             row = conn.execute(
                 "SELECT user_id, enabled, work_start, work_end, default_reply,"
-                " welcome_message FROM secretary_settings WHERE user_id = ?",
+                " welcome_message, enabled_until FROM secretary_settings"
+                " WHERE user_id = ?",
                 (int(user_id),),
             ).fetchone()
     except Exception:
@@ -897,10 +909,47 @@ def get_secretary_settings(db_path, user_id):
     if not row:
         return {"user_id": int(user_id), "enabled": False,
                 "work_start": "09:00", "work_end": "18:00",
-                "default_reply": "", "welcome_message": ""}
+                "default_reply": "", "welcome_message": "",
+                "enabled_until": None, "remaining_seconds": None}
     d = _row_dict(row)
     d["enabled"] = bool(d.get("enabled"))
+    until = d.get("enabled_until")
+    if d["enabled"] and until and float(until) <= time.time():
+        # مدت ۱ تا ۱۲ ساعته تمام شد: خودش خاموش می‌شود (lazy auto-off)
+        try:
+            with _connect(db_path) as conn:
+                conn.execute(
+                    "UPDATE secretary_settings SET enabled=0,"
+                    " enabled_until=NULL WHERE user_id=?", (int(user_id),))
+        except Exception:
+            pass
+        d["enabled"] = False
+        d["enabled_until"] = None
+        until = None
+    d["remaining_seconds"] = (
+        max(0, int(float(until) - time.time()))
+        if d["enabled"] and until else None)
     return d
+
+
+def set_secretary_duration(db_path, user_id, hours):
+    """منشی ۱ تا ۱۲ ساعت روشن بماند، بعد خودش خاموش شود.
+    hours=0/None یعنی بدون محدودیت (رفتار قبلی: خارج ساعت کاری)."""
+    cur = get_secretary_settings(db_path, user_id)
+    if hours in (None, 0, "0"):
+        return set_secretary_settings(
+            db_path, user_id, True, cur["work_start"], cur["work_end"],
+            cur.get("default_reply") or "",
+            welcome_message=cur.get("welcome_message") or "",
+            enabled_until=None)
+    h = int(hours)
+    if h < 1 or h > 12:
+        raise ValueError("مدت منشی باید بین 1 تا 12 ساعت باشد.")
+    return set_secretary_settings(
+        db_path, user_id, True, cur["work_start"], cur["work_end"],
+        cur.get("default_reply") or "",
+        welcome_message=cur.get("welcome_message") or "",
+        enabled_until=time.time() + h * 3600)
 
 
 def _in_work_hours(start, end, now_hhmm=None):
@@ -917,7 +966,8 @@ def secretary_reply(db_path, user_id, text, sender_name=None):
     settings = get_secretary_settings(db_path, user_id)
     if not settings.get("enabled"):
         return None
-    if _in_work_hours(settings["work_start"], settings["work_end"]):
+    if not settings.get("enabled_until") and _in_work_hours(
+            settings["work_start"], settings["work_end"]):
         return None
     reply = match_auto_reply(db_path, user_id, text)
     if reply is None:
@@ -2347,6 +2397,19 @@ def dispatch_phase2_command(db_path, user_id, text):
                         "welcome_message": cur.get("welcome_message") or ""}
                 vals.update(kw)
                 return set_secretary_settings(db_path, user_id, **vals)
+            _dur = re.fullmatch(
+                r"(?:مدت\s+|روشن\s+)([0-9۰-۹]{1,2})\s*(?:ساعت)?", rest)
+            if _dur:
+                _h = int(_dur.group(1).translate(
+                    str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")))
+                if not 1 <= _h <= 12:
+                    return "ℹ️ مدت منشی باید بین 1 تا 12 ساعت باشد. مثال: .منشی مدت 3"
+                set_secretary_duration(db_path, user_id, _h)
+                return (f"📋 منشی خودکار {_h} ساعت روشن شد؛ "
+                        "بعدش خودش خاموش می‌شود.")
+            if rest in ("بدون محدودیت", "مدت 0", "مدت صفر"):
+                set_secretary_duration(db_path, user_id, 0)
+                return "📋 منشی خودکار بدون محدودیت روشن شد (خارج ساعت کاری)."
             if rest in ("روشن", "on", "فعال"):
                 _save(enabled=True)
                 return "📋 منشی خودکار روشن شد."
@@ -2384,7 +2447,8 @@ def dispatch_phase2_command(db_path, user_id, text):
                 "`.منشی روشن` · `.منشی خاموش`\n"
                 "`.منشی خوش‌آمد سلام {name} عزیز` · `.منشی خوش‌آمد حذف`\n"
                 "`.منشی متن الان نیستم، برمی‌گردم` · `.منشی متن حذف`\n"
-                "`.منشی ساعت 09:00 18:00`")
+                "`.منشی ساعت 09:00 18:00` · `.منشی مدت 3` (1 تا 12 ساعت، "
+                "بعد خودش خاموش می‌شود)")
 
         # .یادآور <دقیقه> متن / .یادآور لیست
         if body == "یادآور" or body.startswith("یادآور "):

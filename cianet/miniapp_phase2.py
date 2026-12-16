@@ -809,7 +809,9 @@ def secretary_get(db_path, user_id, body):
                     "work_start": d.get("work_start") or "09:00",
                     "work_end": d.get("work_end") or "18:00",
                     "away_message": d.get("default_reply") or "",
-                    "welcome_message": d.get("welcome_message") or ""})
+                    "welcome_message": d.get("welcome_message") or "",
+                    "enabled_until": d.get("enabled_until"),
+                    "remaining_seconds": d.get("remaining_seconds")})
     row = _one(db_path, "SELECT * FROM p2_secretary WHERE user_id = ?",
                (user_id,))
     if row:
@@ -840,6 +842,15 @@ def secretary_set(db_path, user_id, body):
             kwargs={"welcome_message": welcome})
         if delegated and delegated[0] == "error":
             raise ValueError(str(delegated[1]))
+        if "duration_hours" in body and body.get("duration_hours") is not None:
+            _h = body.get("duration_hours")
+            if not isinstance(_h, int) or not 0 <= _h <= 12:
+                raise ValueError("مدت منشی باید بین 1 تا 12 ساعت باشد")
+            delegated = _delegate(
+                "set_secretary_duration", args=(db_path, user_id, _h))
+            if delegated and delegated[0] == "error":
+                raise ValueError(str(delegated[1]))
+            enabled = True
     with _connect(db_path) as conn:
         conn.execute(
             "INSERT INTO p2_secretary (user_id, enabled, welcome_message,"

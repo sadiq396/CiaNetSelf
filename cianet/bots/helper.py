@@ -345,6 +345,16 @@ class HelperBot:
         return HELPER_HOME_EN
 
     @staticmethod
+    async def _qedit(event, text, buttons=None):
+        """پیام ربات فقط نقل‌قول برجسته (expandable) — خواسته کاربر:
+        نه اسپویلر، نه کج، نه تکی؛ فقط نقل‌قول برجسته خفن."""
+        from cianet.miniapp_api import markdown_to_blockquote_html as _bq
+        body = str(text or "")
+        if "<blockquote" not in body:
+            body = _bq(body, expandable=True)
+        return await event.edit(body, buttons=buttons, parse_mode="html")
+
+    @staticmethod
     def _caption_html(caption: str) -> str:
         text = str(caption or "")
         if "<blockquote>" in text or "<i>" in text:
@@ -513,6 +523,9 @@ class HelperBot:
         # «کانفینگ رایگان» داخل ابزارها نیست: ردیف جدا و تمام‌عرض در
         # پنل اصلی، زیر ردیف بازی‌ها/پروفایل (ابزارها|راهنما،
         # تبچی|فال حافظ، تیک|سکوت، بازی‌ها|پروفایل، کانفینگ رایگان).
+        items.append(UI.go(
+            "🎟️ تیکت و پشتیبانی" if lang == "fa"
+            else "🎟️ Tickets & support", "hp:tickets"))
         free_sub_btn = UI.go(
             "🌐 کانفینگ رایگان" if lang == "fa" else "🌐 Free config",
             f"hfreesub:{lang}")
@@ -595,13 +608,10 @@ class HelperBot:
             ("🪪 کارت اطلاعات کاربر", "🪪 Profile card", "hp:profileCard"),
             ("🖼️ تبدیل عکس", "🖼️ Convert photo", "hp:convertPhoto"),
             ("🔁 تبچی", "🔁 Tabchi", "hp:tabchi"),
-            ("🎟️ تیکت و پشتیبانی", "🎟️ Tickets & support", "hp:tickets"),
             ("⚡ تیک، سکوت و محافظت ورود", "⚡ Auto-read, silence & login guard",
              "hf:sf"),
-            ("💰 بازار و قیمت ارز", "💰 Market & crypto prices",
-             "hp:market"),
             ("🌦️ آب‌وهوا", "🌦️ Weather", "hp:weather"),
-            ("🧮 ماشین‌حساب و مبدل ارز", "🧮 Calculator & converter",
+            ("🧮 ماشین‌حساب", "🧮 Calculator",
              "hp:calc"),
             ("👛 کیف پول، خرید و کد هدیه", "👛 Wallet, buy & redeem",
              "hp:wallet"),
@@ -673,9 +683,9 @@ class HelperBot:
         "weather": ("🌦️ **آب‌وهوا**",
                     "آب‌وهوای شهر با آیکون وضعیت (ابری، باران، برف، باد و…) و پیش‌بینی در مینی‌اپ ← ابزارها ← آب‌وهوا؛ جستجوی شهر و لوکیشن هم دارد.",
                     ".آب و هوا کابل", None),
-        "calc": ("🧮 **ماشین‌حساب و مبدل ارز**",
-                 "ماشین‌حساب آیفونی با تاریخچه (ضرب با ×) و مبدل کامل دلار↔افغانی↔تومان↔کریپتو در مینی‌اپ ← ابزارها است.",
-                 ".تبدیل 100 دلار به افغانی", None),
+        "calc": ("🧮 **ماشین‌حساب**",
+                 "با دکمه‌های زیر حساب کن.",
+                 ".ماشین حساب", None),
         "wallet": ("👛 **کیف پول، خرید و کد هدیه**",
                    "خرید اشتراک فقط با تتر (USDT) روی TRC20/BEP20/TON است؛ کارت‌به‌کارت و درگاه ریالی وجود ندارد. "
                    "خرید از مینی‌اپ ← کیف پول یا ربات اصلی؛ کد هدیه با `.ردیم کد` فعال می‌شود و کدهای تازه در زنگوله‌ی مینی‌اپ می‌آیند.",
@@ -1136,7 +1146,8 @@ class HelperBot:
     @staticmethod
     def tracker_page(user_id):
         from cianet import miniapp_api as _api
-        enabled = bool(_api.get_tracker_enabled(DB_PATH, user_id))
+        _te = _api.get_tracker_enabled(DB_PATH, user_id)
+        enabled = True if _te is None else bool(_te)
         log = _api.list_tracker_log(DB_PATH, user_id, limit=5)
         lines = ["🕵️ **ضد حذف و ادیت پیوی**\n",
                  f"وضعیت: **{'🟢 روشن' if enabled else '⚪ خاموش'}**",
@@ -1465,6 +1476,92 @@ class HelperBot:
         rows.extend(HelperBot.back_buttons("fa"))
         return "\n".join(lines), rows
 
+
+    _calc_state = {}
+
+    @staticmethod
+    def _calc_eval(expr):
+        """ارزیابی امن عبارت ماشین‌حساب (فقط عدد و + - × ÷ % پرانتز)."""
+        import ast as _ast
+        src = (expr or "").replace("×", "*").replace("÷", "/") \
+            .replace("−", "-").replace("%", "/100")
+        if not src.strip() or len(src) > 80:
+            raise ValueError("empty")
+        tree = _ast.parse(src, mode="eval")
+        def _ev(node):
+            if isinstance(node, _ast.Expression):
+                return _ev(node.body)
+            if isinstance(node, _ast.Constant) and isinstance(
+                    node.value, (int, float)):
+                return float(node.value)
+            if isinstance(node, _ast.UnaryOp) and isinstance(
+                    node.op, (_ast.UAdd, _ast.USub)):
+                v = _ev(node.operand)
+                return v if isinstance(node.op, _ast.UAdd) else -v
+            if isinstance(node, _ast.BinOp) and isinstance(
+                    node.op, (_ast.Add, _ast.Sub, _ast.Mult, _ast.Div)):
+                a, b = _ev(node.left), _ev(node.right)
+                if isinstance(node.op, _ast.Add):
+                    return a + b
+                if isinstance(node.op, _ast.Sub):
+                    return a - b
+                if isinstance(node.op, _ast.Mult):
+                    return a * b
+                return a / b
+            raise ValueError("bad")
+        return _ev(tree)
+
+    @staticmethod
+    def calculator_page(user_id):
+        """ماشین‌حساب دکمه‌ای پنل — خود ماشین‌حساب، نه متن مبدل ارز."""
+        expr = HelperBot._calc_state.get(int(user_id), "")
+        display = expr or "0"
+        result_line = ""
+        if expr:
+            try:
+                val = HelperBot._calc_eval(expr)
+                result_line = "\n= " + (
+                    f"{val:,.10g}")
+            except Exception:
+                result_line = ""
+        text = ("🧮 **ماشین‌حساب**\n\n"
+                f"`{display}`{result_line}")
+        def _b(label, key):
+            return UI.go(label, f"hcalc:{key}")
+        rows = [
+            [_b("C", "C"), _b("⌫", "back"), _b("%", "%"), _b("÷", "div")],
+            [_b("7", "7"), _b("8", "8"), _b("9", "9"), _b("×", "mul")],
+            [_b("4", "4"), _b("5", "5"), _b("6", "6"), _b("−", "sub")],
+            [_b("1", "1"), _b("2", "2"), _b("3", "3"), _b("+", "add")],
+            [_b("0", "0"), _b(".", "dot"), _b("=", "eq")],
+            [UI.go("⬅️ ابزارها", "hb:fa:tools"),
+             UI.danger("بستن پنل", "hclose")],
+        ]
+        return text, rows
+
+    @staticmethod
+    def calc_press(user_id, key):
+        uid = int(user_id)
+        expr = HelperBot._calc_state.get(uid, "")
+        _map = {"div": "÷", "mul": "×", "sub": "−", "add": "+",
+                "dot": "."}
+        if key == "C":
+            expr = ""
+        elif key == "back":
+            expr = expr[:-1]
+        elif key == "eq":
+            try:
+                val = HelperBot._calc_eval(expr)
+                expr = f"{val:.10g}"
+            except Exception:
+                expr = ""
+        elif key in _map:
+            expr = (expr + _map[key])[:80]
+        elif key.isdigit() or key == "%":
+            expr = (expr + key)[:80]
+        HelperBot._calc_state[uid] = expr
+        return HelperBot.calculator_page(uid)
+
     @staticmethod
     def secretary_page(user_id):
         from cianet import phase2 as _p2
@@ -1472,19 +1569,30 @@ class HelperBot:
         lines = ["📋 **منشی خودکار**\n",
                  f"وضعیت: **{'🟢 روشن' if cur['enabled'] else '⚪ خاموش'}**",
                  f"ساعت کاری: {cur['work_start']} تا {cur['work_end']}",
+                 ("⏱ مدت: " + (
+                     f"{max(1, round(cur['remaining_seconds'] / 3600))} ساعت دیگر خودش خاموش می‌شود"
+                     if cur.get("remaining_seconds") else
+                     "بدون محدودیت (خارج ساعت کاری)")),
                  "خارج از ساعت کاری، اول متن خوش‌آمد و بعد متن پاسخ "
                  "تو ارسال می‌شود. {name} یعنی نام فرستنده.",
                  f"\nمتن خوش‌آمد: «{cur.get('welcome_message') or '—'}»",
                  f"متن پاسخ: «{cur.get('default_reply') or '—'}»",
                  "\nدستور: `.منشی خوش‌آمد متن` · `.منشی متن پاسخ` · "
-                 "`.منشی روشن`"]
+                 "`.منشی روشن` · `.منشی مدت 3` (1 تا 12 ساعت)"]
         rows = [[UI.toggle(
             "🟢 منشی خودکار — روشن" if cur["enabled"]
             else "⚪ منشی خودکار — خاموش", cur["enabled"], "hf:sec:tgl")],
             [UI.confirm("✏️ متن خوش‌آمد", "hf:sec:welcome"),
              UI.confirm("✏️ متن پاسخ", "hf:sec:away")],
             [UI.danger("🗑 حذف متن خوش‌آمد", "hf:sec:delwelcome"),
-             UI.danger("🗑 حذف متن پاسخ", "hf:sec:delaway")]]
+             UI.danger("🗑 حذف متن پاسخ", "hf:sec:delaway")],
+            [UI.confirm(f"{h} ساعت", f"hf:sec:dur:{h}")
+             for h in (1, 2, 3, 4)],
+            [UI.confirm(f"{h} ساعت", f"hf:sec:dur:{h}")
+             for h in (5, 6, 7, 8)],
+            [UI.confirm(f"{h} ساعت", f"hf:sec:dur:{h}")
+             for h in (9, 10, 11, 12)],
+            [UI.go("♾ بدون محدودیت", "hf:sec:dur:0")]]
         rows.extend(HelperBot.back_buttons("fa"))
         return "\n".join(lines), rows
 
@@ -2116,7 +2224,7 @@ class HelperBot:
                 elif data.startswith("hfmt:"):
                     lang = data.split(":", 1)[1]
                     _txt, _btns = self.format_page(event.sender_id, lang)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data.startswith("hfmtset:"):
                     from cianet import miniapp_api as _api
                     _parts = data.split(":")
@@ -2132,7 +2240,7 @@ class HelperBot:
                         _new_mode = _api.toggle_format_mode(
                             DB_PATH, event.sender_id, _want)
                     _txt, _btns = self.format_page(event.sender_id, _lang)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                     try:
                         await event.answer(
                             ("قالب روشن شد — در همه چت‌ها اعمال می‌شود"
@@ -2144,7 +2252,7 @@ class HelperBot:
                         pass
                 elif data == "hcopy":
                     _txt, _btns = self.copy_page(event.sender_id)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data == "hcopyok":
                     from cianet import miniapp_api as _api
                     _pend = self._pending.pop(event.sender_id, None)
@@ -2171,7 +2279,7 @@ class HelperBot:
                     self._pending[event.sender_id] = (
                         "delete_my_input", None, _t.time())
                     _txt, _btns = self.delete_my_page(event.sender_id)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data == "hdelmyok":
                     from cianet import miniapp_api as _api
                     _pend = self._pending.pop(event.sender_id, None)
@@ -2202,7 +2310,7 @@ class HelperBot:
                 elif data == "hcleanup":
                     _txt, _btns = self.deleted_cleanup_page(
                         event.sender_id)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data == "hcleanupscan":
                     from cianet import miniapp_api as _api
                     _api.enqueue_cleanup_request(
@@ -2235,7 +2343,7 @@ class HelperBot:
                     _kind = data.split(":", 1)[1]
                     _txt, _btns = self.inactive_cleanup_page(
                         event.sender_id, _kind)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data.startswith("hinactscan:"):
                     from cianet import miniapp_api as _api
                     _parts = data.split(":")
@@ -2272,18 +2380,19 @@ class HelperBot:
                             buttons=self.back_buttons("fa"))
                 elif data == "htracker":
                     _txt, _btns = self.tracker_page(event.sender_id)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data == "htrackerset":
                     from cianet import miniapp_api as _api
-                    _cur = bool(_api.get_tracker_enabled(
-                        DB_PATH, event.sender_id))
+                    _cur_v = _api.get_tracker_enabled(
+                        DB_PATH, event.sender_id)
+                    _cur = True if _cur_v is None else bool(_cur_v)
                     _api.set_tracker_enabled(
                         DB_PATH, event.sender_id, not _cur)
                     _txt, _btns = self.tracker_page(event.sender_id)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data == "hpresence":
                     _txt, _btns = self.presence_page(event.sender_id)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data.startswith("hpresenceset:"):
                     from cianet import miniapp_api as _api
                     _want = data.split(":", 1)[1]
@@ -2295,10 +2404,10 @@ class HelperBot:
                         DB_PATH, event.sender_id,
                         "normal" if _cur == _want else _want)
                     _txt, _btns = self.presence_page(event.sender_id)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data == "hconn":
                     _txt, _btns = self.connection_page(event.sender_id)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data.startswith("hconnset:"):
                     from cianet import miniapp_api as _api
                     _want = data.split(":", 1)[1]
@@ -2315,10 +2424,10 @@ class HelperBot:
                         _txt += ("\n\n⚠️ حالت غیررسمی ثبت شد. اگر سشن "
                                  "سلف قبلاً با حالت رسمی قطع شده، فقط "
                                  "با لاگین مجدد با شماره وصل می‌شود.")
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data == "htranslate":
                     _txt, _btns = self.translate_page(event.sender_id)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data.startswith("htranslateset:"):
                     from cianet import miniapp_api as _api
                     _arg = data.split(":", 1)[1]
@@ -2336,13 +2445,13 @@ class HelperBot:
                         except ValueError:
                             pass
                     _txt, _btns = self.translate_page(event.sender_id)
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data.startswith("hrt:"):
                     _kind = data.split(":", 1)[1]
                     if _kind in ("enemy", "friend"):
                         _txt, _btns = self.reply_texts_page(
                             event.sender_id, _kind)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                 elif data.startswith("hrtadd:"):
                     import time as _t
                     _kind = data.split(":", 1)[1]
@@ -2374,7 +2483,7 @@ class HelperBot:
                             text_id=int(_parts[2]))
                         _txt, _btns = self.reply_texts_page(
                             event.sender_id, _parts[1])
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                 elif data.startswith("hf:"):
                     # شش قابلیت تازه — صفحه‌ها و عمل‌های پنل
                     from cianet import user_features as _uf
@@ -2396,10 +2505,10 @@ class HelperBot:
                     _arg = _parts[3] if len(_parts) > 3 else ""
                     if _feat in _pages and not _act:
                         _txt, _btns = _pages[_feat](_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                     elif _feat == "ck" and _act == "fonts":
                         _txt, _btns = self.clock_fonts_page(_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                     elif _feat == "ck" and _act in ("tgl", "base", "hour", "font"):
                         from cianet import core as _core
                         _tag = self._self_feature_tag(_uid)
@@ -2421,7 +2530,7 @@ class HelperBot:
                         _txt, _btns = (self.clock_fonts_page(_uid)
                                        if _act == "font"
                                        else self.clock_page(_uid))
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                     elif _feat == "sf" and _act in ("offok", "offcancel"):
                         # تایید/لغو خاموش‌کردن سلف از پنل
                         if _act == "offok":
@@ -2430,7 +2539,7 @@ class HelperBot:
                             if _tag:
                                 _core.set_state(_tag, "enabled", False)
                         _txt, _btns = self.self_features_page(_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                     elif _feat == "sf" and _act == "tgl" and _arg in (
                             "auto_read_pv", "auto_read_group",
                             "auto_read_channel", "silence_all",
@@ -2457,12 +2566,12 @@ class HelperBot:
                                     _tag, _arg,
                                     not bool(_st.get(_arg, False)))
                             _txt, _btns = self.self_features_page(_uid)
-                            await event.edit(_txt, buttons=_btns)
+                            await self._qedit(event, _txt, _btns)
                     elif _feat == "kw" and _act == "tgl":
                         _cur = _uf.kw_get_settings(DB_PATH, _uid)["enabled"]
                         _uf.kw_set_enabled(DB_PATH, _uid, not _cur)
                         _txt, _btns = self.kw_reply_page(_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                     elif _feat == "kw" and _act == "add":
                         self._pending[_uid] = ("hf_kw", None, _t.time())
                         await event.edit(
@@ -2473,7 +2582,7 @@ class HelperBot:
                         _uf.kw_delete_rule(DB_PATH, _uid,
                                            rule_id=int(_arg))
                         _txt, _btns = self.kw_reply_page(_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                     elif _feat == "kw" and _act == "act" and _arg.isdigit():
                         _rules = {r["id"]: r for r in
                                   _uf.kw_list_rules(DB_PATH, _uid)}
@@ -2483,7 +2592,7 @@ class HelperBot:
                                 DB_PATH, _uid, int(_arg),
                                 not _rule["is_active"])
                         _txt, _btns = self.kw_reply_page(_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                     elif _feat == "sc" and _act == "add":
                         self._pending[_uid] = ("hf_sc", None, _t.time())
                         await event.edit(
@@ -2495,7 +2604,7 @@ class HelperBot:
                             and _arg.isdigit():
                         _uf.schedule_cancel(DB_PATH, _uid, int(_arg))
                         _txt, _btns = self.scheduled_page(_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                     elif _feat == "st" and _act in ("add", "addprofile"):
                         _profile = _act == "addprofile"
                         self._pending[_uid] = (
@@ -2532,7 +2641,7 @@ class HelperBot:
                         _uf.backup_set_settings(DB_PATH, _uid,
                                                 enabled=not _cur)
                         _txt, _btns = self.backup_page(_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                     elif _feat == "bk" and _act == "now":
                         _item = _uf.create_settings_backup(
                             DB_PATH, _uid, kind="manual")
@@ -2567,7 +2676,7 @@ class HelperBot:
                         _uf.offline_set_settings(DB_PATH, _uid,
                                                  enabled=not _cur)
                         _txt, _btns = self.offline_page(_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                     elif _feat == "of" and _act == "add":
                         self._pending[_uid] = ("hf_of", None, _t.time())
                         await event.edit(
@@ -2594,7 +2703,14 @@ class HelperBot:
                         from cianet import phase2 as _p2
                         _p2.clear_afk(DB_PATH, _uid)
                         _txt, _btns = self.offline_page(_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
+                    elif _feat == "sec" and _act == "dur" \
+                            and _arg.isdigit() and int(_arg) <= 12:
+                        from cianet import phase2 as _p2
+                        _p2.set_secretary_duration(
+                            DB_PATH, _uid, int(_arg))
+                        _txt, _btns = self.secretary_page(_uid)
+                        await self._qedit(event, _txt, _btns)
                     elif _feat == "sec" and _act in ("tgl", "welcome",
                                                      "away", "delwelcome",
                                                      "delaway"):
@@ -2618,21 +2734,28 @@ class HelperBot:
                                 _cur["work_end"], _away,
                                 welcome_message=_wel)
                             _txt, _btns = self.secretary_page(_uid)
-                            await event.edit(_txt, buttons=_btns)
+                            await self._qedit(event, _txt, _btns)
                     elif _feat == "of" and _act == "del" and _arg.isdigit():
                         _uf.offline_delete_text(DB_PATH, _uid,
                                                 text_id=int(_arg))
                         _txt, _btns = self.offline_page(_uid)
-                        await event.edit(_txt, buttons=_btns)
+                        await self._qedit(event, _txt, _btns)
                     else:
                         await event.answer(
                             "این دکمه قدیمی شده است؛ .پنل را دوباره بزن.",
                             alert=True)
 
+                elif data == "hp:calc":
+                    _txt, _btns = self.calculator_page(event.sender_id)
+                    await self._qedit(event, _txt, _btns)
+                elif data.startswith("hcalc:"):
+                    _txt, _btns = self.calc_press(
+                        event.sender_id, data.split(":", 1)[1])
+                    await self._qedit(event, _txt, _btns)
                 elif data.startswith("hp:"):
                     _txt, _btns = self.feature_page(
                         event.sender_id, data.split(":", 1)[1])
-                    await event.edit(_txt, buttons=_btns)
+                    await self._qedit(event, _txt, _btns)
                 elif data.startswith("hpadd:"):
                     import time as _t
                     _key = data.split(":", 1)[1]

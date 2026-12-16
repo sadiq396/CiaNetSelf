@@ -2956,16 +2956,36 @@
         esc(sec.work_start || '09:00') + '"></div>' +
         '<div class="field"><label>پایان ساعت کاری</label><input class="input" id="secEnd" type="time" value="' +
         esc(sec.work_end || '18:00') + '"></div>' +
+        '<div class="field"><label>مدت روشن ماندن منشی (1 تا 12 ساعت، بعد خودش خاموش می‌شود)</label>' +
+        '<div class="chips" id="secDur">' +
+        [1,2,3,4,5,6,7,8,9,10,11,12].map(function (h) {
+          return '<button class="chip" type="button" data-h="' + h + '">' + h + ' ساعت</button>';
+        }).join('') +
+        '<button class="chip" type="button" data-h="0">بدون محدودیت</button></div>' +
+        (sec.remaining_seconds ? '<p class="muted">⏱ حدود ' + Math.max(1, Math.round(sec.remaining_seconds / 3600)) + ' ساعت دیگر خودش خاموش می‌شود.</p>' : '') +
+        '</div>' +
         '<button class="btn primary block" type="button" id="secSave">ذخیره منشی</button>' +
         '<button class="btn danger block" type="button" id="secClear">حذف متن‌های منشی</button>';
       wireBack();
+      var secDur = null;
+      Array.prototype.forEach.call(document.querySelectorAll('#secDur .chip'), function (c) {
+        c.addEventListener('click', function () {
+          secDur = parseInt(c.getAttribute('data-h'), 10);
+          Array.prototype.forEach.call(document.querySelectorAll('#secDur .chip'), function (x) { x.classList.remove('active'); });
+          c.classList.add('active');
+          $('secOn').checked = true;
+        });
+      });
       function save(welcome, away) {
-        postForm('/api/miniapp/p2/secretary', {
+        var body = {
           enabled: $('secOn').checked,
           welcome_message: welcome, away_message: away,
           work_start: $('secStart').value || '09:00',
           work_end: $('secEnd').value || '18:00'
-        }, 'منشی ذخیره شد', function () { PAGES.secretary(); });
+        };
+        if (secDur !== null) body.duration_hours = secDur;
+        postForm('/api/miniapp/p2/secretary', body,
+          'منشی ذخیره شد', function () { PAGES.secretary(); });
       }
       $('secSave').addEventListener('click', function () {
         save($('secWelcome').value.trim(), $('secAway').value.trim());

@@ -42,7 +42,8 @@ import time
 from datetime import timezone
 
 from cianet.progress_bar import (
-    ProgressThrottle, format_bytes_mb, percent_of, progress_bar,
+    AnimatedProgress, ProgressThrottle, format_bytes_mb, percent_of,
+    progress_bar,
     progress_text,
 )
 
@@ -235,7 +236,7 @@ class SelfBot:
         self._BAN_WINDOW_SEC = 30 * 24 * 3600  # 30 days
 
         self.enemies: dict = {}
-        self.tracker_enabled = False
+        self.tracker_enabled = True
         # وضعیت مشترک ردیاب (مینی‌اپ/پنل/دستور) در DB است؛ این مهر زمانی
         # کشِ خواندن آن است تا به‌ازای هر پیام DB خوانده نشود.
         self._tracker_sync_at = 0.0
@@ -1442,8 +1443,10 @@ class SelfBot:
             from cianet import miniapp_api as _ma
             shared = _ma.get_tracker_enabled(_db, owner)
             if shared is None:
-                if self.tracker_enabled:
-                    _ma.set_tracker_enabled(_db, owner, True)
+                # نصب تازه (مثل ویندوز): ردیاب مثل نسخه اول پیش‌فرض روشن
+                # است؛ خاموش‌کردن صریح کاربر در DB می‌ماند و محترم است.
+                self.tracker_enabled = True
+                _ma.set_tracker_enabled(_db, owner, True)
                 return self.tracker_enabled
             if shared != self.tracker_enabled:
                 self.tracker_enabled = shared
@@ -2427,6 +2430,15 @@ class SelfBot:
             pass
 
     @staticmethod
+    @staticmethod
+    def _wait_progress(event, title):
+        """نوار پیشرفت 0 تا 100 برای انتظارهای شبکه‌ای (قیمت و…):
+        کم‌کم تا 90 پر می‌شود، با رسیدن نتیجه 100 و با خطا ❌."""
+        async def _edit(text):
+            await event.edit(text)
+        return AnimatedProgress(
+            _edit, title, cap=90, interval=0.9, tau=2.5).start()
+
     def _media_progress_callback(edit, title):
         """Telethon progress_callback(current, total) -> نوار ▰▱ زنده.
 
@@ -2888,6 +2900,23 @@ class SelfBot:
                     except Exception:
                         media_bytes = None
 
+            _reply_to_me = bool(
+                getattr(message, "reply_to_msg_id", None)
+                and (self._msg_cache.get(
+                    (chat_id, message.reply_to_msg_id)) or {}).get("out"))
+            if getattr(message, "reply_to_msg_id", None) \
+                    and not _reply_to_me and not message.out:
+                # پیام خود کاربر در کش نیست (ری‌استارت/نصب تازه):
+                # خود پیام ریپلای‌شده را از تلگرام بگیر تا ردیاب کار کند.
+                try:
+                    _replied_msg = await message.get_reply_message()
+                except Exception:
+                    _replied_msg = None
+                if _replied_msg is not None and (
+                        getattr(_replied_msg, "out", False)
+                        or getattr(_replied_msg, "sender_id", None)
+                        == self.my_id):
+                    _reply_to_me = True
             # جایگزینیِ یک کلیدِ موجود (ادیتِ همان پیام) نباید بایت‌ها را
             # دوبار بشمارد — سهمِ قبلی اول کم می‌شود.
             self._forget_msg_bytes(key)
@@ -2910,12 +2939,7 @@ class SelfBot:
                 "is_private": _is_priv,
                 "reply_to_msg_id": getattr(
                     message, "reply_to_msg_id", None),
-                # ریپلای به پیام خود کاربر؟ از کش همان چت معلوم می‌شود
-                "reply_to_me": bool(
-                    getattr(message, "reply_to_msg_id", None)
-                    and (self._msg_cache.get(
-                        (chat_id, message.reply_to_msg_id)) or {}
-                    ).get("out")),
+                "reply_to_me": _reply_to_me,
             }
             if media_bytes:
                 self._media_bytes += len(media_bytes)
@@ -5028,6 +5052,29 @@ class SelfBot:
                                 ((_fwe2.seconds or 30) + 2)
                         except Exception:
                             pass
+                    if not _p2_replied and not _auto_replied:
+                        # منشی خودکار واقعاً وصل شد (قبلاً صدا زده نمی‌شد):
+                        # مدت‌دار ۱ تا ۱۲ ساعت همیشه، بدون مدت فقط خارج
+                        # ساعت کاری. ضداسپم همان شمارش آفلاین نیست؛ هر
+                        # فرستنده حداکثر یک پاسخ منشی در ساعت می‌گیرد.
+                        _sec = _p2m.secretary_reply(
+                            _p2_db2, _owner_uid, event.raw_text or "",
+                            sender_name=getattr(_sender, "first_name", None))
+                        _sec_hist = getattr(self, "_secretary_hist", None)
+                        if _sec_hist is None:
+                            _sec_hist = self._secretary_hist = {}
+                        if _sec and time.time() - _sec_hist.get(sid, 0) >= 3600:
+                            try:
+                                self._note_auto_sent(event.chat_id, _sec)
+                                await event.reply(_sec)
+                                _sec_hist[sid] = time.time()
+                                _p2_replied = True
+                                _auto_replied = True
+                            except errors.FloodWaitError as _fwe3:
+                                self._flood_until = time.time() + \
+                                    ((_fwe3.seconds or 30) + 2)
+                            except Exception:
+                                pass
             except Exception:
                 pass
 
@@ -7046,7 +7093,7 @@ class SelfBot:
             if _tool_cmd.startswith(("تبدیل ", "مبدل ")) and \
                     text not in ("تبدیل به دایره", "تبدیل به استیکر",
                                  "تبدیل به گیف"):
-                await event.edit("⏳ دریافت نرخ ارز...")
+                _prog = self._wait_progress(event, "⏳ دریافت نرخ ارز…")
                 _aliases = {
                     "دلار": "USD", "usd": "USD", "افغانی": "AFN",
                     "afn": "AFN", "تومان": "IRT", "irt": "IRT",
@@ -7063,6 +7110,7 @@ class SelfBot:
                 _m = re.match(
                     r"^([\d.]+)\s+(.+?)\s+به\s+(.+)$", _body)
                 if not _m:
+                    await _prog.stop()
                     await event.edit(
                         "ℹ️ مثال مبدل ارز:\n"
                         ".تبدیل 100 دلار به افغانی\n"
@@ -7073,8 +7121,8 @@ class SelfBot:
                 _from = _aliases.get(_m.group(2).strip().lower())
                 _to = _aliases.get(_m.group(3).strip().lower())
                 if not _from or not _to:
-                    await event.edit(
-                        "❌ ارز را نشناختم — دلار، افغانی، تومان، "
+                    await _prog.fail(
+                        "ارز را نشناختم — دلار، افغانی، تومان، "
                         "بیت کوین، اتریوم، تتر، تون، ترون، طلا")
                     return
                 try:
@@ -7084,10 +7132,10 @@ class SelfBot:
                     _result = _ma.convert_amount(
                         _amount, _from, _to, _snap.get("unit_usd") or {})
                 except Exception as e:
-                    await event.edit(_friendly_error(e, "selfbot_cmd"))
+                    await _prog.fail(_friendly_error(e, "selfbot_cmd"))
                     return
                 if _result is None:
-                    await event.edit("❌ نرخ ارز در دسترس نیست.")
+                    await _prog.fail("نرخ ارز در دسترس نیست.")
                     return
                 _names = {"USD": "دلار", "AFN": "افغانی", "IRT": "تومان"}
                 _lines = [
@@ -7111,6 +7159,7 @@ class SelfBot:
                     _lines.append(
                         f"۱ افغانی = {_snap['afn_toman']:,.0f} تومان")
                 _lines.append(f"\n🕒 {iran_now().strftime('%H:%M:%S')}")
+                await _prog.finish("✅ نرخ ارز دریافت شد")
                 await event.edit("\n".join(_lines))
                 return
 
@@ -7129,7 +7178,7 @@ class SelfBot:
                              "تست آی پی") or \
                     _tool_cmd.startswith(("آیپی ", "آی پی ", "ایپی ",
                                           "تست آیپی ", "تست آی پی ")):
-                await event.edit("⏳ تست آی‌پی...")
+                _prog = self._wait_progress(event, "⏳ تست آی‌پی…")
                 _parts_ip = _tool_cmd.split()
                 _ip_arg = _parts_ip[-1] if len(_parts_ip) > 1 and \
                     re.fullmatch(r"[\d.:a-fA-F]+", _parts_ip[-1]) else None
@@ -7139,11 +7188,11 @@ class SelfBot:
                         asyncio.to_thread(_ma.fetch_ip_info, _ip_arg),
                         timeout=25)
                 except Exception as e:
-                    await event.edit(_friendly_error(e, "selfbot_cmd"))
+                    await _prog.fail(_friendly_error(e, "selfbot_cmd"))
                     return
                 if not _info.get("ok"):
-                    await event.edit(
-                        "❌ " + str(_info.get("verdict_fa")
+                    await _prog.fail(
+                        str(_info.get("verdict_fa")
                                     or "اطلاعات آی‌پی دریافت نشد."))
                     return
                 _label = ("آی‌پی سرور سلف" if not _ip_arg
@@ -7167,12 +7216,13 @@ class SelfBot:
                     "ℹ️ سرعت و آی‌پی گوشی شما فقط در مینی‌اپ (ابزارها ← "
                     "تست سرعت اینترنت) دیده می‌شود.",
                 ]
+                await _prog.finish("✅ اطلاعات آی‌پی دریافت شد")
                 await event.edit("\n".join(_lines))
                 return
 
             if _tool_cmd in ("آب و هوا", "هوا") or \
                     _tool_cmd.startswith(("آب و هوا ", "هوا ")):
-                await event.edit("⏳ دریافت آب‌وهوا...")
+                _prog = self._wait_progress(event, "⏳ دریافت آب‌وهوا…")
                 if _tool_cmd.startswith("آب و هوا "):
                     _city_q = _tool_cmd[len("آب و هوا "):].strip()
                 elif _tool_cmd.startswith("هوا "):
@@ -7186,8 +7236,8 @@ class SelfBot:
                             asyncio.to_thread(_ma.search_cities, _city_q),
                             timeout=20)
                         if not _found:
-                            await event.edit(
-                                f"❌ شهری به نام «{_city_q}» پیدا نشد.")
+                            await _prog.fail(
+                                f"شهری به نام «{_city_q}» پیدا نشد.")
                             return
                         _c0 = _found[0]
                         _res = await asyncio.wait_for(
@@ -7203,10 +7253,10 @@ class SelfBot:
                             timeout=20)
                         _cities = _res.get("cities") or []
                 except Exception as e:
-                    await event.edit(_friendly_error(e, "selfbot_cmd"))
+                    await _prog.fail(_friendly_error(e, "selfbot_cmd"))
                     return
                 if not _cities:
-                    await event.edit("❌ آب‌وهوا دریافت نشد.")
+                    await _prog.fail("آب‌وهوا دریافت نشد.")
                     return
                 _lines = ["🌤 **آب‌وهوا**\n"]
                 for _c in _cities:
@@ -7228,6 +7278,7 @@ class SelfBot:
                 _lines.append(
                     "\nℹ️ جستجوی شهر و آب‌وهوای لوکیشن در مینی‌اپ "
                     "(ابزارها) هم هست.")
+                await _prog.finish("✅ آب‌وهوا دریافت شد")
                 await event.edit("\n".join(_lines))
                 return
 
@@ -8020,7 +8071,7 @@ class SelfBot:
             if _price_cmd and _price_cmd[0] in _PRICE_MAP:
                 _pname, _pamount = _price_cmd
                 cg_id, bn_sym, bb_sym, sym, emoji, coin_key = _PRICE_MAP[_pname]
-                await event.edit(f"⏳ دریافت قیمت {sym}...")
+                _prog = self._wait_progress(event, f"⏳ دریافت قیمت {sym}…")
                 try:
                     # فیکس: اگر _fetch_crypto_price در نسخه‌ی مستقر پنج/شش مقدار
                     # برگرداند (مثلاً نام منبع انتخابی)، این unpack با
@@ -8030,14 +8081,14 @@ class SelfBot:
                         _fetch_crypto_price(cg_id, bn_sym, bb_sym, coin_key), timeout=20
                     )
                 except asyncio.TimeoutError:
-                    await event.edit("⏳ سرور پاسخ نداد")
+                    await _prog.fail("سرور پاسخ نداد")
                     return
                 except Exception as e:
-                    await event.edit(_friendly_error(e, "selfbot_cmd"))
+                    await _prog.fail(_friendly_error(e, "selfbot_cmd"))
                     return
 
                 if price == 0:
-                    await event.edit(f"❌ دریافت قیمت {sym} ناموفق بود.")
+                    await _prog.fail(f"دریافت قیمت {sym} ناموفق بود.")
                     return
                 price = price * _pamount
                 toman = toman * _pamount
@@ -8088,6 +8139,7 @@ class SelfBot:
                     _rows.append(("حجم معاملات", _fmt_vol(vol)))
                 _rows.append(("ساعت", _time_str))
                 caption = "\n".join([f"**{sym}**"] + lines[1:])
+                await _prog.finish("✅ قیمت دریافت شد")
                 if await self._send_price_photo(
                         event, sym, _rows, caption, logo,
                         amount=_pamount):
@@ -8100,18 +8152,18 @@ class SelfBot:
             # ══════════════════════════════════════════════
             if _price_cmd and _price_cmd[0] == "طلا":
                 _gamount = _price_cmd[1]
-                await event.edit("⏳ دریافت قیمت طلا...")
+                _prog = self._wait_progress(event, "⏳ دریافت قیمت طلا…")
                 try:
                     p18, p24 = await asyncio.wait_for(_fetch_gold_iran(), timeout=20)
                 except asyncio.TimeoutError:
-                    await event.edit("⏳ سرور پاسخ نداد")
+                    await _prog.fail("سرور پاسخ نداد")
                     return
                 except Exception as e:
-                    await event.edit(_friendly_error(e, "selfbot_cmd"))
+                    await _prog.fail(_friendly_error(e, "selfbot_cmd"))
                     return
 
                 if not p18 and not p24:
-                    await event.edit("❌ دریافت قیمت ناموفق بود")
+                    await _prog.fail("دریافت قیمت ناموفق بود")
                     return
 
                 lines = ["🥇 **قیمت طلا**\n"]
@@ -8136,6 +8188,7 @@ class SelfBot:
                     _rows.append(("طلای 24 عیار (گرم)", f"{p24 * _gamount:,.0f} تومان"))
                 _rows.append(("ساعت", _time_str))
                 caption = "\n".join(["**قیمت طلا**\n"] + lines[1:])
+                await _prog.finish("✅ قیمت دریافت شد")
                 if await self._send_price_photo(
                         event, "GOLD", _rows, caption, logo,
                         accent=(245, 190, 60), amount=_gamount):
@@ -8160,23 +8213,23 @@ class SelfBot:
                     except ValueError:
                         _amount = 0
                 if _amount > 0:
-                    await event.edit("⏳ دریافت قیمت لحظه‌ای...")
+                    _prog = self._wait_progress(event, "⏳ دریافت قیمت لحظه‌ای…")
                     try:
                         _usd_toman, _rates = await asyncio.wait_for(
                             fetch_fiat_rates(), timeout=20)
                     except Exception as e:
-                        await event.edit(_friendly_error(e, "selfbot_cmd"))
+                        await _prog.fail(_friendly_error(e, "selfbot_cmd"))
                         return
                     _per = {c: t for c, _n, t in (_rates or [])}
                     _afn_t = _per.get("AFN")
                     if not _usd_toman or not _afn_t:
-                        await event.edit("❌ دریافت قیمت ناموفق بود.")
+                        await _prog.fail("دریافت قیمت ناموفق بود.")
                         return
                     # تومانِ هر واحد ارز؛ تومان خودش ۱، دلار نرخ آزاد
                     _unit_toman = (1.0 if _code == "IRT"
                                    else float(_per.get(_code) or 0))
                     if _unit_toman <= 0:
-                        await event.edit("❌ دریافت قیمت ناموفق بود.")
+                        await _prog.fail("دریافت قیمت ناموفق بود.")
                         return
                     _toman_val = _amount * _unit_toman
                     _usd_val = _toman_val / _usd_toman
@@ -8185,6 +8238,7 @@ class SelfBot:
                              ("قیمت افغانی", f"{_afn_val:,.2f} افغانی"),
                              ("قیمت دلار", f"${_usd_val:,.4f}")]
                     _amt_s = f"{_amount:g} " if _amount != 1 else ""
+                    await _prog.finish("✅ قیمت دریافت شد")
                     if await self._send_price_photo(
                             event, _code, _rows, "", None,
                             accent=(60, 220, 140), amount=_amount):
@@ -8198,18 +8252,18 @@ class SelfBot:
                     return
 
             if text in ("ارز", "نرخ ارز"):
-                await event.edit("⏳ دریافت نرخ ارز...")
+                _prog = self._wait_progress(event, "⏳ دریافت نرخ ارز…")
                 try:
                     _usd_toman, _rates = await asyncio.wait_for(
                         fetch_fiat_rates(), timeout=20)
                 except asyncio.TimeoutError:
-                    await event.edit("⏳ سرور پاسخ نداد")
+                    await _prog.fail("سرور پاسخ نداد")
                     return
                 except Exception as e:
-                    await event.edit(_friendly_error(e, "selfbot_cmd"))
+                    await _prog.fail(_friendly_error(e, "selfbot_cmd"))
                     return
                 if not _rates:
-                    await event.edit("❌ دریافت نرخ ارز ناموفق بود.")
+                    await _prog.fail("دریافت نرخ ارز ناموفق بود.")
                     return
                 lines = ["💵 **نرخ ارزها (تومان)**\n"]
                 for _code, _name_fa, _toman in _rates:
@@ -8225,6 +8279,7 @@ class SelfBot:
                 _rows = [(f"{_n} ({c})", f"{t:,.0f} تومان")
                          for c, _n, t in _rates[:5]]
                 _rows.append(("ساعت", _time_str))
+                await _prog.finish("✅ قیمت دریافت شد")
                 if await self._send_price_photo(
                         event, "نرخ ارزها", _rows, "\n".join(lines), None,
                         accent=(60, 220, 140)):
