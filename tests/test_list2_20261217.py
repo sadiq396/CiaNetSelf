@@ -142,7 +142,7 @@ check("miniapp progHtml bar", "function progHtml" in app_js
 check("miniapp inactive bar", "busyItem.progress_pct" in app_js)
 check("helper panel inactive bar", "progress_pct" in helper_src)
 check("photo convert progress",
-      '_wait_progress(event, "⏳ در حال تبدیل عکس…")' in self_src)
+      '_wait_progress(event, "⏳ در حال تبدیل…")' in self_src)
 check("deleted command progress",
       "در حال اسکن حساب‌های حذف‌شده" in self_src
       and "_del_prog" in self_src)
@@ -181,8 +181,8 @@ check("chat id miniapp page+endpoint",
 check("chat id helper panel",
       "chat_id_page" in helper_src and "hf:ci" in helper_src)
 help_data = (ROOT / "web_static/miniapp/help_data.js").read_text()
-check("help has chat_numeric_id 106",
-      "chat_numeric_id" in help_data and '"total": 106' in help_data)
+check("help has chat_numeric_id 108",
+      "chat_numeric_id" in help_data and '"total": 108' in help_data)
 
 # ── 6) wallet report ────────────────────────────────────────────
 from cianet.core import _queue_wallet_report, wallet_report_text
@@ -263,8 +263,8 @@ check("archive groups in cache handler",
       "if chat_id != TELEGRAM_SERVICE_ID:" in self_src)
 
 # version/cache/env untouched markers
-check("miniapp cache v92",
-      "?v=92" in (ROOT / "web_static/miniapp/index.html").read_text())
+check("miniapp cache v93",
+      "?v=93" in (ROOT / "web_static/miniapp/index.html").read_text())
 import hashlib
 env_hash = hashlib.sha256(
     (ROOT / ".env.example").read_bytes()).hexdigest()

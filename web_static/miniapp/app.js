@@ -1176,6 +1176,7 @@
       row(ICON.chart, 'gold', 'آمار و تگ', 'آمار استفاده و تگ کاربران', 'statsTags') +
       row(ICON.user, 'blue', 'کارت اطلاعات کاربر', 'پروفایل با آیدی عددی', 'profileCard') +
       row(ICON.refresh, '', 'تبدیل عکس', 'دایره، استیکر و گیف با ریپلای', 'convertPhoto') +
+      row(ICON.star, 'gold', 'آهنگ', 'جستجوی آهنگ و پیشنهاد آهنگ', 'music') +
       row(ICON.refresh, '', 'تبچی', 'ارسال تکراری کنترل‌شده با محدودیت', 'tabchi') +
       row(ICON.star, 'gold', 'بازی‌ها', 'تاس، دارت، بسکتبال، فوتبال و اسلات تضمینی', 'games') +
       row(ICON.send, 'blue', 'ارسال دسته‌جمعی', 'فوروارد به همه پیوی‌ها یا گروه‌های خودت', 'userBroadcast') +
@@ -3807,6 +3808,18 @@
       [['.تبدیل به دایره', 'ویدیوی دایره‌ای 3 ثانیه‌ای'],
        ['.تبدیل به استیکر', 'استیکر WEBP سایز 512'],
        ['.تبدیل به گیف', 'گیف متحرک با زوم آرام']].map(function (c) {
+        return '<div class="card flex" style="align-items:center"><span style="flex:1"><b>' +
+          esc(c[1]) + '</b></span><span class="cmd" data-copy="' + esc(c[0]) + '">' +
+          esc(c[0]) + '</span></div>';
+      }).join('');
+    wireBack(); wireCopy();
+  };
+
+  PAGES.music = function () {
+    view.innerHTML = head('آهنگ') +
+      '<p class="muted">در هر چت دستور را بفرست؛ آهنگ صوتی در همان چت با نوار پیشرفت می‌آید.</p>' +
+      [['.جستجو آهنگ دلبر', 'جستجوی آهنگ از یوتیوب (صوتی)'],
+       ['.پیشنهاد آهنگ', 'آهنگ رندوم بالای 3 دقیقه از کانال‌های عمومی']].map(function (c) {
         return '<div class="card flex" style="align-items:center"><span style="flex:1"><b>' +
           esc(c[1]) + '</b></span><span class="cmd" data-copy="' + esc(c[0]) + '">' +
           esc(c[0]) + '</span></div>';

@@ -1404,7 +1404,7 @@ class SelfBot:
 
     async def _deliver_to_bot_pv(self, text=None, file=None, caption=None,
                                  voice_note=False, progress_callback=None,
-                                 via_helper=False, owner_id=None):
+                                 via_helper=True, owner_id=None):
         """تحویل به پیوی ربات کاربر؛ اگر ربات در دسترس نبود، Saved
         Messages تا محتوا گم نشود. برچسب مقصد را برمی‌گرداند.
 
@@ -2746,6 +2746,7 @@ class SelfBot:
         except Exception:
             return None, None
 
+    @staticmethod
     def _media_progress_callback(edit, title):
         """Telethon progress_callback(current, total) -> نوار ▰▱ زنده.
 
@@ -5280,17 +5281,20 @@ class SelfBot:
             await event.edit("ℹ️ روی یک عکس ریپلای کن و بعد دستور را بزن")
             return
         r = await event.get_reply_message()
-        if r is None or not getattr(r, "photo", None):
-            await event.edit("ℹ️ روی یک عکس ریپلای کن — پیامِ ریپلای‌شده عکس ندارد")
+        _is_video = bool(r is not None and (getattr(r, "video", None)
+                         or getattr(r, "video_note", None)
+                         or getattr(r, "gif", None)))
+        if r is None or not (getattr(r, "photo", None) or _is_video):
+            await event.edit("ℹ️ روی یک عکس یا ویدیو ریپلای کن و بعد دستور را بزن")
             return
-        _prog = self._wait_progress(event, "⏳ در حال تبدیل عکس…")
+        _prog = self._wait_progress(event, "⏳ در حال تبدیل…")
         _base = os.path.join(DOWNLOADS_DIR, f"conv_{random.randint(100000, 9999999)}")
-        src = _base + ".jpg"
+        src = _base + (".mp4" if _is_video else ".jpg")
         _tmp_files = [src]
         try:
             dl = await r.download_media(file=src)
             if not dl or not os.path.exists(src):
-                await event.edit("❌ دانلود عکس ناموفق بود")
+                await event.edit("❌ دانلود عکس/ویدیو ناموفق بود")
                 return
             _chmod_private(src, 0o600)
             if kind == "sticker":
@@ -5330,6 +5334,17 @@ class SelfBot:
         except ImportError:
             await event.edit("❌ برای ساخت استیکر Pillow لازم است و نصب نیست")
             return
+        if src.endswith(".mp4"):
+            _frame = base + "_frame.jpg"
+            tmp_files.append(_frame)
+            _proc = await asyncio.to_thread(
+                subprocess.run,
+                ["ffmpeg", "-y", "-i", src, "-frames:v", "1", _frame],
+                capture_output=True, timeout=60)
+            if _proc.returncode != 0 or not os.path.exists(_frame):
+                await event.edit("❌ ساخت استیکر از ویدیو ناموفق بود")
+                return
+            src = _frame
         out = base + ".webp"
         tmp_files.append(out)
         img = Image.open(src).convert("RGBA")
@@ -5352,6 +5367,25 @@ class SelfBot:
         """
         if shutil.which("ffmpeg") is None:
             await event.edit("❌ برای ساخت ویدیوی دایره‌ای ffmpeg لازم است و روی سرور نصب نیست")
+            return
+        if src.endswith(".mp4"):
+            out = base + "_note.mp4"
+            tmp_files.append(out)
+            _proc = await asyncio.to_thread(
+                subprocess.run,
+                ["ffmpeg", "-y", "-i", src, "-t", "60",
+                 "-vf", "crop=min(iw\,ih):min(iw\,ih),scale=640:640",
+                 "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", out],
+                capture_output=True, timeout=180)
+            if _proc.returncode != 0 or not os.path.exists(out):
+                await event.edit("❌ ساخت ویدیوی دایره‌ای ناموفق بود")
+                return
+            await self.client.send_file(event.chat_id, out, video_note=True)
+            try:
+                await event.delete()
+            except Exception:
+                pass
             return
         square = base + "_sq.jpg"
         tmp_files.append(square)
@@ -5393,6 +5427,27 @@ class SelfBot:
         اگر Pillow نباشد، گیف ساخته نمی‌شود و پیامِ راهنما می‌آید — گیفِ
         استاتیک هم به Pillow نیاز دارد، پس fallbackِ بدونِ Pillow ندارد.
         """
+        if src.endswith(".mp4"):
+            if shutil.which("ffmpeg") is None:
+                await event.edit("❌ برای ساخت گیف از ویدیو ffmpeg لازم است")
+                return
+            out = base + ".gif"
+            tmp_files.append(out)
+            _proc = await asyncio.to_thread(
+                subprocess.run,
+                ["ffmpeg", "-y", "-i", src, "-t", "10",
+                 "-vf", "fps=12,scale=480:-1:flags=lanczos", out],
+                capture_output=True, timeout=120)
+            if _proc.returncode != 0 or not os.path.exists(out):
+                await event.edit("❌ ساخت گیف ناموفق بود")
+                return
+            await self.client.send_file(event.chat_id, out,
+                                        force_document=False)
+            try:
+                await event.delete()
+            except Exception:
+                pass
+            return
         try:
             from PIL import Image
         except ImportError:
@@ -6570,6 +6625,47 @@ class SelfBot:
                 pass
         except Exception:
             pass
+        # آرشیو خالی (ردیاب تازه/خاموش بوده): تاریخچه زنده همان چت
+        # خوانده و آرشیو می‌شود تا خروجی در پیوی کاربر هم ساخته شود.
+        try:
+            _have = await asyncio.to_thread(
+                store.count_messages, owner, chat_id)
+        except Exception:
+            _have = 0
+        if not _have:
+            try:
+                _msgs = []
+                async for _m in self.client.iter_messages(
+                        chat_id, limit=500):
+                    _msgs.append(_m)
+                for _m in reversed(_msgs):
+                    if getattr(_m, "action", None) is not None:
+                        continue
+                    _txt = getattr(_m, "raw_text", "") or ""
+                    _mt = ("photo" if getattr(_m, "photo", None) else
+                           "video" if getattr(_m, "video", None) else
+                           "voice" if getattr(_m, "voice", None) else
+                           "audio" if getattr(_m, "audio", None) else
+                           "document" if getattr(_m, "document", None)
+                           else "")
+                    if not _txt.strip() and not _mt:
+                        continue
+                    _snd = getattr(_m, "sender", None)
+                    _sname = (getattr(_snd, "first_name", None)
+                              or getattr(_snd, "title", None) or "")
+                    await asyncio.to_thread(
+                        store.add_message, owner, chat_id, _m.id,
+                        text=_txt, sender_id=getattr(_m, "sender_id", None),
+                        sender_name=_sname,
+                        sender_username=getattr(_snd, "username", None) or "",
+                        out=bool(getattr(_m, "out", False)),
+                        date_ts=(_m.date.timestamp()
+                                 if getattr(_m, "date", None) else None),
+                        media_type=_mt,
+                        peer_name=profile.get("peer_name", ""),
+                        peer_username=profile.get("peer_username", ""))
+            except Exception as _e:
+                print(f"⚠️ [{self.tag}] خواندن تاریخچه خروجی چت: {_e}")
         token, count = await asyncio.to_thread(
             create_export_link, store, owner, chat_id,
             profile=profile, reason=reason, tz=_IRAN_TZ)
@@ -6615,7 +6711,7 @@ class SelfBot:
         try:
             if _pmsg is not None:
                 from cianet.bots.helper import HelperBot as _HB
-                _head = progress_text("✅ لینک خروجی چت ساخته شد", 100)
+                _head = progress_text("✅ خروجی چت آماده شد", 100)
                 if await _HB.edit_via_helper(
                         _pmsg, _head + "\n\n" + text):
                     return True, count, "پیوی ربات"
@@ -6625,6 +6721,68 @@ class SelfBot:
             print(f"⚠️ [{self.tag}] ارسال لینک خروجی چت ناموفق بود: {e}")
             return False, count, None
         return True, count, dest
+
+    async def _handle_music_cmd(self, event, text):
+        """`.جستجو آهنگ <نام>` یوتیوب صوتی و `.پیشنهاد آهنگ` رندوم
+        از کانال‌های عمومی؛ هر دو در همان چت با نوار پیشرفت ۰ تا ۱۰۰."""
+        from cianet import music as _music
+        _suggest = text.strip() == "پیشنهاد آهنگ"
+        _query = ""
+        if not _suggest:
+            for _pre in ("جستجوی آهنگ", "جستجو آهنگ", "جستجو موزیک"):
+                if text.startswith(_pre):
+                    _query = text[len(_pre):].strip(" :")
+                    break
+            if not _query:
+                await event.edit(
+                    "ℹ️ اسم آهنگ را بنویس: `.جستجو آهنگ دلبر`")
+                return
+        _title = ("🎵 در حال پیدا کردن آهنگ…" if _suggest
+                  else f"🎵 در حال جستجوی «{_query}»…")
+        _last = [0]
+        async def _progress(pct):
+            try:
+                pct = max(0, min(100, int(pct)))
+            except Exception:
+                return
+            if pct - _last[0] < 5 and pct < 100:
+                return
+            _last[0] = pct
+            try:
+                await event.edit(progress_text(_title, pct))
+            except Exception:
+                pass
+        await _progress(0)
+        _path = None
+        try:
+            if _suggest:
+                _res = await _music.random_channel_song(
+                    self.client, _progress)
+            else:
+                _res = await _music.search_youtube_audio(
+                    _query, _progress)
+            _path = _res[0]
+            _name = _res[1] if len(_res) > 1 else _query
+            await _progress(100)
+            await self.client.send_file(
+                event.chat_id, _path, caption=f"🎵 {_name}",
+                attributes=None)
+            try:
+                await event.delete()
+            except Exception:
+                pass
+        except Exception as _e:
+            try:
+                await event.edit(
+                    f"❌ آهنگ پیدا نشد: {type(_e).__name__}")
+            except Exception:
+                pass
+        finally:
+            if _path:
+                try:
+                    os.remove(_path)
+                except Exception:
+                    pass
 
     async def _handle_chat_export_cmd(self, event, delete_archive=False):
         """`.خروجی چت` در پیوی، یا با ریپلای روی پیام کاربر در گروه
@@ -6695,9 +6853,13 @@ class SelfBot:
             except Exception:
                 pass
         if ok:
-            msg = (f"✅ لینک خروجی چت ساخته شد ({count} پیام) و به "
-                   f"{dest or 'پیوی ربات'} فرستاده شد؛ روی لینک بزن "
-                   "تا پروفایل و چت قبلی بیاید.")
+            # متن موفقیت در چت/ربات اصلی نمی‌آید؛ فقط لینک در پیوی
+            # ربات کمکی است و پیام دستور پاک می‌شود.
+            try:
+                await event.delete()
+            except Exception:
+                pass
+            return
         elif count:
             msg = ("⚠️ لینک خروجی ساخته شد ولی ارسالش ناموفق بود؛ "
                    "دوباره `.خروجی چت` بزن.")
@@ -7432,6 +7594,10 @@ class SelfBot:
                 return
         except Exception as _e:
             print(f"⚠️ [{self.tag}] خطا در دستور خروجی چت: {_e}")
+            return
+        if text == "پیشنهاد آهنگ" or text.startswith(
+                ("جستجو آهنگ", "جستجوی آهنگ", "جستجو موزیک")):
+            await self._handle_music_cmd(event, text)
             return
         if text.startswith(("آیدی عددی", "ایدی عددی",
                              "آیدی گروه", "ایدی گروه",
@@ -8811,7 +8977,7 @@ class SelfBot:
                             os.remove(path)
                     except OSError:
                         pass
-                    await event.edit("❌ دانلود عکس ناموفق بود")
+                    await event.edit("❌ دانلود عکس/ویدیو ناموفق بود")
                     return
                 _chmod_private(path, 0o600)
                 try:

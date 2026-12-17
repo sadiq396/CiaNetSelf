@@ -487,6 +487,26 @@ class ChatArchiveStore:
 
 
 # ─── ساخت صفحه‌ی HTML شبیه چت تلگرام ─────────────────────────────
+# ظاهر: چت واقعی تلگرام (تم تیره) — هدر با عکس/اسم/@یوزرنیم/آیدی
+# عددی طرف مقابل، حباب پیام خودی/طرف مقابل با دم حباب و گروه‌بندی
+# پیام‌های پشت‌سرهم یک فرستنده، اسم+@یوزرنیم+آیدی عددی فرستنده
+# بالای اولین پیام هر گروه، جداکننده‌ی تاریخ، ساعت و تیک داخل
+# حباب، و کارت جای‌نگهدار تلگرامی برای رسانه‌ی جاسازی‌نشده.
+
+# پالت رنگ آواتار/اسم فرستنده‌ی تلگرام (بر اساس آیدی عددی).
+_TG_COLORS = ("#e17076", "#eda86c", "#a695e7", "#7bc862",
+              "#6ec9cb", "#65aadd", "#ee7aae")
+_MEDIA_ICONS = {
+    "photo": "🖼", "video": "🎬", "gif": "🎞", "voice": "🎙",
+    "audio": "🎵", "video_note": "⭕", "sticker": "😀",
+    "document": "📎", "contact": "👤", "location": "📍",
+    "poll": "📊", "webpage": "🔗",
+}
+_FA_MONTHS = ("ژانویه", "فوریه", "مارس", "آوریل", "مه", "ژوئن",
+              "ژوئیه", "اوت", "سپتامبر", "اکتبر", "نوامبر", "دسامبر")
+_URL_RE = re.compile(r"https?://[^\s<]+")
+_MENTION_RE = re.compile(r"(?<![\w@])@([A-Za-z][A-Za-z0-9_]{3,31})")
+
 
 def _esc(value) -> str:
     return _html.escape(str(value or ""), quote=True)
@@ -497,6 +517,88 @@ def _initials(name) -> str:
     if not parts:
         return "؟"
     return "".join(p[0] for p in parts[:2]).upper()
+
+
+def _color_for(key) -> str:
+    try:
+        return _TG_COLORS[abs(int(key)) % len(_TG_COLORS)]
+    except (TypeError, ValueError):
+        return _TG_COLORS[sum(str(key or "").encode()) % len(_TG_COLORS)]
+
+
+def _plain_id(value):
+    """آیدی عددی ساده، بدون ویرگول/جداکننده؛ نامعتبر → ''."""
+    try:
+        return str(int(value))
+    except (TypeError, ValueError):
+        return ""
+
+
+def _linkify(escaped_text) -> str:
+    """لینک/منشن داخل متن escape‌شده، مثل تلگرام (بدون XSS)."""
+    def _url(m):
+        url = m.group(0).rstrip(").,،؛")
+        tail = m.group(0)[len(url):]
+        return (f'<a class="msg-link" href="{url}" target="_blank"'
+                f' rel="noopener noreferrer">{url}</a>{tail}')
+    out = _URL_RE.sub(_url, escaped_text)
+    return _MENTION_RE.sub(
+        r'<span class="mention" dir="ltr">@\1</span>', out)
+
+
+def _sender_identity(msg, profile, is_out):
+    """(اسم, یوزرنیم بدون @, آیدی عددی) فرستنده با جایگزین امن.
+
+    پیام ورودیِ بدون مشخصات فرستنده در پیوی یعنی خود طرف مقابل؛
+    پیام خروجی یعنی مالک سلف (اگر پروفایل مالک داده شده باشد).
+    """
+    name = str(msg.get("sender_name") or "").strip()
+    username = str(msg.get("sender_username") or "").strip().lstrip("@")
+    sid = _plain_id(msg.get("sender_id"))
+    if is_out:
+        name = name or str(profile.get("owner_name") or "").strip() or "من"
+        username = username or str(
+            profile.get("owner_username") or "").strip().lstrip("@")
+        sid = sid or _plain_id(profile.get("owner_id"))
+    else:
+        name = name or str(profile.get("peer_name") or "").strip()
+        username = username or str(
+            profile.get("peer_username") or "").strip().lstrip("@")
+        sid = sid or _plain_id(profile.get("peer_id")) \
+            or _plain_id(profile.get("chat_id"))
+        name = name or (("@" + username) if username else sid) or "کاربر"
+    return name, username, sid
+
+
+def _sender_html(name, username, sid) -> str:
+    parts = [f'<span class="sender-name">{_esc(name)}</span>']
+    if username:
+        parts.append(
+            f'<span class="sender-username" dir="ltr">@{_esc(username)}</span>')
+    if sid:
+        parts.append(
+            f'<span class="sender-id">آیدی عددی: {_esc(sid)}</span>')
+    color = _color_for(sid or name)
+    return (f'<div class="sender" style="color:{color}">'
+            + '<span class="sender-sep"> · </span>'.join(parts) + "</div>")
+
+
+def _media_placeholder(msg, label, note) -> str:
+    """کارت جای‌نگهدار رسانه مثل تلگرام: آیکن، نوع، اسم فایل، حجم."""
+    media_type = msg.get("media_type") or ""
+    icon = _MEDIA_ICONS.get(media_type, "📎")
+    size_txt = format_size(msg.get("media_size"))
+    fname = str(msg.get("file_name") or "").strip()
+    title = fname or label
+    sub_bits = [b for b in (label if fname else "", size_txt, note) if b]
+    sub = " · ".join(sub_bits)
+    return (
+        f'<div class="media-placeholder media-{_esc(media_type)}">'
+        f'<span class="media-icon">{icon}</span>'
+        f'<span class="media-meta">'
+        f'<span class="media-title">{_esc(title)}</span>'
+        + (f'<span class="media-sub">{_esc(sub)}</span>' if sub else "")
+        + "</span></div>")
 
 
 def _media_html(msg, budget):
@@ -515,128 +617,220 @@ def _media_html(msg, budget):
                     data = fh.read()
         except OSError:
             data = None
-    if data and len(data) <= MAX_EMBED_MEDIA_BYTES \
+    # مخاطب/موقعیت/نظرسنجی/لینک رسانه‌ی قابل پخش ندارند؛ همیشه کارت.
+    embeddable = media_type not in ("contact", "location", "poll",
+                                    "webpage")
+    if embeddable and data and len(data) <= MAX_EMBED_MEDIA_BYTES \
             and len(data) <= budget[0]:
         budget[0] -= len(data)
         b64 = base64.b64encode(data).decode("ascii")
         mime = msg.get("media_mime") or ""
         if media_type in ("photo",) or (
                 media_type == "sticker" and mime.startswith("image/")):
-            return (f'<img class="bubble-media" alt="{_esc(label)}"'
+            cls = "bubble-media sticker-media" if media_type == "sticker" \
+                else "bubble-media"
+            return (f'<img class="{cls}" alt="{_esc(label)}"'
                     f' src="data:{_esc(mime or "image/jpeg")};base64,{b64}">')
         if media_type in ("video", "gif", "video_note") or (
                 media_type == "sticker" and mime.startswith("video/")):
-            loop = " autoplay loop muted" if media_type in (
-                "gif", "sticker") else " controls"
-            return (f'<video class="bubble-media"{loop}'
+            loop = " autoplay loop muted playsinline" if media_type in (
+                "gif", "sticker") else " controls playsinline"
+            cls = "bubble-media video-note" if media_type == "video_note" \
+                else "bubble-media"
+            return (f'<video class="{cls}"{loop}'
                     f' src="data:{_esc(mime or "video/mp4")};base64,{b64}">'
                     "</video>")
         if media_type in ("voice", "audio"):
-            return (f'<div class="voice-row"><span class="voice-icon">🎙</span>'
+            icon = "🎙" if media_type == "voice" else "🎵"
+            bars = "".join(
+                f'<span style="height:{h}px"></span>'
+                for h in (8, 14, 20, 11, 17, 23, 13, 19, 9, 15, 21, 12,
+                          18, 10, 16, 22, 14, 8))
+            return (f'<div class="voice-row">'
+                    f'<span class="voice-icon">{icon}</span>'
+                    f'<span class="voice-wave">{bars}</span>'
                     f'<audio controls preload="none"'
                     f' src="data:{_esc(mime or "audio/ogg")};base64,{b64}">'
-                    "</audio></div>")
+                    "</audio></div>"
+                    + (f'<div class="media-sub">{_esc(label)}'
+                       + (f' · {_esc(size_txt)}' if size_txt else "")
+                       + "</div>"))
         # فایل/سند: دانلود از داخل خود صفحه (data URI)
-        fname = _esc(msg.get("file_name") or f"file.{_safe_ext(media_type, mime)}")
+        fname = _esc(msg.get("file_name")
+                     or f"file.{_safe_ext(media_type, mime)}")
         return (f'<a class="file-row" download="{fname}"'
                 f' href="data:{_esc(mime or "application/octet-stream")}'
-                f';base64,{b64}">📎 {fname}'
-                + (f' <span class="file-size">{_esc(size_txt)}</span>'
-                   if size_txt else "")
-                + "</a>")
+                f';base64,{b64}">'
+                f'<span class="media-icon">📎</span>'
+                f'<span class="media-meta">'
+                f'<span class="media-title">{fname}</span>'
+                + (f'<span class="media-sub">{_esc(label)} · '
+                   f'{_esc(size_txt)}</span>' if size_txt else
+                   f'<span class="media-sub">{_esc(label)}</span>')
+                + "</span></a>")
     note = msg.get("media_note") or "رسانه در آرشیو نیست"
-    if data or path:
+    if embeddable and (data or path):
         note = "رسانه به‌خاطر سقف حجم صفحه جاسازی نشد"
-    extra = f" · {_esc(size_txt)}" if size_txt else ""
-    fname = msg.get("file_name")
-    name_txt = f" · {_esc(fname)}" if fname else ""
-    return (f'<div class="media-missing">[{_esc(label)}{name_txt}{extra}'
-            f' — {_esc(note)}]</div>')
+    elif not embeddable:
+        note = msg.get("media_note") or "فقط مشخصاتش ذخیره شده است"
+    return _media_placeholder(msg, label, note)
 
 
 def build_chat_html(profile, messages, *, tz=None, reason="",
                     exported_at=None,
                     max_embed_total=MAX_EMBED_TOTAL_BYTES) -> str:
-    """صفحه‌ی HTML تک‌فایل، راست‌به‌چپ، تیره و شبیه چت تلگرام.
+    """صفحه‌ی HTML تک‌فایل، راست‌به‌چپ، شبیه چت واقعی تلگرام.
 
     profile: dict با peer_name/peer_username/chat_id و اختیاری
-    avatar_bytes. messages: ردیف‌های آرشیو (dict) به ترتیب زمانی.
+    avatar_bytes/avatar_mime/peer_id و owner_name/owner_username/
+    owner_id (برای مشخصات پیام‌های خودی). messages: ردیف‌های
+    آرشیو (dict) به ترتیب زمانی؛ هر پیام sender_name/
+    sender_username/sender_id/out/date_ts/text/media_* دارد.
     """
     tz = tz or timezone.utc
     profile = profile or {}
     messages = list(messages or [])
-    peer_name = profile.get("peer_name") or str(profile.get("chat_id") or "")
-    peer_username = (profile.get("peer_username") or "").lstrip("@")
     chat_id = profile.get("chat_id")
+    chat_id_txt = _plain_id(chat_id)
+    peer_username = str(profile.get("peer_username") or "").strip() \
+        .lstrip("@")
+    peer_name = str(profile.get("peer_name") or "").strip() \
+        or (("@" + peer_username) if peer_username else "") \
+        or chat_id_txt or "چت"
     exported_at = exported_at or datetime.now(tz)
     budget = [int(max_embed_total)]
 
     avatar = profile.get("avatar_bytes")
+    avatar_src = ""
     if avatar and len(avatar) <= MAX_AVATAR_BYTES:
-        b64 = base64.b64encode(avatar).decode("ascii")
-        avatar_html = (f'<img class="avatar" alt=""'
-                       f' src="data:image/jpeg;base64,{b64}">')
+        avatar_mime = str(profile.get("avatar_mime") or "image/jpeg")
+        if not avatar_mime.startswith("image/"):
+            avatar_mime = "image/jpeg"
+        avatar_src = (f"data:{avatar_mime};base64,"
+                      + base64.b64encode(avatar).decode("ascii"))
+    if avatar_src:
+        avatar_html = (f'<img class="avatar" alt="{_esc(peer_name)}"'
+                       f' src="{avatar_src}">')
     else:
-        avatar_html = (f'<div class="avatar avatar-fallback">'
-                       f'{_esc(_initials(peer_name))}</div>')
+        avatar_html = (
+            f'<div class="avatar avatar-fallback" aria-hidden="true"'
+            f' style="background:{_color_for(chat_id_txt or peer_name)}">'
+            f'{_esc(_initials(peer_name))}</div>')
 
     sub_parts = []
     if peer_username:
-        sub_parts.append("@" + peer_username)
-    if chat_id:
-        sub_parts.append(f"آیدی عددی: {chat_id}")
+        sub_parts.append(
+            f'<span dir="ltr">@{_esc(peer_username)}</span>')
+    else:
+        sub_parts.append("بدون یوزرنیم")
+    if chat_id_txt:
+        sub_parts.append(f"آیدی عددی: {_esc(chat_id_txt)}")
     sub_parts.append(f"{len(messages)} پیام ذخیره‌شده")
-    header_sub = " · ".join(sub_parts)
+    header_sub = '<span class="header-sep"> · </span>'.join(sub_parts)
 
-    by_id = {m.get("msg_id"): m for m in messages}
-    bubbles = []
-    last_day = None
+    # زمان/هویت هر پیام یک‌بار حساب شود تا گروه‌بندی درست باشد.
+    prepared = []
     for msg in messages:
-        ts = msg.get("date_ts")
         dt = None
+        ts = msg.get("date_ts")
         if ts:
             try:
                 dt = datetime.fromtimestamp(float(ts), tz)
             except (TypeError, ValueError, OSError):
                 dt = None
-        if dt is not None and dt.date() != last_day:
-            last_day = dt.date()
-            bubbles.append(
-                f'<div class="day-sep"><span>{dt.strftime("%Y-%m-%d")}'
-                "</span></div>")
         is_out = bool(msg.get("out"))
+        name, username, sid = _sender_identity(msg, profile, is_out)
+        prepared.append({
+            "msg": msg, "dt": dt, "out": is_out, "name": name,
+            "username": username, "sid": sid,
+            "key": (is_out, sid or username or name),
+            "day": dt.date() if dt else None,
+        })
+
+    by_id = {m.get("msg_id"): m for m in messages}
+    bubbles = []
+    last_day = None
+    for i, item in enumerate(prepared):
+        msg, dt, is_out = item["msg"], item["dt"], item["out"]
+        day_changed = dt is not None and item["day"] != last_day
+        if day_changed:
+            last_day = item["day"]
+            bubbles.append(
+                f'<div class="day-sep" data-date="{dt.strftime("%Y-%m-%d")}">'
+                f'<span>{dt.day} {_FA_MONTHS[dt.month - 1]} {dt.year}'
+                "</span></div>")
+        prev = prepared[i - 1] if i else None
+        nxt = prepared[i + 1] if i + 1 < len(prepared) else None
+        first_in_group = day_changed or prev is None \
+            or prev["key"] != item["key"] or prev["day"] != item["day"]
+        last_in_group = nxt is None or nxt["key"] != item["key"] \
+            or nxt["day"] != item["day"]
         time_str = dt.strftime("%H:%M") if dt else ""
+        full_date = dt.strftime("%Y-%m-%d %H:%M") if dt else ""
         classes = "bubble " + ("out" if is_out else "in")
+        if first_in_group:
+            classes += " group-first"
+        if last_in_group:
+            classes += " group-last has-tail"
         if msg.get("deleted"):
             classes += " deleted"
         badge = ('<span class="del-badge">حذف شده</span>'
                  if msg.get("deleted") else "")
-        sender_html = ""
-        if not is_out and msg.get("sender_name"):
-            sender_html = (f'<div class="sender">'
-                           f'{_esc(msg.get("sender_name"))}</div>')
+        # اسم+@یوزرنیم+آیدی عددی فرستنده بالای اولین پیام هر گروه،
+        # هم برای پیام خودی هم طرف مقابل (خواسته‌ی مالک).
+        sender_html = _sender_html(item["name"], item["username"],
+                                   item["sid"]) if first_in_group else ""
         reply_html = ""
         reply_id = msg.get("reply_to_msg_id")
         if reply_id and reply_id in by_id:
             replied = by_id[reply_id]
+            r_out = bool(replied.get("out"))
+            r_name, _r_user, _r_id = _sender_identity(
+                replied, profile, r_out)
             snippet = (replied.get("text") or "").strip()
             if not snippet and replied.get("media_type"):
                 snippet = "[" + _MEDIA_LABEL_FA.get(
                     replied["media_type"], "رسانه") + "]"
             reply_html = (
                 '<div class="reply-quote">'
-                f'<div class="reply-name">'
-                f'{_esc(replied.get("sender_name") or "")}</div>'
-                f'<div class="reply-text">{_esc(snippet[:160])}</div></div>')
-        text = _esc(msg.get("text") or "")
-        text_html = f'<div class="bubble-text">{text}</div>' if text else ""
+                f'<div class="reply-name">{_esc(r_name)}</div>'
+                f'<div class="reply-text" dir="auto">'
+                f'{_esc(snippet[:160])}</div></div>')
+        text = _linkify(_esc(msg.get("text") or ""))
+        text_html = (f'<div class="bubble-text" dir="auto">{text}</div>'
+                     if text else "")
         media_html = _media_html(msg, budget)
-        check = " ✓✓" if is_out else ""
+        ticks = ('<span class="ticks" aria-label="خوانده شده">✓✓</span>'
+                 if is_out else "")
+        meta_html = (
+            f'<div class="bubble-meta" title="{_esc(full_date)}">'
+            f'<span class="bubble-time" dir="ltr">{_esc(time_str)}</span>'
+            f'{ticks}</div>') if (time_str or ticks) else ""
+        # آواتار کوچک فرستنده کنار آخرین پیام گروه ورودی، مثل گروه
+        # تلگرام؛ عکس طرف مقابل اگر باشد، وگرنه حروف اول اسم.
+        avatar_cell = ""
+        if not is_out:
+            if last_in_group:
+                if avatar_src and (not item["sid"]
+                                   or item["sid"] == chat_id_txt):
+                    avatar_cell = (
+                        f'<img class="msg-avatar" alt=""'
+                        f' src="{avatar_src}">')
+                else:
+                    avatar_cell = (
+                        f'<div class="msg-avatar avatar-fallback"'
+                        f' aria-hidden="true" style="background:'
+                        f'{_color_for(item["sid"] or item["name"])}">'
+                        f'{_esc(_initials(item["name"]))}</div>')
+            else:
+                avatar_cell = '<div class="msg-avatar-spacer"></div>'
+        row_classes = "row " + ("row-out" if is_out else "row-in")
+        if first_in_group:
+            row_classes += " row-group-first"
         bubbles.append(
-            f'<div class="row {"row-out" if is_out else "row-in"}">'
+            f'<div class="{row_classes}">{avatar_cell}'
             f'<div class="{classes}">{badge}{sender_html}{reply_html}'
-            f'{media_html}{text_html}'
-            f'<div class="bubble-time">{_esc(time_str)}{check}</div>'
+            f'{media_html}{text_html}{meta_html}'
             "</div></div>")
 
     if not bubbles:
@@ -656,72 +850,141 @@ def build_chat_html(profile, messages, *, tz=None, reason="",
 <title>چت با {_esc(peer_name)} — CiaNet Self</title>
 <style>
   * {{ box-sizing: border-box; }}
-  body {{ margin:0; background:#0e1621; color:#e8eef2;
-    font-family:'Segoe UI',Tahoma,system-ui,sans-serif; }}
-  .header {{ background:#17212b; padding:10px 14px; display:flex;
-    align-items:center; gap:12px; position:sticky; top:0; z-index:5;
-    border-bottom:1px solid #0a0f16; }}
-  .avatar {{ width:44px; height:44px; border-radius:50%;
+  body {{ margin:0; color:#e8eef2;
+    font-family:'Segoe UI',Tahoma,system-ui,sans-serif;
+    background:#0e1621;
+    background-image:
+      radial-gradient(circle at 15% 20%, rgba(82,136,193,.08) 0 90px, transparent 91px),
+      radial-gradient(circle at 85% 70%, rgba(82,136,193,.06) 0 120px, transparent 121px),
+      radial-gradient(circle at 60% 10%, rgba(255,255,255,.03) 0 60px, transparent 61px);
+    background-attachment:fixed; }}
+  .header {{ background:#17212b; padding:8px 14px; display:flex;
+    align-items:center; gap:11px; position:sticky; top:0; z-index:5;
+    border-bottom:1px solid #0a0f16;
+    box-shadow:0 1px 4px rgba(0,0,0,.35); }}
+  .header-back {{ color:#8a98a5; font-size:22px; line-height:1;
+    flex:0 0 auto; user-select:none; }}
+  .avatar {{ width:42px; height:42px; border-radius:50%;
     object-fit:cover; flex:0 0 auto; }}
-  .avatar-fallback {{ background:linear-gradient(135deg,#2b5278,#5288c1);
-    display:flex; align-items:center; justify-content:center;
-    font-weight:700; font-size:17px; color:#fff; }}
-  .header-name {{ font-size:16px; font-weight:600; line-height:1.3; }}
+  .avatar-fallback {{ display:flex; align-items:center;
+    justify-content:center; font-weight:700; color:#fff; }}
+  .avatar.avatar-fallback {{ font-size:16px; }}
+  .header-info {{ min-width:0; flex:1 1 auto; }}
+  .header-name {{ font-size:16px; font-weight:600; line-height:1.3;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
   .header-sub {{ font-size:12.5px; color:#8a98a5; line-height:1.5;
-    direction:rtl; }}
-  .notice {{ max-width:720px; margin:12px auto 0; padding:10px 14px;
-    background:#182533; border:1px solid #22364a; border-radius:12px;
-    font-size:12.5px; line-height:1.9; color:#a9bccb; }}
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .header-actions {{ color:#8a98a5; font-size:18px; letter-spacing:6px;
+    flex:0 0 auto; user-select:none; }}
+  .notice {{ max-width:720px; margin:12px auto 0; width:calc(100% - 24px);
+    padding:9px 14px; background:rgba(24,37,51,.92);
+    border-radius:14px; font-size:12.5px; line-height:1.9;
+    color:#a9bccb; text-align:center;
+    box-shadow:0 1px 2px rgba(0,0,0,.35); }}
   .reason {{ font-weight:600; color:#e8eef2; }}
-  .chat-area {{ padding:14px 12px 28px; display:flex;
-    flex-direction:column; gap:3px; max-width:720px; margin:0 auto; }}
-  .day-sep {{ text-align:center; margin:12px 0 8px; }}
-  .day-sep span {{ background:#1c2b3a; color:#cfe0ee; font-size:12px;
-    padding:3px 12px; border-radius:12px; }}
-  .row {{ display:flex; width:100%; }}
+  .chat-area {{ padding:12px 12px 18px; display:flex;
+    flex-direction:column; gap:2px; max-width:720px; margin:0 auto; }}
+  .day-sep {{ text-align:center; margin:14px 0 9px; position:sticky;
+    top:64px; z-index:2; }}
+  .day-sep span {{ background:rgba(28,43,58,.92); color:#d7e6f2;
+    font-size:12px; font-weight:600; padding:4px 13px;
+    border-radius:14px; box-shadow:0 1px 2px rgba(0,0,0,.3); }}
+  .row {{ display:flex; width:100%; align-items:flex-end; gap:6px; }}
+  .row-group-first {{ margin-top:9px; }}
   .row-in {{ justify-content:flex-start; }}
   .row-out {{ justify-content:flex-end; }}
-  .bubble {{ max-width:min(78%,520px); padding:7px 11px 5px;
-    border-radius:14px; position:relative; word-wrap:break-word;
+  .msg-avatar, .msg-avatar-spacer {{ width:30px; height:30px;
+    flex:0 0 auto; }}
+  .msg-avatar {{ border-radius:50%; object-fit:cover; font-size:12px; }}
+  .bubble {{ max-width:min(78%,520px); padding:6px 10px 4px;
+    border-radius:15px; position:relative; word-wrap:break-word;
     overflow-wrap:anywhere; box-shadow:0 1px 2px rgba(0,0,0,.35); }}
-  .bubble.in {{ background:#182533; border-bottom-right-radius:4px; }}
-  .bubble.out {{ background:#2b5278; border-bottom-left-radius:4px; }}
+  .bubble.in {{ background:#182533; }}
+  .bubble.out {{ background:#2b5278; }}
+  .bubble.in.group-first {{ border-top-right-radius:6px; }}
+  .bubble.in.has-tail {{ border-bottom-right-radius:4px; }}
+  .bubble.out.group-first {{ border-top-left-radius:6px; }}
+  .bubble.out.has-tail {{ border-bottom-left-radius:4px; }}
+  .bubble.has-tail::after {{ content:""; position:absolute; bottom:0;
+    width:9px; height:12px; }}
+  .bubble.in.has-tail::after {{ right:-6px;
+    background:radial-gradient(circle at 100% 0, transparent 9px, #182533 9.5px); }}
+  .bubble.out.has-tail::after {{ left:-6px;
+    background:radial-gradient(circle at 0 0, transparent 9px, #2b5278 9.5px); }}
   .bubble.deleted {{ outline:2px solid #e05656; background:#3a1f24; }}
+  .bubble.deleted.has-tail::after {{ background:none; }}
   .del-badge {{ display:inline-block; background:#e05656; color:#fff;
     font-size:11px; padding:1px 8px; border-radius:8px; margin-bottom:5px; }}
-  .sender {{ font-size:13px; font-weight:600; color:#7fb3e0;
-    margin-bottom:2px; }}
-  .reply-quote {{ border-right:3px solid #5288c1; background:rgba(255,255,255,.06);
-    border-radius:6px; padding:4px 8px; margin-bottom:5px; }}
+  .sender {{ font-size:13px; font-weight:600; margin-bottom:2px;
+    line-height:1.5; }}
+  .sender-username, .sender-id {{ font-weight:500; opacity:.85;
+    font-size:12px; }}
+  .sender-sep {{ opacity:.55; }}
+  .reply-quote {{ border-right:3px solid #5288c1;
+    background:rgba(255,255,255,.06); border-radius:6px;
+    padding:4px 8px; margin-bottom:5px; }}
   .reply-name {{ font-size:12px; font-weight:600; color:#7fb3e0; }}
-  .reply-text {{ font-size:12.5px; color:#c4d3df; white-space:pre-wrap; }}
+  .reply-text {{ font-size:12.5px; color:#c4d3df; white-space:pre-wrap;
+    overflow:hidden; text-overflow:ellipsis; }}
   .bubble-text {{ font-size:14.5px; line-height:1.55;
     white-space:pre-wrap; }}
-  .bubble-time {{ font-size:11px; color:#8a98a5; text-align:left;
-    margin-top:3px; direction:ltr; }}
-  .bubble.out .bubble-time {{ color:#a9c6e2; }}
-  .bubble-media {{ max-width:100%; max-height:420px; border-radius:10px;
-    margin-bottom:5px; display:block; }}
-  .media-missing {{ font-size:12.5px; color:#8a98a5; padding:5px 0; }}
+  .msg-link {{ color:#7fc1ff; text-decoration:none; }}
+  .mention {{ color:#7fc1ff; }}
+  .bubble-meta {{ display:flex; align-items:center; gap:3px;
+    justify-content:flex-start; direction:ltr; margin-top:2px;
+    font-size:11px; color:#8a98a5; user-select:none; }}
+  .bubble.out .bubble-meta {{ color:#a9c6e2; }}
+  .ticks {{ color:#6fc3ff; font-size:11px; letter-spacing:-3px;
+    margin-right:3px; }}
+  .bubble-media {{ max-width:100%; max-height:420px; border-radius:11px;
+    margin-bottom:4px; display:block; }}
+  .sticker-media {{ max-width:170px; max-height:170px;
+    border-radius:0; }}
+  .video-note {{ width:200px; height:200px; object-fit:cover;
+    border-radius:50%; }}
+  .media-placeholder, .file-row {{ display:flex; align-items:center;
+    gap:10px; padding:5px 2px; min-width:min(240px,62vw); }}
+  .media-icon {{ width:42px; height:42px; border-radius:50%;
+    background:#2b5278; display:flex; align-items:center;
+    justify-content:center; font-size:19px; flex:0 0 auto; }}
+  .bubble.out .media-icon {{ background:#3d6b99; }}
+  .media-meta {{ display:flex; flex-direction:column; min-width:0; }}
+  .media-title {{ font-size:13.5px; font-weight:600; color:#e8eef2;
+    overflow-wrap:anywhere; line-height:1.45; }}
+  .media-sub {{ font-size:12px; color:#8a98a5; line-height:1.5; }}
+  .bubble.out .media-sub {{ color:#a9c6e2; }}
   .voice-row {{ display:flex; align-items:center; gap:8px; }}
-  .voice-icon {{ font-size:18px; }}
-  audio {{ width:230px; max-width:60vw; height:36px; }}
-  .file-row {{ display:block; color:#9ecbff; text-decoration:none;
-    font-size:13.5px; padding:4px 0; overflow-wrap:anywhere; }}
-  .file-size {{ color:#8a98a5; font-size:12px; }}
+  .voice-icon {{ width:42px; height:42px; border-radius:50%;
+    background:#2b5278; display:flex; align-items:center;
+    justify-content:center; font-size:18px; flex:0 0 auto; }}
+  .bubble.out .voice-icon {{ background:#3d6b99; }}
+  .voice-wave {{ display:flex; align-items:center; gap:2px;
+    direction:ltr; }}
+  .voice-wave span {{ width:3px; border-radius:2px;
+    background:#7fb3e0; display:block; }}
+  audio {{ width:210px; max-width:56vw; height:34px; }}
+  .file-row {{ color:#9ecbff; text-decoration:none; }}
   .empty {{ text-align:center; color:#8a98a5; padding:36px 12px;
     font-size:14px; line-height:2; }}
+  .composer {{ position:sticky; bottom:0; background:#17212b;
+    border-top:1px solid #0a0f16; padding:9px 12px; }}
+  .composer-inner {{ max-width:696px; margin:0 auto; display:flex;
+    align-items:center; gap:10px; color:#8a98a5; font-size:13.5px; }}
+  .composer-field {{ flex:1 1 auto; background:#0e1621;
+    border-radius:20px; padding:9px 15px; }}
   .footer {{ text-align:center; color:#5f7285; font-size:11.5px;
-    padding:0 12px 24px; line-height:1.9; }}
+    padding:10px 12px 16px; line-height:1.9; }}
 </style>
 </head>
 <body>
   <div class="header">
+    <div class="header-back" aria-hidden="true">‹</div>
     {avatar_html}
-    <div>
+    <div class="header-info">
       <div class="header-name">{_esc(peer_name)}</div>
-      <div class="header-sub">{_esc(header_sub)}</div>
+      <div class="header-sub">{header_sub}</div>
     </div>
+    <div class="header-actions" aria-hidden="true">🔍 ⋮</div>
   </div>
   <div class="notice">
     {reason_html}
@@ -734,6 +997,11 @@ def build_chat_html(profile, messages, *, tz=None, reason="",
     {''.join(bubbles)}
   </div>
   <div class="footer">CiaNet Self ᵛ¹ˑ³ — خروجی چت</div>
+  <div class="composer"><div class="composer-inner">
+    <span aria-hidden="true">😀</span>
+    <div class="composer-field">این خروجی فقط خواندنی است</div>
+    <span aria-hidden="true">📎 🎙</span>
+  </div></div>
 </body>
 </html>
 """
@@ -753,6 +1021,11 @@ def write_export_file(store, owner_id, chat_id, *, profile=None,
         "peer_username": (profile or {}).get("peer_username")
         or chat.get("peer_username") or "",
         "avatar_bytes": (profile or {}).get("avatar_bytes"),
+        "avatar_mime": (profile or {}).get("avatar_mime"),
+        "peer_id": (profile or {}).get("peer_id"),
+        "owner_name": (profile or {}).get("owner_name"),
+        "owner_username": (profile or {}).get("owner_username"),
+        "owner_id": (profile or {}).get("owner_id"),
     }
     html_doc = build_chat_html(merged, messages, tz=tz, reason=reason)
     out_dir = out_dir or os.path.join(store.media_dir, "exports")

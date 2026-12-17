@@ -174,7 +174,9 @@ def test_self_wiring_source():
     assert "_handle_chat_export_cmd" in src
     assert "is_export_command" in src
     # خروجی از مسیر موجود تحویل به پیوی ربات می‌رود
-    assert "_deliver_to_bot_pv(\n                file=path" in src
+    # تحویل فعلی لینک امن است (نه فایل): create_export_link + متن لینک
+    assert "create_export_link" in src
+    assert "_deliver_to_bot_pv(\n                text=text, via_helper=True)" in src
     # کمک راهنما ثبت شده
     help_src = open(os.path.join(ROOT, "cianet/help_text.py"),
                     encoding="utf-8").read()

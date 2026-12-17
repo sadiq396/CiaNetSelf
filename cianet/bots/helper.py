@@ -531,15 +531,25 @@ class HelperBot:
         """
         card_path, caption, buttons = await self._build_panel_card(
             event, lang)
+        # فایل کارت نباید اینجا پاک شود: builder.photo آپلود را تا
+        # answer/click عقب می‌اندازد و پاک‌کردن فوری یعنی نتیجه
+        # اینلاین خراب و پنل بدون دکمه (باگ زنده). فایل‌های موقت
+        # قدیمی‌تر از یک ساعت همین‌جا جمع می‌شوند.
         try:
-            return await event.builder.photo(
-                card_path,
-                text=self._caption_html(caption),
-                parse_mode="html",
-                buttons=buttons,
-            )
-        finally:
-            self._remove_panel_card(card_path)
+            import glob as _glob
+            import time as _time
+            for _old in _glob.glob("/tmp/cianet_panel_*.png"):
+                if _old != card_path and _time.time() - \
+                        os.path.getmtime(_old) > 3600:
+                    os.remove(_old)
+        except Exception:
+            pass
+        return await event.builder.photo(
+            card_path,
+            text=self._caption_html(caption),
+            parse_mode="html",
+            buttons=buttons,
+        )
 
     async def _send_panel_message(self, event, lang: str):
         """پنل مستقیم ربات راهنما: دقیقاً یک پیام مرتب — عکس کارت +
@@ -744,6 +754,7 @@ class HelperBot:
             ("📊 آمار و تگ", "📊 Stats & tags", "hp:statsTags"),
             ("🪪 کارت اطلاعات کاربر", "🪪 Profile card", "hp:profileCard"),
             ("🖼️ تبدیل عکس", "🖼️ Convert photo", "hp:convertPhoto"),
+            ("🎵 آهنگ", "🎵 Music", "hp:music"),
             # تبچی داخل ابزارها نیست؛ فقط صفحه ۱ پنل اصلی است.
             # کریپتو برعکس فقط همین‌جا داخل ابزارهاست.
             ("💰 کریپتو", "💰 Crypto", f"hb:{lang}:crypto"),
@@ -811,6 +822,10 @@ class HelperBot:
                          "روی عکس ریپلای بزن:\n`.تبدیل به دایره` — ویدیوی دایره‌ای\n"
                          "`.تبدیل به استیکر` — استیکر WEBP\n`.تبدیل به گیف` — گیف متحرک",
                          ".تبدیل به دایره", None),
+        "music": ("🎵 **آهنگ**",
+                  "`.جستجو آهنگ اسم آهنگ` از یوتیوب صوتی می‌فرستد.\n"
+                  "`.پیشنهاد آهنگ` آهنگ رندوم بالای 3 دقیقه از کانال‌های عمومی می‌فرستد. هر دو در همان چت و با نوار پیشرفت.",
+                  ".پیشنهاد آهنگ", None),
         "tabchi": ("🔁 **تبچی**",
                    "۱) `.تبچی روشن`\n۲) روی پیام ریپلای بزن\n۳) `.انتخاب تبچی 10`\n"
                    "`.تبچی وضعیت` · `.تبچی خاموش` — فاصله ۵ تا ۱۴۴۰ دقیقه.",
@@ -3201,6 +3216,20 @@ class HelperBot:
                 await event.answer(
                     [result], cache_time=0, private=True)
             except Exception as e:
-                print(f"⚠️ [helper] inline: {type(e).__name__}")
+                print(f"⚠️ [helper] inline: {type(e).__name__}: {e}")
+                try:
+                    _fb = await event.builder.article(
+                        title="CiaNet Self",
+                        description="پنل مدیریت",
+                        text=self.home_text_html(
+                            lang, None,
+                            getattr(event, "sender_id", None)),
+                        parse_mode="html",
+                        buttons=self._own_buttons(
+                            self.home_buttons(lang),
+                            getattr(event, "sender_id", None)))
+                    await event.answer([_fb], cache_time=0, private=True)
+                except Exception as _e2:
+                    print(f"⚠️ [helper] inline fallback: {_e2}")
 
 
