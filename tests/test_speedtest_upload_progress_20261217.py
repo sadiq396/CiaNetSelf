@@ -38,5 +38,5 @@ assert "84,100.4" in seg  # needle inner end at r=16 from centre
 assert 'class="speed-start"' in seg and "شروع تست اینترنت" in seg
 assert "تست دوباره" in seg and "speed-go" not in seg
 assert "آماده تست" in seg and seg.index('id="spUnit"') < seg.index('id="spPhase"')
-assert "?v=91" in idx and "?v=90" not in idx
+assert "?v=92" in idx and "?v=91" not in idx
 print("speedtest upload+progress 20261217 PASS")

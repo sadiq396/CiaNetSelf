@@ -748,8 +748,12 @@ class SelfBot:
             # اگر تلتون/تلگرام آن را نرساند، دستور .خروجی چت مسیر
             # دستی همان خروجی است.
             try:
-                from telethon.tl.types import UpdateDeleteHistory
-                @self.client.on(events.Raw(types=[UpdateDeleteHistory]))
+                # روی تلتون زنده (1.46) ایمپورت UpdateDeleteHistory
+                # از telethon.tl.types خطا می‌داد و هندلر اصلاً ثبت
+                # نمی‌شد؛ فیلتر بر اساس نام کلاس آپدیت، بدون ایمپورت.
+                @self.client.on(events.Raw(
+                    func=lambda u: type(u).__name__
+                    == "UpdateDeleteHistory"))
                 async def del_hist_h(update):
                     await self._safe_handler(
                         "del_hist_h", self._on_delete_history, update)
@@ -1837,6 +1841,10 @@ class SelfBot:
                 _uf.claim_next_gadm_request, _db, owner_ids)
             if areq:
                 await self._run_gadm_request(areq)
+            _cid_req = await asyncio.to_thread(
+                _uf.claim_next_chat_id_request, _db, owner_ids)
+            if _cid_req:
+                await self._run_chat_id_request(_cid_req)
         except Exception as e:
             print(f"⚠️ [{self.tag}] ادمین‌های گروه: {type(e).__name__}: {e}")
         # ۵) بکاپ خودکار تنظیمات (حداکثر هر دقیقه چک می‌شود)
@@ -2434,6 +2442,213 @@ class SelfBot:
                 "owner": owner, "admins": admins,
                 "truncated": truncated}
 
+    async def _compute_chat_identity(self, chat_ref=None, entity=None):
+        """آیدی عددی گروه/کانال + مالک اگر تلگرام نشان بدهد.
+
+        marked_id همان آیدی کامل Bot API است (-100… برای
+        سوپرگروه/کانال، -id برای گروه معمولی) و raw_id آیدی خام
+        entity. مالک فقط از نقش Creator در فهرست ادمین‌ها یا
+        entity.creator؛ اگر تلگرام نشان ندهد owner=None می‌ماند.
+        """
+        if entity is None:
+            entity = await asyncio.wait_for(
+                self._resolve_ref_entity(chat_ref), timeout=30)
+        raw_id = int(getattr(entity, "id"))
+        etype = type(entity).__name__
+        is_channel = etype == "Channel" or bool(
+            getattr(entity, "broadcast", False)
+            or getattr(entity, "megagroup", False))
+        is_user = etype == "User"
+        if is_user:
+            kind, kind_fa, marked = "user", "کاربر", raw_id
+            title = " ".join(
+                x for x in (getattr(entity, "first_name", None),
+                            getattr(entity, "last_name", None)) if x)
+        elif is_channel:
+            if getattr(entity, "broadcast", False) and not getattr(
+                    entity, "megagroup", False):
+                kind, kind_fa = "channel", "کانال"
+            else:
+                kind, kind_fa = "supergroup", "سوپرگروه"
+            marked = int(f"-100{raw_id}")
+            title = getattr(entity, "title", None) or ""
+        else:
+            kind, kind_fa, marked = "group", "گروه", -raw_id
+            title = getattr(entity, "title", None) or ""
+        members = getattr(entity, "participants_count", None)
+        if members is None and not is_user:
+            try:
+                total = await asyncio.wait_for(
+                    self.client.get_participants(entity, limit=0),
+                    timeout=15)
+                members = getattr(total, "total", None)
+            except Exception:
+                members = None
+        owner = None
+        if not is_user:
+            if getattr(entity, "creator", False):
+                try:
+                    me = await self.client.get_me()
+                    owner = {
+                        "id": int(me.id),
+                        "name": " ".join(
+                            x for x in (
+                                getattr(me, "first_name", None),
+                                getattr(me, "last_name", None)) if x),
+                        "username": getattr(me, "username", None) or ""}
+                except Exception:
+                    owner = None
+            if owner is None:
+                _filter = None
+                if is_channel:
+                    try:
+                        from telethon.tl.types import (
+                            ChannelParticipantsAdmins)
+                        _filter = ChannelParticipantsAdmins()
+                    except Exception:
+                        _filter = None
+                try:
+                    async for user in self.client.iter_participants(
+                            entity, filter=_filter, limit=1000):
+                        part = getattr(user, "participant", None)
+                        ptype = (type(part).__name__
+                                 if part is not None else "")
+                        if ("Creator" in ptype or bool(
+                                getattr(part, "creator", False))):
+                            owner = {
+                                "id": int(user.id),
+                                "name": " ".join(
+                                    x for x in (
+                                        getattr(user, "first_name",
+                                                None),
+                                        getattr(user, "last_name",
+                                                None)) if x),
+                                "username": (
+                                    getattr(user, "username", None)
+                                    or "")}
+                            break
+                except Exception:
+                    owner = None
+        username = getattr(entity, "username", None) or ""
+        return {"chat_ref": str(chat_ref or ""),
+                "kind": kind, "kind_fa": kind_fa, "title": title,
+                "username": username, "marked_id": marked,
+                "raw_id": raw_id,
+                "members_count": (int(members)
+                                  if members is not None else None),
+                "owner": owner,
+                "link": (f"https://t.me/{username}" if username
+                         else "")}
+
+    async def _run_chat_id_request(self, req):
+        from cianet.core import DB_PATH as _db
+        from cianet import user_features as _uf
+        _owner = req.get("user_id") or self._owner_uid()
+        _pmsg, _pedit = await self._helper_progress(
+            _owner, "🪪 در حال گرفتن آیدی عددی گروه/کانال…")
+        _prog = (AnimatedProgress(
+            _pedit, "🪪 در حال گرفتن آیدی عددی گروه/کانال…",
+            cap=90, interval=0.9, tau=2.5).start()
+            if _pedit else None)
+        _ok = False
+        try:
+            data = await asyncio.wait_for(
+                self._compute_chat_identity(req["chat_ref"]),
+                timeout=90)
+            text = _uf.format_chat_identity_fa(data)
+            _ok = True
+            await asyncio.to_thread(
+                _uf.finish_chat_id_request, _db, req["id"], True,
+                data, text)
+        except ValueError as ve:
+            text = f"🪪 **آیدی عددی**\n❌ {ve}"
+            await asyncio.to_thread(
+                _uf.finish_chat_id_request, _db, req["id"], False,
+                None, text)
+        except Exception as e:
+            text = ("🪪 **آیدی عددی**\n❌ گرفته نشد: گروه/کانال "
+                    "پیدا نشد یا اکانتت به آن دسترسی ندارد "
+                    f"({type(e).__name__}). لینک عمومی، @یوزرنیم "
+                    "یا آیدی عددی را بده؛ لینک دعوت خصوصی بدون "
+                    "عضویت باز نمی‌شود.")
+            await asyncio.to_thread(
+                _uf.finish_chat_id_request, _db, req["id"], False,
+                None, text)
+        try:
+            if _prog is not None:
+                await _prog.stop()
+            _done = False
+            if _pmsg is not None:
+                from cianet.bots.helper import HelperBot as _HB
+                _head = progress_text(
+                    "✅ آیدی عددی گرفته شد" if _ok
+                    else "❌ آیدی عددی گرفته نشد", 100)
+                _done = await _HB.edit_via_helper(
+                    _pmsg, _head + "\n\n" + text)
+            if not _done:
+                await self._deliver_to_bot_pv(
+                    text=text, via_helper=True, owner_id=_owner)
+        except Exception:
+            pass
+
+    async def _handle_chat_id_cmd(self, event, text):
+        """`.آیدی عددی گروه` در همان گروه؛ با لینک/@یوزرنیم در هرجا.
+        `.آیدی عددی کانال <لینک>` هم همین است. نتیجه کارت پرمیوم
+        با آیدی کامل و خام و مالک (اگر تلگرام نشان بدهد)."""
+        from cianet import user_features as _uf
+        parts = text.lstrip(".").split()
+        ref = ""
+        # متن بدون نقطه می‌آید: آیدی عددی [گروه/کانال] [لینک]
+        rest = parts[2:] if len(parts) > 1 and parts[1] == "عددی" else parts[1:]
+        if rest and rest[0] in ("گروه", "کانال", "سوپرگروه"):
+            rest = rest[1:]
+        if rest:
+            ref = rest[0].strip()
+        _prog = self._wait_progress(
+            event, "🪪 در حال گرفتن آیدی عددی گروه/کانال…")
+        try:
+            if ref:
+                data = await asyncio.wait_for(
+                    self._compute_chat_identity(ref), timeout=90)
+            else:
+                chat = await event.get_chat()
+                if chat is None or type(chat).__name__ == "User":
+                    await _prog.stop()
+                    await event.edit(
+                        "🪪 **آیدی عددی گروه/کانال**\n\n"
+                        "داخل همان گروه/کانال بنویس:\n"
+                        "`.آیدی عددی گروه`\n"
+                        "یا با لینک در هرجا:\n"
+                        "`.آیدی عددی گروه https://t.me/group`\n"
+                        "`.آیدی عددی کانال https://t.me/channel`")
+                    return
+                data = await asyncio.wait_for(
+                    self._compute_chat_identity(entity=chat),
+                    timeout=90)
+            out = _uf.format_chat_identity_fa(data)
+        except ValueError as ve:
+            out = f"🪪 **آیدی عددی**\n❌ {ve}"
+        except Exception as e:
+            out = ("🪪 **آیدی عددی**\n❌ گرفته نشد: گروه/کانال "
+                   "پیدا نشد یا اکانتت به آن دسترسی ندارد "
+                   f"({type(e).__name__}). لینک عمومی، @یوزرنیم "
+                   "یا آیدی عددی را بده؛ لینک دعوت خصوصی بدون "
+                   "عضویت باز نمی‌شود.")
+        finally:
+            try:
+                await _prog.stop()
+            except Exception:
+                pass
+        try:
+            await event.edit(
+                progress_text("✅ آیدی عددی گرفته شد", 100)
+                + "\n\n" + out)
+        except Exception:
+            try:
+                await event.reply(out)
+            except Exception:
+                pass
+
     async def _run_gadm_request(self, req):
         """درخواست مینی‌اپ/پنل/دستور با لینک: نوار پیشرفت پرمیوم
         0 تا 100 و نتیجه، هر دو داخل پیوی ربات کمکی (همان ربات
@@ -2503,7 +2718,6 @@ class SelfBot:
             pass
 
     @staticmethod
-    @staticmethod
     def _wait_progress(event, title):
         """نوار پیشرفت 0 تا 100 برای انتظارهای شبکه‌ای (قیمت و…):
         کم‌کم تا 90 پر می‌شود، با رسیدن نتیجه 100 و با خطا ❌."""
@@ -2511,6 +2725,26 @@ class SelfBot:
             await event.edit(text)
         return AnimatedProgress(
             _edit, title, cap=90, interval=0.9, tau=2.5).start()
+
+    @staticmethod
+    def _scan_progress_pct(scanned):
+        """درصد اسکن با کل نامعلوم: تا 90 بالا می‌رود، 100 فقط پایان."""
+        import math as _math
+        return round(90 * (1 - _math.exp(-max(0, int(scanned)) / 150.0)))
+
+    async def _helper_progress(self, owner_id, title):
+        """پیام پیشرفت در پیوی ربات کمکی؛ (msg, edit) یا (None, None)."""
+        try:
+            from cianet.bots.helper import HelperBot as _HB
+            msg = await _HB.send_via_helper(
+                owner_id, progress_text(title, 0))
+            if msg is None:
+                return None, None
+            async def _edit(text, _m=msg):
+                await _HB.edit_via_helper(_m, text)
+            return msg, _edit
+        except Exception:
+            return None, None
 
     def _media_progress_callback(edit, title):
         """Telethon progress_callback(current, total) -> نوار ▰▱ زنده.
@@ -2990,6 +3224,19 @@ class SelfBot:
                             media_bytes = None
                     except Exception:
                         media_bytes = None
+            elif media_type and media_type not in (
+                    "contact", "location", "poll"):
+                # گروه/کانال: رسانه دانلود نمی‌شود (سرور کوچک است)،
+                # ولی نوع/حجمش در آرشیو می‌ماند تا جای‌نگهدار بیاید.
+                media_size = (getattr(message.file, "size", None)
+                              if getattr(message, "file", None)
+                              else None)
+                media_mime = (getattr(message.file, "mime_type", None)
+                              if getattr(message, "file", None)
+                              else None)
+                media_ttl = getattr(
+                    getattr(message, "media", None),
+                    "ttl_seconds", None)
 
             _reply_to_me = bool(
                 getattr(message, "reply_to_msg_id", None)
@@ -3056,7 +3303,7 @@ class SelfBot:
             # همان پیام/رسانه‌ی کش‌شده روی دیسک هم می‌نشیند تا
             # بعد از حذف دوطرفه‌ی چت (یا ری‌استارت) خروجی HTML
             # ساخته شود. خطای آرشیو هرگز ردیاب را نمی‌شکند.
-            if _is_priv:
+            if chat_id != TELEGRAM_SERVICE_ID:
                 try:
                     await self._archive_message(
                         message, chat_id, media_type=media_type,
@@ -4331,7 +4578,7 @@ class SelfBot:
 
 
     # ─── پاکسازی حساب‌های حذف‌شده (Deleted Account) ──────────────
-    async def _scan_deleted_accounts(self):
+    async def _scan_deleted_accounts(self, progress=None):
         """دیالوگ‌ها و مخاطب‌های «حساب حذف‌شده» اکانت خود کاربر.
 
         خروجی: [{id, name, kind: dialog|contact|both, access_hash}]
@@ -4358,10 +4605,17 @@ class SelfBot:
                     cur["access_hash"] = getattr(
                         entity, "access_hash", None)
 
+        _scanned = 0
         async for dialog in self.client.iter_dialogs():
+            _scanned += 1
             entity = getattr(dialog, "entity", None)
             if entity is not None and type(entity).__name__ == "User":
                 _add(entity, "dialog")
+            if progress is not None and _scanned % 10 == 0:
+                try:
+                    await progress(_scanned, len(found))
+                except Exception:
+                    pass
         try:
             from telethon.tl.functions.contacts import (
                 GetContactsRequest)
@@ -4408,7 +4662,13 @@ class SelfBot:
                 failed += 1
             if progress is not None:
                 try:
-                    await progress(deleted)
+                    await progress(deleted, len(items or []),
+                                   deleted + failed)
+                except TypeError:
+                    try:
+                        await progress(deleted)
+                    except Exception:
+                        pass
                 except Exception:
                     pass
             await asyncio.sleep(0.3)
@@ -4433,7 +4693,26 @@ class SelfBot:
         from cianet.core import DB_PATH as _db
         from cianet import miniapp_api as _ma
 
+        _owner = req.get("user_id") or self._owner_uid()
+        _title = ("⏳ در حال اسکن حساب‌های حذف‌شده…"
+                  if req.get("action") == "scan"
+                  else "⏳ در حال حذف حساب‌های حذف‌شده…")
+        _pmsg, _pedit = await self._helper_progress(_owner, _title)
+        _prog = (AnimatedProgress(_pedit, _title, cap=90,
+                                  interval=0.9, tau=2.5).start()
+                 if _pedit and req.get("action") == "scan" else None)
+
         async def _finish(ok, found, deleted, preview, result):
+            try:
+                if _prog is not None:
+                    await _prog.stop()
+                if _pedit is not None:
+                    await _pedit(progress_text(
+                        "✅ پاکسازی حذف‌شده‌ها تمام شد" if ok
+                        else "❌ پاکسازی حذف‌شده‌ها ناموفق بود",
+                        100 if ok else 0))
+            except Exception:
+                pass
             try:
                 await asyncio.to_thread(
                     _ma.finish_cleanup_request, _db, req["id"], ok,
@@ -4447,7 +4726,13 @@ class SelfBot:
 
         try:
             if req["action"] == "scan":
-                items = await self._scan_deleted_accounts()
+                async def _scan_prog(scanned, found_n):
+                    await asyncio.to_thread(
+                        _ma.update_cleanup_progress, _db, req["id"], 0,
+                        progress_pct=self._scan_progress_pct(scanned),
+                        progress_done=scanned, progress_total=0)
+                items = await self._scan_deleted_accounts(
+                    progress=_scan_prog)
                 if not items:
                     await _finish(
                         True, 0, 0, [],
@@ -4470,10 +4755,16 @@ class SelfBot:
                     " دوباره اسکن کن.")
                 return
 
-            async def _progress(deleted):
+            _thr = ProgressThrottle(min_interval=1.8, min_delta_pct=5)
+            async def _progress(deleted, total=0, done=0):
                 await asyncio.to_thread(
                     _ma.update_cleanup_progress, _db, req["id"],
-                    deleted)
+                    deleted, progress_done=done or deleted,
+                    progress_total=total)
+                if _pedit is not None and _thr.should_emit(
+                        percent_of(done or deleted, total)):
+                    await _pedit(progress_text(
+                        _title, done=done or deleted, total=total))
 
             deleted, failed = await self._cleanup_deleted_accounts(
                 items, progress=_progress)
@@ -4593,10 +4884,14 @@ class SelfBot:
                 await event.edit(text)
 
         if not confirm:
-            if not private:
-                await event.edit(
-                    "⏳ در حال اسکن حساب‌های حذف‌شده…")
-            items = await self._scan_deleted_accounts()
+            _prog = (self._wait_progress(
+                event, "⏳ در حال اسکن حساب‌های حذف‌شده…")
+                if not private else None)
+            try:
+                items = await self._scan_deleted_accounts()
+            finally:
+                if _prog is not None:
+                    await _prog.stop()
             self._deleted_cleanup_pending = items
             if not items:
                 await _say(
@@ -4615,10 +4910,23 @@ class SelfBot:
                 " بعد تایید کن.")
             return
         self._deleted_cleanup_pending = None
+        _thr = ProgressThrottle(min_interval=1.8, min_delta_pct=5)
+        async def _del_prog(deleted, total=0, done=0):
+            if private:
+                return
+            if _thr.should_emit(percent_of(done or deleted, total)):
+                try:
+                    await event.edit(progress_text(
+                        f"⏳ در حال حذف {len(items)} حساب حذف‌شده…",
+                        done=done or deleted, total=total))
+                except Exception:
+                    pass
         if not private:
-            await event.edit(
-                f"⏳ در حال حذف {len(items)} حساب حذف‌شده…")
-        deleted, failed = await self._cleanup_deleted_accounts(items)
+            await event.edit(progress_text(
+                f"⏳ در حال حذف {len(items)} حساب حذف‌شده…",
+                0, done=0, total=len(items)))
+        deleted, failed = await self._cleanup_deleted_accounts(
+            items, progress=_del_prog)
         result = (f"✅ پاکسازی انجام شد: {deleted} گفتگو/مخاطب "
                   "حذف‌شده از اکانتت پاک شد.")
         if failed:
@@ -4661,7 +4969,7 @@ class SelfBot:
             days = max(1, min(num, 3650))
         return kind, days, bool(m.group(5))
 
-    async def _scan_inactive_chats(self, kind, days=60):
+    async def _scan_inactive_chats(self, kind, days=60, progress=None):
         """کانال/گروه‌هایی که دست‌کم ``days`` روز فعالیت نداشته‌اند.
 
         آخرین فعالیت از آخرین پیام دیالوگ می‌آید. کانال/گروهی که
@@ -4675,7 +4983,14 @@ class SelfBot:
         from datetime import datetime as _dt
         now = _dt.now(timezone.utc)
         found = []
+        _scanned = 0
         async for dialog in self.client.iter_dialogs():
+            _scanned += 1
+            if progress is not None and _scanned % 10 == 0:
+                try:
+                    await progress(_scanned, len(found))
+                except Exception:
+                    pass
             entity = getattr(dialog, "entity", None)
             if entity is None:
                 continue
@@ -4741,7 +5056,13 @@ class SelfBot:
                 failed += 1
             if progress is not None:
                 try:
-                    await progress(left)
+                    await progress(left, len(items or []),
+                                   left + failed)
+                except TypeError:
+                    try:
+                        await progress(left)
+                    except Exception:
+                        pass
                 except Exception:
                     pass
             await asyncio.sleep(0.3)
@@ -4779,7 +5100,27 @@ class SelfBot:
             "group": ".حذف گروه‌های بی‌فعالیت"}.get(
                 kind, ".حذف گروه و کانال‌های بی‌فعالیت")
 
+        _owner = req.get("user_id") or self._owner_uid()
+        _title = (f"⏳ در حال اسکن {noun}‌های بی‌فعالیت…"
+                  if req.get("action") == "scan"
+                  else f"⏳ در حال خروج از {noun}‌های بی‌فعالیت…")
+        _pmsg, _pedit = await self._helper_progress(_owner, _title)
+        _prog = (AnimatedProgress(_pedit, _title, cap=90,
+                                  interval=0.9, tau=2.5).start()
+                 if _pedit and req.get("action") == "scan" else None)
+
         async def _finish(ok, found, left, preview, result):
+            try:
+                if _prog is not None:
+                    await _prog.stop()
+                if _pedit is not None:
+                    await _pedit(progress_text(
+                        f"✅ اسکن/خروج {noun}‌های بی‌فعالیت تمام شد"
+                        if ok else
+                        f"❌ اسکن/خروج {noun}‌های بی‌فعالیت ناموفق بود",
+                        100 if ok else 0))
+            except Exception:
+                pass
             try:
                 await asyncio.to_thread(
                     _ma.finish_inactive_request, _db, req["id"], ok,
@@ -4793,7 +5134,13 @@ class SelfBot:
 
         try:
             if req["action"] == "scan":
-                items = await self._scan_inactive_chats(kind, days)
+                async def _scan_prog(scanned, found_n):
+                    await asyncio.to_thread(
+                        _ma.update_inactive_progress, _db, req["id"], 0,
+                        progress_pct=self._scan_progress_pct(scanned),
+                        progress_done=scanned, progress_total=0)
+                items = await self._scan_inactive_chats(
+                    kind, days, progress=_scan_prog)
                 if not items:
                     await _finish(
                         True, 0, 0, [],
@@ -4818,9 +5165,16 @@ class SelfBot:
                     "پیدا نشد؛ دوباره اسکن کن.")
                 return
 
-            async def _progress(left):
+            _thr = ProgressThrottle(min_interval=1.8, min_delta_pct=5)
+            async def _progress(left, total=0, done=0):
                 await asyncio.to_thread(
-                    _ma.update_inactive_progress, _db, req["id"], left)
+                    _ma.update_inactive_progress, _db, req["id"], left,
+                    progress_done=done or left, progress_total=total)
+                if _pedit is not None and _thr.should_emit(
+                        percent_of(done or left, total)):
+                    await _pedit(progress_text(
+                        f"⏳ در حال خروج از {total} {noun}…",
+                        done=done or left, total=total))
 
             left, failed = await self._leave_inactive_chats(
                 items, progress=_progress)
@@ -4863,10 +5217,14 @@ class SelfBot:
         if pending is None:
             pending = self._inactive_pending = {}
         if not confirm:
-            if not private:
-                await event.edit(
-                    f"⏳ در حال اسکن {noun}‌های بی‌فعالیت…")
-            items = await self._scan_inactive_chats(kind, days)
+            _prog = (self._wait_progress(
+                event, f"⏳ در حال اسکن {noun}‌های بی‌فعالیت…")
+                if not private else None)
+            try:
+                items = await self._scan_inactive_chats(kind, days)
+            finally:
+                if _prog is not None:
+                    await _prog.stop()
             pending[kind] = items
             if not items:
                 await _say(
@@ -4885,10 +5243,23 @@ class SelfBot:
                 "بعد تایید کن.")
             return
         pending[kind] = None
+        _thr = ProgressThrottle(min_interval=1.8, min_delta_pct=5)
+        async def _leave_prog(left, total=0, done=0):
+            if private:
+                return
+            if _thr.should_emit(percent_of(done or left, total)):
+                try:
+                    await event.edit(progress_text(
+                        f"⏳ در حال خروج از {len(items)} {noun}…",
+                        done=done or left, total=total))
+                except Exception:
+                    pass
         if not private:
-            await event.edit(
-                f"⏳ در حال خروج از {len(items)} {noun}…")
-        left, failed = await self._leave_inactive_chats(items)
+            await event.edit(progress_text(
+                f"⏳ در حال خروج از {len(items)} {noun}…",
+                0, done=0, total=len(items)))
+        left, failed = await self._leave_inactive_chats(
+            items, progress=_leave_prog)
         result = (f"✅ انجام شد: از {left} {noun} بی‌فعالیت "
                   "خارج شدی.")
         if failed:
@@ -4912,7 +5283,7 @@ class SelfBot:
         if r is None or not getattr(r, "photo", None):
             await event.edit("ℹ️ روی یک عکس ریپلای کن — پیامِ ریپلای‌شده عکس ندارد")
             return
-        await event.edit("⏳ در حال تبدیل عکس…")
+        _prog = self._wait_progress(event, "⏳ در حال تبدیل عکس…")
         _base = os.path.join(DOWNLOADS_DIR, f"conv_{random.randint(100000, 9999999)}")
         src = _base + ".jpg"
         _tmp_files = [src]
@@ -4941,6 +5312,10 @@ class SelfBot:
             except Exception:
                 pass
         finally:
+            try:
+                await _prog.stop()
+            except Exception:
+                pass
             for _p in _tmp_files:
                 try:
                     if _p and os.path.exists(_p):
@@ -6059,7 +6434,7 @@ class SelfBot:
                                media_mime, media_bytes, media_size,
                                file_name, sender_name):
         owner = self._owner_uid()
-        if not owner or not chat_id or chat_id <= 0:
+        if not owner or not chat_id:
             return
         if chat_id == TELEGRAM_SERVICE_ID \
                 or getattr(message, "sender_id", None) \
@@ -6074,9 +6449,12 @@ class SelfBot:
             return  # دستور نقطه‌ای سلف، پیام واقعی چت نیست
         if not text.strip() and not media_type:
             return
-        # پروفایل طرف مقابل: در پیام ورودی فرستنده، در خروجی خود چت
-        peer = getattr(message, "chat", None) if message.out \
-            else getattr(message, "sender", None)
+        # پروفایل: گروه/کانال = خود گروه؛ پیوی ورودی = فرستنده؛
+        # پیوی خروجی = خود چت
+        if not getattr(message, "is_private", False) or message.out:
+            peer = getattr(message, "chat", None)
+        else:
+            peer = getattr(message, "sender", None)
         peer_name = (
             getattr(peer, "first_name", None)
             or getattr(peer, "title", None)
@@ -6107,7 +6485,7 @@ class SelfBot:
 
     async def _archive_mark_deleted(self, chat_id, msg_ids):
         owner = self._owner_uid()
-        if not owner or not chat_id or chat_id <= 0:
+        if not owner or not chat_id:
             return
         try:
             await asyncio.to_thread(
@@ -6125,8 +6503,7 @@ class SelfBot:
         """
         from cianet.chat_export import delete_history_chat_id
         chat_id = delete_history_chat_id(update)
-        if not chat_id or chat_id <= 0 \
-                or chat_id == TELEGRAM_SERVICE_ID:
+        if not chat_id or chat_id == TELEGRAM_SERVICE_ID:
             return
         if not self._sync_tracker_setting():
             return
@@ -6151,15 +6528,24 @@ class SelfBot:
             last.pop(chat_id, None)  # تلاش دستی/بعدی ممکن بماند
 
     async def _send_chat_export(self, chat_id, reason=""):
-        """فایل HTML آرشیو یک چت را به پیوی ربات می‌فرستد.
+        """لینک امن خروجی چت را به پیوی ربات کمکی می‌فرستد.
 
-        برمی‌گرداند: (موفق؟, تعداد پیام, مقصد/مسیر فایل نگه‌داشته‌شده)
+        روی لینک بزنی پروفایل/یوزرنیم/آیدی عددی/عکس و چت قبلی
+        می‌آید (همان صفحه‌ی HTML، از پنل سرو می‌شود). اگر لینک
+        ساخته نشد، فایل HTML مثل قبل فرستاده می‌شود تا خروجی گم
+        نشود. برمی‌گرداند: (موفق؟, تعداد پیام, مقصد)
         """
-        from cianet.chat_export import write_export_file
+        from cianet.chat_export import create_export_link
         owner = self._owner_uid()
         if not owner:
             return False, 0, None
         store = self._chat_archive_store()
+        _pmsg, _pedit = await self._helper_progress(
+            owner, "📄 در حال ساخت لینک خروجی چت…")
+        _prog = (AnimatedProgress(
+            _pedit, "📄 در حال ساخت لینک خروجی چت…",
+            cap=90, interval=0.9, tau=2.5).start()
+            if _pedit else None)
         # پروفایل تازه (اسم/یوزرنیم/عکس کوچک) اگر هنوز در دسترس
         # باشد؛ وگرنه همان پروفایل آرشیوشده‌ی قبل از حذف.
         profile = {}
@@ -6184,31 +6570,60 @@ class SelfBot:
                 pass
         except Exception:
             pass
-        path, count = await asyncio.to_thread(
-            write_export_file, store, owner, chat_id,
+        token, count = await asyncio.to_thread(
+            create_export_link, store, owner, chat_id,
             profile=profile, reason=reason, tz=_IRAN_TZ)
-        if not path:
+        if _prog is not None:
+            try:
+                await _prog.stop()
+            except Exception:
+                pass
+        if not token:
+            if _pedit is not None:
+                try:
+                    await _pedit(progress_text(
+                        "❌ خروجی چت ساخته نشد", 0))
+                except Exception:
+                    pass
             return False, 0, None
         chat = await asyncio.to_thread(store.get_chat, owner, chat_id) \
             or {}
         peer_name = profile.get("peer_name") \
             or chat.get("peer_name") or str(chat_id)
-        caption = (
-            f"📄 **خروجی چت با «{peer_name}»**\n"
-            f"💬 {count} پیام ذخیره‌شده — فایل HTML را باز کن تا چت "
-            "را مثل تلگرام ببینی (عکس/ویس داخل خود فایل است).\n"
-            "⚠️ فقط پیام‌هایی که قبل از حذف ذخیره شده بودند داخلش است.")
+        peer_username = profile.get("peer_username") \
+            or chat.get("peer_username") or ""
+        base = (os.environ.get("PANEL_URL", "").strip().rstrip("/")
+                or "https://cianet-self.duckdns.org")
+        link = f"{base}/chat-export/{token}"
+        lines = [f"📄 **خروجی چت با «{peer_name}»**"]
+        if reason:
+            lines.append(reason)
+        if peer_username:
+            lines.append(f"◈ یوزرنیم: @{peer_username}")
+        lines.append(f"◈ آیدی عددی: `{int(chat_id)}`")
+        lines.append(f"💬 {count} پیام ذخیره‌شده")
+        lines.append("")
+        lines.append("🔗 روی لینک بزن تا پروفایل و چت قبلی بیاید:")
+        lines.append(link)
+        lines.append("")
+        lines.append(
+            "⚠️ فقط پیام‌هایی که قبل از حذف ذخیره شده بودند داخلش "
+            "است. لینک ۳۰ روز کار می‌کند و فقط تا وقتی پنل/سرور "
+            "بالاست؛ هرکس لینک را داشته باشد چت را می‌بیند، برای "
+            "کسی نفرستش.")
+        text = "\n".join(lines)
         try:
+            if _pmsg is not None:
+                from cianet.bots.helper import HelperBot as _HB
+                _head = progress_text("✅ لینک خروجی چت ساخته شد", 100)
+                if await _HB.edit_via_helper(
+                        _pmsg, _head + "\n\n" + text):
+                    return True, count, "پیوی ربات"
             dest = await self._deliver_to_bot_pv(
-                file=path, caption=caption, via_helper=True)
+                text=text, via_helper=True)
         except Exception as e:
-            print(f"⚠️ [{self.tag}] ارسال خروجی چت ناموفق بود — "
-                  f"فایل حفظ شد: {path} ({e})")
-            return False, count, path
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+            print(f"⚠️ [{self.tag}] ارسال لینک خروجی چت ناموفق بود: {e}")
+            return False, count, None
         return True, count, dest
 
     async def _handle_chat_export_cmd(self, event, delete_archive=False):
@@ -6226,14 +6641,17 @@ class SelfBot:
             if reply is not None and reply.sender_id \
                     and reply.sender_id != self.my_id:
                 target = int(reply.sender_id)
-        if target is None and not in_group:
-            target = int(event.chat_id) if event.chat_id else None
-        if target is None or target <= 0 \
+        if target is None and event.chat_id:
+            # بدون ریپلای: در پیوی همان کاربر، در گروه/کانال خود
+            # همان گروه/کانال خروجی می‌شود
+            target = int(event.chat_id)
+        if target is None or not target \
                 or target == TELEGRAM_SERVICE_ID \
                 or target == self.my_id \
                 or target in self._owner_ids():
             msg = ("ℹ️ در پیوی همان کاربر بنویس: `.خروجی چت`\n"
-                   "یا در گروه روی پیامش ریپلای کن و بنویس: `.خروجی چت`")
+                   "یا در گروه روی پیامش ریپلای کن و بنویس: `.خروجی چت`\n"
+                   "در گروه بدون ریپلای، خروجی خود همان گروه می‌آید.")
             if in_group:
                 try:
                     await event.delete()
@@ -6260,23 +6678,28 @@ class SelfBot:
             else:
                 await event.edit(msg)
             return
+        _prog = None
         if in_group:
             try:
                 await event.delete()
             except Exception:
                 pass
         else:
-            try:
-                await event.edit("⏳ در حال ساخت خروجی چت…")
-            except Exception:
-                pass
+            _prog = self._wait_progress(
+                event, "📄 در حال ساخت لینک خروجی چت…")
         ok, count, dest = await self._send_chat_export(
             target, reason="📄 خروجی چت (دستی):")
+        if _prog is not None:
+            try:
+                await _prog.stop()
+            except Exception:
+                pass
         if ok:
-            msg = (f"✅ خروجی چت ساخته شد ({count} پیام) و به "
-                   f"{dest or 'پیوی ربات'} فرستاده شد.")
+            msg = (f"✅ لینک خروجی چت ساخته شد ({count} پیام) و به "
+                   f"{dest or 'پیوی ربات'} فرستاده شد؛ روی لینک بزن "
+                   "تا پروفایل و چت قبلی بیاید.")
         elif count:
-            msg = ("⚠️ فایل خروجی ساخته شد ولی ارسالش ناموفق بود؛ "
+            msg = ("⚠️ لینک خروجی ساخته شد ولی ارسالش ناموفق بود؛ "
                    "دوباره `.خروجی چت` بزن.")
         else:
             msg = ("ℹ️ از این چت هیچ پیامی ذخیره نشده است.\n"
@@ -7009,6 +7432,11 @@ class SelfBot:
                 return
         except Exception as _e:
             print(f"⚠️ [{self.tag}] خطا در دستور خروجی چت: {_e}")
+            return
+        if text.startswith(("آیدی عددی", "ایدی عددی",
+                             "آیدی گروه", "ایدی گروه",
+                             "آیدی کانال", "ایدی کانال")):
+            await self._handle_chat_id_cmd(event, text)
             return
         # ─── شش قابلیت تازه (user_features) ───────────────────────
         # پاسخ کلمه‌ای، پیام زمان‌بندی، ذخیره استوری/عکس پروفایل،

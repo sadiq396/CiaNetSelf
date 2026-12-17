@@ -41,6 +41,7 @@ import hashlib
 import html as _html
 import os
 import re
+import secrets
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -226,6 +227,15 @@ class ChatArchiveStore:
                 "  PRIMARY KEY (owner_id, chat_id, msg_id)"
                 ")")
             conn.execute(
+                "CREATE TABLE IF NOT EXISTS chat_export_links ("
+                "  token_hash TEXT PRIMARY KEY,"
+                "  owner_id INTEGER NOT NULL,"
+                "  chat_id INTEGER NOT NULL,"
+                "  file_path TEXT NOT NULL,"
+                "  created_at REAL NOT NULL,"
+                "  expires_at REAL NOT NULL"
+                ")")
+            conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_chat_archive_msg"
                 " ON chat_archive_messages (owner_id, chat_id, date_ts)")
         self._tables_ready = True
@@ -401,9 +411,22 @@ class ChatArchiveStore:
                 (time.time(), int(owner_id), int(chat_id)))
 
     def delete_archive(self, owner_id, chat_id):
-        """آرشیو یک چت را کامل پاک می‌کند (ردیف‌ها + فایل‌های رسانه)."""
+        """آرشیو یک چت را کامل پاک می‌کند (ردیف‌ها + فایل‌های رسانه
+        + لینک‌های خروجی و فایل‌هایشان)."""
         self.ensure_tables()
+        link_files = []
         with self._connect() as conn:
+            try:
+                link_files = [r["file_path"] for r in conn.execute(
+                    "SELECT file_path FROM chat_export_links"
+                    " WHERE owner_id = ? AND chat_id = ?",
+                    (int(owner_id), int(chat_id))).fetchall()]
+                conn.execute(
+                    "DELETE FROM chat_export_links"
+                    " WHERE owner_id = ? AND chat_id = ?",
+                    (int(owner_id), int(chat_id)))
+            except Exception:
+                link_files = []
             rows = conn.execute(
                 "SELECT media_path FROM chat_archive_messages"
                 " WHERE owner_id = ? AND chat_id = ?"
@@ -421,6 +444,11 @@ class ChatArchiveStore:
         for row in rows:
             try:
                 os.remove(row["media_path"])
+            except OSError:
+                pass
+        for path in link_files:
+            try:
+                os.remove(path)
             except OSError:
                 pass
         return removed
@@ -736,3 +764,84 @@ def write_export_file(store, owner_id, chat_id, *, profile=None,
         fh.write(html_doc)
     _chmod_private(path)
     return path, len(messages)
+
+
+# ─── لینک امن خروجی چت (2026-12-17) ─────────────────────────────
+# به‌جای فایل HTML، لینک می‌آید؛ روی لینک بزنی پروفایل/یوزرنیم/
+# آیدی عددی/عکس و چت قبلی همان صفحه‌ی HTML است. توکن تصادفی بلند
+# است و فقط هش آن در DB می‌نشیند؛ لینک ۳۰ روزه منقضی می‌شود و با
+# حذف آرشیو چت، لینک و فایلش هم پاک می‌شوند. هرکس لینک را داشته
+# باشد صفحه را می‌بیند، پس لینک را برای کسی نفرست.
+
+EXPORT_LINK_TTL_SECONDS = 30 * 24 * 3600
+
+
+def _token_hash(token):
+    return hashlib.sha256(str(token or "").encode()).hexdigest()
+
+
+def create_export_link(store, owner_id, chat_id, *, profile=None,
+                       reason="", tz=None,
+                       ttl_seconds=EXPORT_LINK_TTL_SECONDS):
+    """اسنپ‌شات HTML + توکن لینک می‌سازد؛ (token, تعداد پیام)."""
+    path, count = write_export_file(
+        store, owner_id, chat_id, profile=profile, reason=reason,
+        tz=tz)
+    if not path:
+        return None, 0
+    token = secrets.token_urlsafe(32)
+    now = time.time()
+    store.ensure_tables()
+    with store._connect() as conn:
+        # لینک‌های منقضی همان مالک را هم تمیز کن
+        stale = [r["file_path"] for r in conn.execute(
+            "SELECT file_path FROM chat_export_links"
+            " WHERE owner_id = ? AND expires_at < ?",
+            (int(owner_id), now)).fetchall()]
+        conn.execute(
+            "DELETE FROM chat_export_links"
+            " WHERE owner_id = ? AND expires_at < ?",
+            (int(owner_id), now))
+        conn.execute(
+            "INSERT INTO chat_export_links (token_hash, owner_id,"
+            " chat_id, file_path, created_at, expires_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (_token_hash(token), int(owner_id), int(chat_id), path,
+             now, now + int(ttl_seconds)))
+    for stale_path in stale:
+        try:
+            os.remove(stale_path)
+        except OSError:
+            pass
+    return token, count
+
+
+def resolve_export_link(db_path, token):
+    """توکن لینک ← مسیر فایل HTML اگر معتبر و منقضی‌نشده باشد."""
+    if not token or len(str(token)) < 20 or len(str(token)) > 200:
+        return None
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            row = conn.execute(
+                "SELECT * FROM chat_export_links WHERE token_hash = ?",
+                (_token_hash(token),)).fetchone()
+            if row is None:
+                return None
+            if float(row["expires_at"] or 0) < time.time():
+                conn.execute(
+                    "DELETE FROM chat_export_links WHERE token_hash = ?",
+                    (_token_hash(token),))
+                conn.commit()
+                try:
+                    os.remove(row["file_path"])
+                except OSError:
+                    pass
+                return None
+            path = row["file_path"]
+            return path if path and os.path.isfile(path) else None
+        finally:
+            conn.close()
+    except Exception:
+        return None

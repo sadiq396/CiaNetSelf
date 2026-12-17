@@ -367,7 +367,7 @@
     translate: 1, clock: 1, copy: 1, deleteMy: 1, tracker: 1,
     replyTexts: 1, enemyTexts: 1, friendTexts: 1, offline: 1,
     kwReply: 1, secretary: 1, scheduled: 1,
-    storySave: 1, groupStats: 1, groupAdmins: 1, deletedCleanup: 1, voice: 1, downloader: 1,
+    storySave: 1, groupStats: 1, groupAdmins: 1, chatId: 1, deletedCleanup: 1, voice: 1, downloader: 1,
     autoReply: 1, groupManage: 1, autoForward: 1, reminders: 1,
     keywordAlert: 1, friendEnemy: 1, statsTags: 1, profileCard: 1,
     selfFeatures: 1,
@@ -432,6 +432,18 @@
     var b = $('backBtn'); if (b) b.addEventListener('click', back);
   }
   function loading() { view.innerHTML = '<div class="loading"><div class="spin"></div>در حال بارگذاری…</div>'; }
+  function progHtml(pct, label, done, total) {
+    var p = Math.max(0, Math.min(100, Number(pct) || 0));
+    var blocks = '';
+    for (var i = 0; i < 10; i++) blocks += i < Math.round(p / 10) ? '▰' : '▱';
+    return '<div class="prog-wrap"><div class="prog-meta"><span>' +
+      esc(label || 'در حال انجام…') + '</span><b dir="ltr">' +
+      p.toFixed(0) + '%' +
+      (total ? ' (' + Number(done || 0) + '/' + Number(total) + ')' : '') +
+      '</b></div><div class="prog-track"><span style="width:' + p +
+      '%"></span></div><div class="prog-blocks" dir="ltr">' + blocks +
+      '</div></div>';
+  }
   function errBox(e) {
     return '<div class="card center"><b>خطا</b><p class="muted">' +
       esc(errText(e)) + '</p></div>';
@@ -1137,6 +1149,7 @@
       row(ICON.download, 'blue', 'کپی استوری/وضعیت', 'استوری فعلی کاربر به پیوی ربات', 'storySave') +
       row(ICON.chart, 'gold', 'آمار گروه', 'اعضای فعال و تعداد پیام‌ها', 'groupStats') +
       row(ICON.users, 'gold', 'ادمین‌های گروه', 'مالک و ادمین‌ها با نام و آیدی عددی', 'groupAdmins') +
+      row(ICON.users, 'blue', 'آیدی عددی گروه/کانال', 'لینک را بده، آیدی عددی کامل و مالک', 'chatId') +
       row(ICON.refresh, 'green', 'پشتیبان تنظیمات', 'بکاپ خودکار و بازیابی', 'backup') +
       row(ICON.bell, '', 'هشدار قیمت', 'وقتی قیمت رسید خبرت می‌کنیم', 'priceAlerts') +
       row(ICON.star, 'gold', 'علاقه‌مندی‌ها', 'کوین‌های ستاره‌دار بازار', 'favorites') +
@@ -2668,6 +2681,88 @@
     });
 
 
+  /* آیدی عددی گروه/کانال: لینک/@یوزرنیم ← کارت نتیجه همین‌جا */
+  PAGES.chatId = function () {
+    view.innerHTML = head('آیدی عددی گروه/کانال') +
+      '<p class="muted">لینک عمومی، @یوزرنیم یا آیدی عددی گروه/کانال را بگذار؛ آیدی عددی کامل و خام و مالک (اگر تلگرام نشان بدهد) همین‌جا می‌آید. مالک پنهان، پنهان می‌ماند. داخل همان گروه هم می‌توانی بنویسی: .آیدی عددی گروه</p>' +
+      '<div class="field"><label>لینک یا @یوزرنیم یا آیدی عددی</label>' +
+      '<input class="input" id="ciChat" dir="ltr" placeholder="https://t.me/channel یا @group"></div>' +
+      '<button class="btn primary block" type="button" id="ciGo">گرفتن آیدی عددی</button>' +
+      '<div id="ciOut"></div>';
+    wireBack(); wireRows();
+    var pollTimer = null, pollLeft = 0;
+    function kv(label, value, copyVal) {
+      return '<div class="kv"><span>' + esc(label) + '</span><b' +
+        (copyVal ? ' class="copyable" data-copy="' + esc(copyVal) + '"' : '') +
+        ' dir="ltr">' + esc(value) + '</b></div>';
+    }
+    function renderItem(it) {
+      if (!it) return '';
+      if (it.status === 'pending' || it.status === 'running') {
+        return '<div class="card">' +
+          progHtml(45, '🪪 در حال گرفتن آیدی عددی گروه/کانال…') + '</div>';
+      }
+      if (it.status === 'failed') {
+        return '<div class="card"><b>آیدی عددی گرفته نشد</b>' +
+          '<p class="muted">' + esc(it.result || '') + '</p></div>';
+      }
+      var d = (it.data && typeof it.data === 'object') ? it.data : null;
+      if (!d) return '<div class="card">' + esc(it.result || '') + '</div>';
+      var html = '<div class="card"><b>🪪 آیدی عددی ' +
+        esc(d.kind_fa || '') + (d.title ? ' — ' + esc(d.title) : '') +
+        '</b>';
+      if (d.username) html += kv('یوزرنیم', '@' + d.username, '@' + d.username);
+      html += kv('آیدی عددی کامل', plainId(d.marked_id), plainId(d.marked_id));
+      html += kv('آیدی خام', plainId(d.raw_id), plainId(d.raw_id));
+      if (d.members_count != null) {
+        html += '<div class="kv"><span>اعضا/مشترک‌ها</span><b>' +
+          faNum(d.members_count, 0) + '</b></div>';
+      }
+      if (d.owner) {
+        html += '<div class="kv"><span>👑 مالک</span><b>' +
+          esc(d.owner.name || '') +
+          (d.owner.username ? ' (@' + esc(d.owner.username) + ')' : '') +
+          '</b></div>' + kv('آیدی عددی مالک', plainId(d.owner.id),
+                             plainId(d.owner.id));
+      } else if (d.kind !== 'user') {
+        html += '<p class="muted">👑 مالک: تلگرام مالک این گروه/کانال را نشان نمی‌دهد؛ پنهان است و نمی‌شود پیدایش کرد.</p>';
+      }
+      html += '<p class="muted">روی آیدی عددی بزن تا کپی شود.</p></div>';
+      return html;
+    }
+    function load() {
+      return apiSoft('/api/miniapp/chat-id', { items: [] })
+        .then(function (j) {
+          var items = (j && j.items) || [];
+          $('ciOut').innerHTML = items.length
+            ? items.slice(0, 5).map(renderItem).join('')
+            : '<div class="empty">هنوز درخواستی ثبت نشده.</div>';
+          return items.some(function (it) {
+            return it.status === 'pending' || it.status === 'running';
+          });
+        })
+        .catch(function (e) { $('ciOut').innerHTML = errBox(e); return false; });
+    }
+    function poll() {
+      clearTimeout(pollTimer); pollLeft = 30;
+      (function step() {
+        if (!$('ciOut')) return;
+        load().then(function (busy) {
+          if (busy && pollLeft-- > 0 && $('ciOut')) {
+            pollTimer = setTimeout(step, 2000);
+          }
+        });
+      })();
+    }
+    $('ciGo').addEventListener('click', function () {
+      var ref = $('ciChat').value.trim();
+      if (!ref) { toast('لینک، @یوزرنیم یا آیدی عددی را وارد کن'); return; }
+      postForm('/api/miniapp/chat-id', { chat_ref: ref },
+        'درخواست آیدی عددی ثبت شد', function () { poll(); });
+    });
+    load();
+  };
+
   /* پاکسازی حساب‌های حذف‌شده: اسکن → پیش‌نمایش → تایید → حذف */
   PAGES.deletedCleanup = function () {
     view.innerHTML = head('پاکسازی حذف‌شده‌ها') +
@@ -2684,6 +2779,17 @@
         if (items[i].action === 'scan' && items[i].status === 'done') { scan = items[i]; break; }
       }
       var html = '';
+      var busyItem = items.filter(function (it) {
+        return it.status === 'pending' || it.status === 'running';
+      })[0];
+      if (busyItem) {
+        html += '<div class="card">' + progHtml(
+          busyItem.progress_pct,
+          busyItem.action === 'scan'
+            ? '⏳ در حال اسکن حساب‌های حذف‌شده…'
+            : '⏳ در حال حذف حساب‌های حذف‌شده…',
+          busyItem.progress_done, busyItem.progress_total) + '</div>';
+      }
       if (scan) {
         html += '<div class="card"><b>' + faNum(scan.found_count, 0) +
           ' حساب حذف‌شده پیدا شد</b>';
@@ -2724,18 +2830,35 @@
           function () {
             postForm('/api/miniapp/deleted-cleanup',
               { action: 'run', scan_id: scan.id },
-              'حذف ثبت شد', function () { setTimeout(load, 1500); });
+              'حذف ثبت شد', function () { poll(); });
           });
       });
     }
+    var pollTimer = null, pollLeft = 0;
     function load() {
-      apiSoft('/api/miniapp/deleted-cleanup', { items: [] })
-        .then(render)
-        .catch(function (e) { $('dcOut').innerHTML = errBox(e); });
+      return apiSoft('/api/miniapp/deleted-cleanup', { items: [] })
+        .then(function (j) {
+          render(j);
+          return ((j && j.items) || []).some(function (it) {
+            return it.status === 'pending' || it.status === 'running';
+          });
+        })
+        .catch(function (e) { $('dcOut').innerHTML = errBox(e); return false; });
+    }
+    function poll() {
+      clearTimeout(pollTimer); pollLeft = 40;
+      (function step() {
+        if (!$('dcOut')) return;
+        load().then(function (busy) {
+          if (busy && pollLeft-- > 0 && $('dcOut')) {
+            pollTimer = setTimeout(step, 2000);
+          }
+        });
+      })();
     }
     $('dcScan').addEventListener('click', function () {
       postForm('/api/miniapp/deleted-cleanup', { action: 'scan' },
-        'اسکن ثبت شد', function () { setTimeout(load, 2000); });
+        'اسکن ثبت شد', function () { poll(); });
     });
     load();
   };
@@ -2776,8 +2899,15 @@
         });
         var html = '';
         if (busy) {
-          html += '<div class="card"><div class="loading"><div class="spin"></div>' +
-            'در حال انجام…</div></div>';
+          var busyItem = items.filter(function (it) {
+            return it.status === 'pending' || it.status === 'running';
+          })[0] || {};
+          html += '<div class="card">' + progHtml(
+            busyItem.progress_pct,
+            busyItem.action === 'run'
+              ? '⏳ در حال خروج از ' + noun + '‌های بی‌فعالیت…'
+              : '⏳ در حال اسکن ' + noun + '‌های بی‌فعالیت…',
+            busyItem.progress_done, busyItem.progress_total) + '</div>';
         }
         if (scan) {
           var preview = scan.preview || [];
@@ -3810,10 +3940,22 @@
         '<h2 class="sec">کد هدیه / ردیم</h2>' +
         '<div class="flex"><input class="input" id="rdCode" dir="ltr" placeholder="GIFT-XXXX-XXXX">' +
         '<button class="btn primary" type="button" id="rdGo">فعال کن</button></div>' +
-        '<h2 class="sec">تراکنش‌ها</h2>' +
+        '<h2 class="sec">گزارش حساب (شارژ و کسر)</h2>' +
         (txs.length ? txs.map(function (t) {
-          return '<div class="kv"><span>' + esc(t.title || t.kind || 'تراکنش') + '</span><b>' +
-            faNum(t.amount, 0) + '</b></div>';
+          var amt = Number(t.amount) || 0;
+          var label = amt > 0 ? '➕ شارژ شد' : '➖ کسر شد';
+          return '<div class="card"><div class="kv"><span><b>' +
+            label + '</b>' +
+            (t.reason ? '<br><small class="muted">' + esc(t.reason) +
+              '</small>' : '') +
+            (t.created_at ? '<br><small class="muted" dir="ltr">' +
+              esc(t.created_at) + '</small>' : '') +
+            '</span><b style="color:' +
+            (amt > 0 ? 'var(--green,#22c55e)' : 'var(--red,#ef4444)') +
+            '">' + (amt > 0 ? '+' : '') + faNum(amt, 0) +
+            ' تومان</b></div>' +
+            '<div class="kv"><span>موجودی بعد از تراکنش</span><b>' +
+            faNum(t.balance_after, 0) + ' تومان</b></div></div>';
         }).join('') : '<div class="empty">تراکنشی نیست.</div>');
       wireBack(); wireRows();
       $('lcGo').addEventListener('click', function () {

@@ -718,6 +718,8 @@ class HelperBot:
             ("📸 کپی استوری/وضعیت", "📸 Copy story/status", "hf:st"),
             ("📊 آمار گروه", "📊 Group stats", "hf:gs"),
             ("👑 ادمین‌های گروه", "👑 Group admins", "hf:ga"),
+            ("🪪 آیدی عددی گروه/کانال", "🪪 Group/channel numeric ID",
+             "hf:ci"),
             ("💾 بکاپ تنظیمات", "💾 Settings backup", "hf:bk"),
             ("🌙 پاسخ آفلاین و AFK", "🌙 Offline reply & AFK", "hf:of"),
             ("📋 منشی خودکار", "📋 Auto secretary", "hf:sec"),
@@ -1176,6 +1178,13 @@ class HelperBot:
                 lines.append(
                     f"• {st.get(it['status'], it['status'])} — "
                     f"{what} · {n}")
+                if it['status'] in ('pending', 'running'):
+                    from cianet.progress_bar import progress_text as _pt
+                    lines.append(_pt(
+                        f"⏳ در حال {what} {noun}‌های بی‌فعالیت…",
+                        it.get('progress_pct') or 0,
+                        done=it.get('progress_done') or None,
+                        total=it.get('progress_total') or None))
                 if it.get("result"):
                     lines.append(f"  {it['result']}")
         rows = [[UI.go("🔍 اسکن کن", "hcleanupscan"),
@@ -1563,6 +1572,32 @@ class HelperBot:
                      "`.ادمین گروه https://t.me/group`")
         rows = [[UI.confirm("👑 گرفتن ادمین‌های گروه", "hf:ga:add")],
                 [UI.go("🔄 به‌روزرسانی", "hf:ga")]]
+        rows.extend(HelperBot.back_buttons("fa"))
+        return "\n".join(lines), rows
+
+    @staticmethod
+    def chat_id_page(user_id):
+        from cianet import user_features as _uf
+        items = _uf.chat_id_list(DB_PATH, user_id, limit=5)
+        st = {"pending": "⏳ در صف", "running": "🔄 در حال گرفتن",
+              "done": "✅ انجام شد", "failed": "❌ ناموفق"}
+        lines = ["🪪 **آیدی عددی گروه/کانال**\n",
+                 "لینک عمومی، @یوزرنیم یا آیدی عددی گروه/کانال را "
+                 "بفرست؛ آیدی عددی کامل و خام و مالک (اگر تلگرام "
+                 "نشان بدهد) همین‌جا در پیوی همین ربات می‌آید. "
+                 "مالک پنهان، پنهان می‌ماند."]
+        for it in items:
+            lines.append(f"• {st.get(it['status'], it['status'])} — "
+                         f"{it['chat_ref']}")
+            if it.get("result"):
+                lines.append(it["result"][:2000])
+        if not items:
+            lines.append("هنوز درخواستی ثبت نشده.")
+        lines.append("\nدستور در همان گروه: `.آیدی عددی گروه`\n"
+                     "با لینک در هرجا: "
+                     "`.آیدی عددی کانال https://t.me/channel`")
+        rows = [[UI.confirm("🪪 گرفتن آیدی عددی", "hf:ci:add")],
+                [UI.go("🔄 به‌روزرسانی", "hf:ci")]]
         rows.extend(HelperBot.back_buttons("fa"))
         return "\n".join(lines), rows
 
@@ -2049,6 +2084,17 @@ class HelperBot:
                                 "✅ درخواست ثبت شد؛ مالک و ادمین‌های "
                                 "گروه همین‌جا در پیوی همین ربات "
                                 "می‌آید.\n\n" + _txt, buttons=_btns)
+                        elif _kind == "hf_ci":
+                            _uf.chat_id_enqueue(
+                                DB_PATH, event.sender_id,
+                                text.split()[0])
+                            _txt, _btns = self.chat_id_page(
+                                event.sender_id)
+                            await event.respond(
+                                "✅ درخواست ثبت شد؛ آیدی عددی "
+                                "گروه/کانال همین‌جا در پیوی همین "
+                                "ربات می‌آید.\n\n" + _txt,
+                                buttons=_btns)
                         elif _kind == "hf_gs":
                             _parts = text.split()
                             _days = 7
@@ -2659,6 +2705,7 @@ class HelperBot:
                               "st": self.story_page,
                               "gs": self.gstats_page,
                               "ga": self.gadm_page,
+                              "ci": self.chat_id_page,
                               "bk": self.backup_page,
                               "of": self.offline_page,
                               "sec": self.secretary_page,
@@ -2792,6 +2839,15 @@ class HelperBot:
                             "را بفرست، مثل:\n`https://t.me/group` یا "
                             "`@group`\nمالک اول و بعد ادمین‌ها داخل "
                             "پیوی ربات ارسال می‌شود.",
+                            buttons=self.back_buttons("fa"))
+                    elif _feat == "ci" and _act == "add":
+                        self._pending[_uid] = ("hf_ci", None, _t.time())
+                        await event.edit(
+                            "🪪 لینک عمومی، @یوزرنیم یا آیدی عددی "
+                            "گروه/کانال را بفرست، مثل:\n"
+                            "`https://t.me/channel` یا `@group`\n"
+                            "آیدی عددی کامل و مالک (اگر تلگرام نشان "
+                            "بدهد) داخل پیوی ربات ارسال می‌شود.",
                             buttons=self.back_buttons("fa"))
                     elif _feat == "gs" and _act == "add":
                         self._pending[_uid] = ("hf_gs", None, _t.time())

@@ -1405,6 +1405,12 @@ html[data-theme="light"] .speed-gauge .gauge-bg{stroke:rgba(20,20,30,.12)}
   filter:drop-shadow(0 0 5px rgba(160,225,255,.9))}
 .speed-num{text-shadow:0 0 26px rgba(0,183,235,.5)}
 .speed-metric{transition:border-color .25s,box-shadow .25s,transform .25s}
+.prog-wrap{margin:6px 0}
+.prog-meta{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;font-weight:800;color:var(--muted)}
+.prog-meta b{color:var(--text);font-variant-numeric:tabular-nums}
+.prog-track{height:10px;border-radius:99px;overflow:hidden;margin-top:7px;background:rgba(127,127,127,.16);border:1px solid var(--line)}
+.prog-track span{display:block;height:100%;border-radius:99px;transition:width .35s linear;background:linear-gradient(90deg,#00e5ff,#0091ff,#7c4dff);box-shadow:0 0 12px rgba(0,145,255,.65)}
+.prog-blocks{margin-top:5px;font-size:13px;letter-spacing:2px;color:var(--accent,#0091ff);text-align:center}
 .speed-progress{margin:10px 2px 0}
 .speed-segs{display:flex;gap:5px}
 .speed-seg{height:9px;border-radius:99px;overflow:hidden;position:relative;

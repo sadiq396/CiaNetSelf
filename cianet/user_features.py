@@ -1098,6 +1098,137 @@ def format_group_admins_fa(data):
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# آیدی عددی گروه/کانال (2026-12-17): لینک/@یوزرنیم/آیدی ← آیدی
+# عددی کامل (Bot API) + آیدی خام + مالک اگر تلگرام نشان بدهد.
+# مالک پنهان، پنهان می‌ماند؛ چیزی ساخته نمی‌شود.
+# ---------------------------------------------------------------------------
+
+def ensure_chat_id_table(conn):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS chat_id_requests ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "user_id INTEGER NOT NULL, chat_ref TEXT NOT NULL, "
+        "status TEXT NOT NULL DEFAULT 'pending', "
+        "result_json TEXT, result TEXT, "
+        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+        "finished_at TEXT)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_chat_id_user "
+        "ON chat_id_requests(user_id, id)")
+
+
+def _chat_id_row(row):
+    data = None
+    if row["result_json"]:
+        try:
+            data = json.loads(row["result_json"])
+        except Exception:
+            data = None
+    return {"id": row["id"], "user_id": row["user_id"],
+            "chat_ref": row["chat_ref"], "status": row["status"],
+            "data": data, "result": row["result"],
+            "created_at": row["created_at"],
+            "finished_at": row["finished_at"]}
+
+
+def chat_id_enqueue(db_path, user_id, chat_ref):
+    ref = str(chat_ref or "").strip()
+    if not ref:
+        raise ValueError(
+            "لینک عمومی، @یوزرنیم یا آیدی عددی گروه/کانال را وارد کن")
+    if len(ref) > 300:
+        raise ValueError("لینک خیلی بلند است")
+    with _connect(db_path) as conn:
+        ensure_chat_id_table(conn)
+        cur = conn.execute(
+            "INSERT INTO chat_id_requests(user_id, chat_ref) "
+            "VALUES(?,?)", (int(user_id), ref))
+        rid = cur.lastrowid
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM chat_id_requests WHERE id=?",
+            (rid,)).fetchone()
+    return _chat_id_row(row)
+
+
+def chat_id_list(db_path, user_id, limit=10):
+    with _connect(db_path) as conn:
+        ensure_chat_id_table(conn)
+        rows = conn.execute(
+            "SELECT * FROM chat_id_requests WHERE user_id=? "
+            "ORDER BY id DESC LIMIT ?",
+            (int(user_id), max(1, min(50, int(limit))))).fetchall()
+    return [_chat_id_row(r) for r in rows]
+
+
+def claim_next_chat_id_request(db_path, user_ids):
+    ids = ([int(u) for u in user_ids if u]
+           if isinstance(user_ids, (list, tuple, set))
+           else [int(user_ids)])
+    if not ids:
+        return None
+    marks = ",".join("?" * len(ids))
+    with _connect(db_path) as conn:
+        ensure_chat_id_table(conn)
+        row = conn.execute(
+            "SELECT * FROM chat_id_requests WHERE user_id IN (%s) "
+            "AND status='pending' ORDER BY id LIMIT 1" % marks,
+            ids).fetchone()
+        if row is None:
+            return None
+        conn.execute(
+            "UPDATE chat_id_requests SET status='running' WHERE id=?",
+            (row["id"],))
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM chat_id_requests WHERE id=?",
+            (row["id"],)).fetchone()
+    return _chat_id_row(row)
+
+
+def finish_chat_id_request(db_path, request_id, ok, data, result):
+    with _connect(db_path) as conn:
+        ensure_chat_id_table(conn)
+        conn.execute(
+            "UPDATE chat_id_requests SET status=?, result_json=?, "
+            "result=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
+            ("done" if ok else "failed",
+             json.dumps(data, ensure_ascii=False) if data else None,
+             str(result or "")[:8000], int(request_id)))
+        conn.commit()
+
+
+def format_chat_identity_fa(data):
+    """کارت پرمیوم آیدی عددی؛ آیدی‌ها داخل `code` برای کپی با ضربه."""
+    if not data:
+        return "🪪 **آیدی عددی**\n❌ نتیجه‌ای نیست."
+    kind = data.get("kind_fa") or "گروه/کانال"
+    lines = [f"🪪 **آیدی عددی {kind}**", ""]
+    if data.get("title"):
+        lines.append(f"◈ نام: **{data['title']}**")
+    if data.get("username"):
+        lines.append(f"◈ یوزرنیم: @{data['username']}")
+    lines.append(f"◈ آیدی عددی کامل: `{data.get('marked_id')}`")
+    lines.append(f"◈ آیدی خام: `{data.get('raw_id')}`")
+    if data.get("members_count") is not None:
+        lines.append(
+            f"◈ اعضا/مشترک‌ها: {int(data['members_count']):,}"
+            .replace(",", ""))
+    owner = data.get("owner")
+    if owner:
+        who = owner.get("name") or "مالک"
+        if owner.get("username"):
+            who += f" (@{owner['username']})"
+        lines.append(f"👑 مالک: **{who}** — `{owner.get('id')}`")
+    elif data.get("kind") != "user":
+        lines.append(
+            "👑 مالک: تلگرام مالک این گروه/کانال را نشان نمی‌دهد؛ "
+            "پنهان است و نمی‌شود پیدایش کرد.")
+    lines.append("\nروی آیدی عددی بزن تا کپی شود.")
+    return "\n".join(lines)
+
+
 # ═══ ۵) بکاپ خودکار تنظیمات ═══════════════════════════════════════
 # فقط جدول‌های تنظیمات کاربر؛ هیچ سشن/توکن/رمز/کیف‌پول/سفارشی این‌جا
 # نیست. همه با ستون user_id فیلتر می‌شوند.

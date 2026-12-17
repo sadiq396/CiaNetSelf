@@ -3068,6 +3068,45 @@ def set_auto_renew_enabled(user_id: int, enabled: bool) -> bool:
         return False
 
 
+def wallet_report_text(amount, balance_after, reason="", tx_id=None):
+    """گزارش شارژ/کسر حساب برای پیوی ربات و زنگوله مینی‌اپ."""
+    amount = int(amount or 0)
+    sign = "+" if amount > 0 else ""
+    head = ("➕ **حسابت شارژ شد**" if amount > 0
+            else "➖ **از حسابت کسر شد**")
+    lines = [head, "",
+             f"◈ مبلغ: **{sign}{amount:,} تومان**",
+             f"◈ موجودی جدید: **{int(balance_after or 0):,} تومان**"]
+    if reason:
+        lines.append(f"◈ دلیل: {str(reason)[:300]}")
+    if tx_id:
+        lines.append(f"◈ شماره تراکنش: `{int(tx_id)}`")
+    return "\n".join(lines)
+
+
+def _queue_wallet_report(c, user_id, amount, balance_after,
+                         reason="", tx_id=None):
+    """صف گزارش کیف پول داخل همان تراکنش مالی؛ تحویل با ربات اصلی
+    از صف مشترک crypto_notifications (هر دقیقه drain می‌شود)."""
+    try:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS crypto_notifications ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_id INTEGER, "
+            "recipient_role TEXT NOT NULL, recipient_id INTEGER, "
+            "text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', "
+            "created_at TEXT NOT NULL, sent_at TEXT, formats TEXT, "
+            "photo_path TEXT, photo_mime TEXT)")
+        c.execute(
+            "INSERT INTO crypto_notifications (invoice_id, "
+            "recipient_role, recipient_id, text, status, created_at) "
+            "VALUES (NULL, 'user', ?, ?, 'queued', ?)",
+            (int(user_id),
+             wallet_report_text(amount, balance_after, reason, tx_id),
+             _now()))
+    except Exception:
+        pass
+
+
 def wallet_credit(user_id: int, amount: int, created_by: int,
                   reason: str = "", tx_type: str = "admin_adjust") -> dict:
     """شارژِ کیف پول کاربر — فقط OWNER/ADMIN مجازند.
@@ -3110,6 +3149,8 @@ def wallet_credit(user_id: int, amount: int, created_by: int,
             (user_id, amount, new_balance, actual_tx_type, reason, created_by, _now()),
         )
         tx_id = cur.lastrowid
+        _queue_wallet_report(c, user_id, amount, new_balance,
+                             reason or "شارژ کیف پول", tx_id)
     log_action(created_by, "wallet_credit",
                 f"user={user_id}, amount={amount}, reason={reason or '-'}")
     return {"ok": True, "balance": new_balance, "tx_id": tx_id}
@@ -3166,6 +3207,9 @@ def credit_gateway_capture(user_id: int, amount: int, gateway: str,
              f"واریز خودکار پرداخت تکراری درگاه {gateway}", _now()),
         )
         tx_id = cur.lastrowid
+        _queue_wallet_report(
+            c, user_id, amount, new_balance,
+            f"واریز خودکار پرداخت تکراری درگاه {gateway}", tx_id)
     log_action(user_id, "gateway_overpay_credit",
                f"amount={amount}, gateway={gateway}, ref={tx_ref or '-'}")
     return {"ok": True, "balance": new_balance, "tx_id": tx_id}
@@ -3200,6 +3244,8 @@ def wallet_debit(user_id: int, amount: int, created_by: int,
             (user_id, -amount, new_balance, "admin_adjust", reason, created_by, _now()),
         )
         tx_id = cur.lastrowid
+        _queue_wallet_report(c, user_id, -amount, new_balance,
+                             reason or "کسر از کیف پول", tx_id)
     log_action(created_by, "wallet_debit",
                 f"user={user_id}, amount={amount}, reason={reason or '-'}")
     return {"ok": True, "balance": new_balance, "tx_id": tx_id}
@@ -3231,6 +3277,8 @@ def wallet_pay_from_balance(user_id: int, amount: int, ref: str = "") -> dict:
              user_id, _now()),
         )
         tx_id = cur.lastrowid
+        _queue_wallet_report(c, user_id, -amount, new_balance,
+                             "خرج از کیف پول", tx_id)
     log_action(user_id, "wallet_payment",
                 f"amount={amount}, ref={ref or '-'}, new_balance={new_balance}")
     return {"ok": True, "balance": new_balance, "tx_id": tx_id}
@@ -3258,12 +3306,16 @@ def pay_order_wallet_atomic(user_id: int, order_id: int) -> dict:
             return {"ok": False, "error": "insufficient_balance", "balance": current}
         new_balance = current - amount
         c.execute("UPDATE users SET wallet_balance = ? WHERE user_id = ?", (new_balance, user_id))
-        c.execute(
+        _wcur = c.execute(
             "INSERT INTO wallet_transactions "
             "(user_id, amount, balance_after, type, ref, reason, created_by, created_at) "
             "VALUES (?, ?, ?, 'payment', ?, 'خرج از کیف پول', ?, ?)",
             (user_id, -amount, new_balance, f"order:{order['order_no']}", user_id, _now()),
         )
+        _queue_wallet_report(
+            c, user_id, -amount, new_balance,
+            f"پرداخت فاکتور {order['order_no']} از کیف پول",
+            _wcur.lastrowid)
         cur = c.execute(
             "UPDATE orders SET status = 'paid', pay_method = 'wallet', paid_at = ? "
             "WHERE id = ? AND status = 'pending'",
@@ -3602,12 +3654,15 @@ def auto_renew_subscription(user_id: int) -> dict:
                 return {"ok": True, "renewed": False, "reason": "insufficient_balance"}
             new_balance = current_bal - amount
             c.execute("UPDATE users SET wallet_balance = ? WHERE user_id = ?", (new_balance, user_id))
-            c.execute(
+            _wcur = c.execute(
                 "INSERT INTO wallet_transactions "
                 "(user_id, amount, balance_after, type, ref, reason, created_by, created_at) "
                 "VALUES (?, ?, ?, 'payment', ?, 'تمدید خودکار اشتراک', ?, ?)",
                 (user_id, -amount, new_balance, f"auto_renew:{plan_name}", user_id, _now()),
             )
+            _queue_wallet_report(
+                c, user_id, -amount, new_balance,
+                "تمدید خودکار اشتراک", _wcur.lastrowid)
             existing = c.execute(
                 "SELECT * FROM subscriptions WHERE user_id = ? AND status = 'active' "
                 "ORDER BY expire_date DESC LIMIT 1",

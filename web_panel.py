@@ -1287,7 +1287,7 @@ async def miniapp_wallet(request: Request):
     uid = ctx["user_id"]
     m = _main()
     balance = m.get_wallet_balance(uid)
-    txs = m.list_wallet_transactions(uid, limit=10)
+    txs = m.list_wallet_transactions(uid, limit=20)
     return {
         "balance": balance,
         "transactions": [
@@ -2913,6 +2913,48 @@ async def miniapp_group_admins_enqueue(req: MiniappGroupAdminsRequest,
             "note_fa": "درخواست ثبت شد؛ مالک اول و بعد ادمین‌های گروه "
                        "داخل پیوی ربات ارسال می‌شود و نتیجه این‌جا هم "
                        "می‌آید."}
+
+
+@app.get("/chat-export/{token}")
+async def chat_export_link_page(token: str):
+    """صفحه‌ی خروجی چت با لینک امن (توکن بلند تصادفی، ۳۰ روزه).
+
+    بدون لاگین است چون خود توکن راز است؛ فقط هش توکن در DB است.
+    هرکس لینک را داشته باشد صفحه را می‌بیند."""
+    from cianet.chat_export import resolve_export_link
+    path = resolve_export_link(_miniapp_db_path(), token)
+    if not path:
+        raise HTTPException(
+            404, "لینک خروجی چت پیدا نشد یا منقضی شده است")
+    from fastapi.responses import FileResponse
+    return FileResponse(
+        path, media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "private, no-store",
+                 "X-Robots-Tag": "noindex, nofollow",
+                 "Referrer-Policy": "no-referrer"})
+
+
+class MiniappChatIdRequest(BaseModel):
+    chat_ref: str
+
+
+@app.get("/api/miniapp/chat-id")
+async def miniapp_chat_id_list(request: Request):
+    ctx = _miniapp_auth(request)
+    return {"ok": True, "items": _user_features().chat_id_list(
+        _miniapp_db_path(), ctx["user_id"])}
+
+
+@app.post("/api/miniapp/chat-id")
+async def miniapp_chat_id_enqueue(req: MiniappChatIdRequest,
+                                  request: Request):
+    ctx = _miniapp_auth(request)
+    uf = _user_features()
+    item = _uf_call(uf.chat_id_enqueue, ctx["user_id"], req.chat_ref)
+    return {"ok": True, "item": item,
+            "note_fa": "درخواست ثبت شد؛ آیدی عددی کامل گروه/کانال و "
+                       "مالک (اگر تلگرام نشان بدهد) این‌جا و داخل "
+                       "پیوی ربات می‌آید."}
 
 
 class MiniappBackupSettingsRequest(BaseModel):
@@ -4769,6 +4811,28 @@ async def miniapp_notifications(request: Request):
             })
     except Exception:
         ticket_items = []
+    wallet_items = []
+    try:
+        for t in _main().list_wallet_transactions(uid, limit=20):
+            amt = int(t.get("amount") or 0)
+            bal = int(t.get("balance_after") or 0)
+            sign = "+" if amt > 0 else ""
+            wallet_items.append({
+                "kind": "wallet", "id": t["id"],
+                "key": f"wallet:{t['id']}",
+                "title": ("➕ حسابت شارژ شد" if amt > 0
+                          else "➖ از حسابت کسر شد"),
+                "text": (f"مبلغ: {sign}{amt:,} تومان\n"
+                         f"موجودی جدید: {bal:,} تومان"
+                         + (f"\nدلیل: {t.get('reason') or t.get('ref')}"
+                            if (t.get("reason") or t.get("ref"))
+                            else "")
+                         + f"\nشماره تراکنش: {t['id']}"),
+                "amount": amt, "balance_after": bal,
+                "created_at": t.get("created_at") or "",
+            })
+    except Exception:
+        wallet_items = []
     sub_warn = None
     try:
         sub = _main().get_active_subscription(uid)
@@ -4784,6 +4848,7 @@ async def miniapp_notifications(request: Request):
     except Exception:
         sub_warn = None
     all_items = (broadcast_items + items + ticket_items
+                 + wallet_items
                  + ([sub_warn] if sub_warn else []))
     read_keys, gone, seen = set(), set(), ""
     try:

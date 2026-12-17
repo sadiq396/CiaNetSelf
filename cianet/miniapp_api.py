@@ -1144,6 +1144,28 @@ def finish_delete_request(db_path, request_id, ok, deleted_count=0,
              str(result or "")[:500], int(request_id)))
 
 
+def _progress_fields(row):
+    def _g(k):
+        try:
+            return int(row[k] or 0)
+        except Exception:
+            return 0
+    pct = max(0, min(100, _g("progress_pct")))
+    if str(row["status"] or "") == "done":
+        pct = 100
+    return {"progress_pct": pct, "progress_done": _g("progress_done"),
+            "progress_total": _g("progress_total")}
+
+
+def _ensure_progress_cols(conn, table):
+    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+    for col in ("progress_pct", "progress_done", "progress_total"):
+        if col not in cols:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN {col} "
+                "INTEGER NOT NULL DEFAULT 0")
+
+
 # ─── پاکسازی حساب‌های حذف‌شده (Deleted Account cleanup) ─────────────
 # اسکن: سلف دیالوگ‌ها و مخاطب‌های «حساب حذف‌شده» را پیدا و پیش‌نمایش
 # (تعداد + فهرست) ذخیره می‌کند؛ حذف فقط بعد از تایید کاربر و فقط روی
@@ -1164,9 +1186,19 @@ def ensure_cleanup_tables(db_path):
             "  preview TEXT,"                   # JSON فهرست پیدا‌شده‌ها
             "  result TEXT,"
             "  created_at TEXT,"
-            "  updated_at TEXT"
+            "  updated_at TEXT,"
+            "  progress_pct INTEGER NOT NULL DEFAULT 0,"
+            "  progress_done INTEGER NOT NULL DEFAULT 0,"
+            "  progress_total INTEGER NOT NULL DEFAULT 0"
             ")"
         )
+        _cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(deleted_cleanup_requests)")}
+        for _col in ("progress_pct", "progress_done", "progress_total"):
+            if _col not in _cols:
+                conn.execute(
+                    "ALTER TABLE deleted_cleanup_requests ADD COLUMN "
+                    + _col + " INTEGER NOT NULL DEFAULT 0")
 
 
 def _cleanup_preview(row, public=True):
@@ -1189,7 +1221,7 @@ def _cleanup_row(row, public=True):
         "deleted_count": row["deleted_count"],
         "preview": _cleanup_preview(row, public=public),
         "result": row["result"], "created_at": row["created_at"],
-        "updated_at": row["updated_at"],
+        "updated_at": row["updated_at"], **_progress_fields(row),
     }
 
 
@@ -1280,13 +1312,24 @@ def claim_next_cleanup_request(db_path, user_ids):
     return claimed
 
 
-def update_cleanup_progress(db_path, request_id, deleted_count):
+def update_cleanup_progress(db_path, request_id, deleted_count,
+                            progress_pct=None, progress_done=None,
+                            progress_total=None):
     ensure_cleanup_tables(db_path)
+    pct = progress_pct
+    if pct is None and progress_total:
+        pct = round(100 * int(progress_done or deleted_count)
+                    / int(progress_total))
     with _connect(db_path) as conn:
         conn.execute(
             "UPDATE deleted_cleanup_requests SET deleted_count = ?,"
+            " progress_pct = ?, progress_done = ?, progress_total = ?,"
             " updated_at = datetime('now') WHERE id = ?",
-            (int(deleted_count), int(request_id)))
+            (int(deleted_count),
+             max(0, min(100, int(pct or 0))),
+             int(progress_done if progress_done is not None
+                 else deleted_count),
+             int(progress_total or 0), int(request_id)))
 
 
 def finish_cleanup_request(db_path, request_id, ok, found_count=0,
@@ -1296,10 +1339,12 @@ def finish_cleanup_request(db_path, request_id, ok, found_count=0,
         conn.execute(
             "UPDATE deleted_cleanup_requests SET status = ?,"
             " found_count = ?, deleted_count = ?, preview = ?,"
+            " progress_pct = ?,"
             " result = ?, updated_at = datetime('now') WHERE id = ?",
             ("done" if ok else "failed", int(found_count),
              int(deleted_count),
              json.dumps(preview or [], ensure_ascii=False),
+             100 if ok else 0,
              str(result or "")[:500], int(request_id)))
 
 
@@ -1361,9 +1406,13 @@ def ensure_inactive_tables(db_path):
             "  preview TEXT,"                   # JSON فهرست پیدا‌شده‌ها
             "  result TEXT,"
             "  created_at TEXT,"
-            "  updated_at TEXT"
+            "  updated_at TEXT,"
+            "  progress_pct INTEGER NOT NULL DEFAULT 0,"
+            "  progress_done INTEGER NOT NULL DEFAULT 0,"
+            "  progress_total INTEGER NOT NULL DEFAULT 0"
             ")"
         )
+        _ensure_progress_cols(conn, "inactive_cleanup_requests")
 
 
 def _inactive_preview(row, public=True):
@@ -1393,7 +1442,7 @@ def _inactive_row(row, public=True):
         "deleted_count": row["deleted_count"],
         "preview": _inactive_preview(row, public=public),
         "result": row["result"], "created_at": row["created_at"],
-        "updated_at": row["updated_at"],
+        "updated_at": row["updated_at"], **_progress_fields(row),
     }
 
 
@@ -1520,13 +1569,24 @@ def claim_next_inactive_request(db_path, user_ids):
     return claimed
 
 
-def update_inactive_progress(db_path, request_id, deleted_count):
+def update_inactive_progress(db_path, request_id, deleted_count,
+                             progress_pct=None, progress_done=None,
+                             progress_total=None):
     ensure_inactive_tables(db_path)
+    pct = progress_pct
+    if pct is None and progress_total:
+        pct = round(100 * int(progress_done or deleted_count)
+                    / int(progress_total))
     with _connect(db_path) as conn:
         conn.execute(
             "UPDATE inactive_cleanup_requests SET deleted_count = ?,"
+            " progress_pct = ?, progress_done = ?, progress_total = ?,"
             " updated_at = datetime('now') WHERE id = ?",
-            (int(deleted_count), int(request_id)))
+            (int(deleted_count),
+             max(0, min(100, int(pct or 0))),
+             int(progress_done if progress_done is not None
+                 else deleted_count),
+             int(progress_total or 0), int(request_id)))
 
 
 def finish_inactive_request(db_path, request_id, ok, found_count=0,
@@ -1536,10 +1596,12 @@ def finish_inactive_request(db_path, request_id, ok, found_count=0,
         conn.execute(
             "UPDATE inactive_cleanup_requests SET status = ?,"
             " found_count = ?, deleted_count = ?, preview = ?,"
+            " progress_pct = ?,"
             " result = ?, updated_at = datetime('now') WHERE id = ?",
             ("done" if ok else "failed", int(found_count),
              int(deleted_count),
              json.dumps(preview or [], ensure_ascii=False),
+             100 if ok else 0,
              str(result or "")[:500], int(request_id)))
 
 
