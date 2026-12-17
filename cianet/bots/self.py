@@ -740,6 +740,22 @@ class SelfBot:
                 # را همگام می‌کند و بعد تصمیم می‌گیرد.
                 await self._safe_handler("del_h", self._on_deleted, e)
 
+            # ─── خروجی HTML چت (آیتم ۷، 2026-12-17) ─────────────
+            # حذف تاریخچه/چت دوطرفه در تلگرام هندلر سطح‌بالای
+            # تلتون ندارد؛ آپدیت خام UpdateDeleteHistory تنها
+            # سیگنال آن است (حذف از دستگاه دیگر یا حذف دوطرفه‌ی
+            # طرف مقابل، اگر تلگرام آن را به این سشن برساند).
+            # اگر تلتون/تلگرام آن را نرساند، دستور .خروجی چت مسیر
+            # دستی همان خروجی است.
+            try:
+                from telethon.tl.types import UpdateDeleteHistory
+                @self.client.on(events.Raw(types=[UpdateDeleteHistory]))
+                async def del_hist_h(update):
+                    await self._safe_handler(
+                        "del_hist_h", self._on_delete_history, update)
+            except Exception as _e:
+                print(f"⚠️ [{self.tag}] هندلر حذف تاریخچه ثبت نشد: {_e}")
+
             self._handlers_registered = True
 
         # صف «کپی محتوا»: درخواست‌های مینی‌اپ/پنل در DB مشترک ثبت
@@ -1383,11 +1399,26 @@ class SelfBot:
         return ids[0] if ids else None
 
     async def _deliver_to_bot_pv(self, text=None, file=None, caption=None,
-                                 voice_note=False, progress_callback=None):
+                                 voice_note=False, progress_callback=None,
+                                 via_helper=False, owner_id=None):
         """تحویل به پیوی ربات کاربر؛ اگر ربات در دسترس نبود، Saved
-        Messages تا محتوا گم نشود. برچسب مقصد را برمی‌گرداند."""
-        owner = self._owner_uid()
-        if owner:
+        Messages تا محتوا گم نشود. برچسب مقصد را برمی‌گرداند.
+
+        via_helper=True (ادمین‌های گروه + نوتیف ردیاب، 2026-12-17):
+        مقصد پیوی ربات کمکی است — همان ربات پنل — و اگر در دسترس
+        نبود مستقیم Saved Messages؛ هرگز ربات اصلی."""
+        owner = owner_id or self._owner_uid()
+        if owner and via_helper:
+            try:
+                from cianet.bots.helper import HelperBot as _HB
+                if await _HB.deliver_via_helper(
+                        owner, text=text, file=file, caption=caption,
+                        voice_note=voice_note,
+                        progress_callback=progress_callback):
+                    return "پیوی ربات کمکی"
+            except Exception:
+                pass
+        elif owner:
             try:
                 if file is not None:
                     if await _deliver_file_via_bot(
@@ -2404,13 +2435,35 @@ class SelfBot:
                 "truncated": truncated}
 
     async def _run_gadm_request(self, req):
-        """درخواست مینی‌اپ/پنل/دستور با لینک: نتیجه داخل پیوی ربات."""
+        """درخواست مینی‌اپ/پنل/دستور با لینک: نوار پیشرفت پرمیوم
+        0 تا 100 و نتیجه، هر دو داخل پیوی ربات کمکی (همان ربات
+        پنل، نه ربات اصلی) — 2026-12-17."""
         from cianet.core import DB_PATH as _db
         from cianet import user_features as _uf
+        _owner = req.get("user_id") or self._owner_uid()
+        _prog_msg = None
+        _prog = None
+        try:
+            from cianet.bots.helper import HelperBot as _HB
+            from cianet.progress_bar import progress_text as _ptext
+            _prog_msg = await _HB.send_via_helper(
+                _owner, _ptext("👑 در حال گرفتن ادمین‌های گروه…", 0))
+
+            async def _prog_edit(_t, _m=_prog_msg):
+                await _HB.edit_via_helper(_m, _t)
+
+            if _prog_msg is not None:
+                _prog = AnimatedProgress(
+                    _prog_edit, "👑 در حال گرفتن ادمین‌های گروه…",
+                    cap=90, interval=0.9, tau=2.5).start()
+        except Exception:
+            _prog_msg = _prog = None
+        _ok = False
         try:
             data = await asyncio.wait_for(
                 self._compute_group_admins(req["chat_ref"]), timeout=90)
             text = _uf.format_group_admins_fa(data)
+            _ok = True
             await asyncio.to_thread(
                 _uf.finish_gadm_request, _db, req["id"], True, data, text)
         except ValueError as ve:
@@ -2424,8 +2477,28 @@ class SelfBot:
                     "می‌بیند قابل بررسی است.")
             await asyncio.to_thread(
                 _uf.finish_gadm_request, _db, req["id"], False, None, text)
+        # نتیجه روی همان پیام پیشرفت در ربات کمکی: نوار 100٪ + لیست.
+        # اگر ویرایش نشد (لیست خیلی بلند) یا ربات کمکی نبود، تحویل
+        # via_helper (و در نبودش Saved Messages) — هرگز ربات اصلی.
         try:
-            await self._deliver_to_bot_pv(text=text)
+            if _prog is not None:
+                await _prog.stop()
+            _done = False
+            if _prog_msg is not None:
+                from cianet.bots.helper import HelperBot as _HB2
+                from cianet.progress_bar import progress_text as _pt2
+                _head = _pt2(
+                    "✅ ادمین‌های گروه گرفته شد" if _ok
+                    else "❌ ادمین‌های گروه گرفته نشد", 100)
+                _done = await _HB2.edit_via_helper(
+                    _prog_msg, _head + "\n\n" + text)
+                if not _done:
+                    # لیست بلند جا نشد: نوار کامل بماند، لیست جدا
+                    # در همان ربات کمکی بیاید.
+                    await _HB2.edit_via_helper(_prog_msg, _head)
+            if not _done:
+                await self._deliver_to_bot_pv(
+                    text=text, via_helper=True, owner_id=_owner)
         except Exception:
             pass
 
@@ -2880,15 +2953,33 @@ class SelfBot:
                 media_type = "sticker"
             elif getattr(message, "audio", None):
                 media_type = "audio"
+            elif getattr(message, "document", None):
+                # فایل/سند (بعد از ویس/ویدیو/استیکر که خودشان هم
+                # document هستند) — برای آرشیو خروجی چت.
+                media_type = "document"
+            elif getattr(message, "contact", None):
+                media_type = "contact"
+            elif getattr(message, "geo", None) \
+                    or getattr(message, "venue", None):
+                media_type = "location"
+            elif getattr(message, "poll", None):
+                media_type = "poll"
 
             media_bytes = None
             media_mime = None
             media_ttl = None
-            if media_type and _is_priv:  # گروه: فقط متن (بدون دانلود مدیا)
+            media_size = None
+            media_file_name = getattr(
+                getattr(message, "file", None), "name", None)
+            if media_type and _is_priv and media_type not in (
+                    "contact", "location", "poll"):
+                # گروه: فقط متن (بدون دانلود مدیا)؛ مخاطب/موقعیت/
+                # نظرسنجی فایل قابل دانلودی ندارند.
                 # رسانه‌ی تایم‌دار هم کش می‌شود تا اگر حذف شد، نسخه‌ی
                 # قبلی‌اش در لاگ مینی‌اپ و پیوی ربات بیاید.
                 media_ttl = getattr(message.media, "ttl_seconds", None)
                 reported_size = getattr(message.file, "size", None) if message.file else None
+                media_size = reported_size
                 media_mime = getattr(message.file, "mime_type", None) if message.file else None
                 if reported_size and reported_size > self._MAX_MEDIA_CACHE_BYTES:
                     media_bytes = None
@@ -2932,6 +3023,8 @@ class SelfBot:
                 "media_type": media_type,
                 "media_mime": media_mime,
                 "media_ttl": media_ttl,
+                "media_size": media_size,
+                "file_name": media_file_name,
                 "chat_title": getattr(
                     getattr(message, "chat", None), "title", None),
                 "chat_username": getattr(
@@ -2959,6 +3052,20 @@ class SelfBot:
             # سقفِ مجموعِ مدیا: قدیمی‌ترین چت‌ها (بر اساس آخرین فعالیت) آزاد
             # می‌شوند تا زیر سقف برگردیم. چتِ فعلی هرگز قربانی نمی‌شود.
             self._enforce_media_budget(protect_chat_id=chat_id)
+            # ─── آرشیو ماندگار خروجی چت (آیتم ۷) ─────────────────
+            # همان پیام/رسانه‌ی کش‌شده روی دیسک هم می‌نشیند تا
+            # بعد از حذف دوطرفه‌ی چت (یا ری‌استارت) خروجی HTML
+            # ساخته شود. خطای آرشیو هرگز ردیاب را نمی‌شکند.
+            if _is_priv:
+                try:
+                    await self._archive_message(
+                        message, chat_id, media_type=media_type,
+                        media_mime=media_mime, media_bytes=media_bytes,
+                        media_size=media_size,
+                        file_name=media_file_name,
+                        sender_name=sender_name)
+                except Exception as _ae:
+                    print(f"⚠️ [{self.tag}] خطا در آرشیو چت: {_ae}")
         except Exception as e:
             print(f"⚠️ [{self.tag}] خطا در کش پیام برای ردیاب: {e}")
 
@@ -3859,6 +3966,21 @@ class SelfBot:
             نمی‌شود؛ پیامِ دستور در گروه پاک می‌شود و پنل به Saved Messages
             (چت با خودِ اکانت) می‌رود (UPGRADE_PLAN §4).
         """
+        # «.پنل»/«.راهنما» داخل پیوی خودِ ربات کمکی: همان ربات
+        # جواب می‌دهد؛ سلف پنل اینلاین دوم نمی‌فرستد تا پنل دوتکه/
+        # دوپیامه نشود (2026-12-17). پیام دستور هم پاک نمی‌شود.
+        if getattr(event, "is_private", False):
+            _chat = getattr(event, "chat", None)
+            _uname = (getattr(_chat, "username", "") or "").lower()
+            if not _uname:
+                try:
+                    _chat = await event.get_chat()
+                    _uname = (getattr(_chat, "username", "")
+                              or "").lower()
+                except Exception:
+                    _uname = ""
+            if _uname and _uname == self.HELPER_USERNAME.lower():
+                return
         # مقصد: خصوصی یعنی Saved Messages؛ وگرنه همان چتِ دستور.
         target = (self.my_id or "me") if private else event.chat_id
         _sender = None
@@ -5516,7 +5638,9 @@ class SelfBot:
                 _dedupe[_sig] = _now
                 _dedupe[(event.chat_id, event.id)] = _now
                 try:
-                    await self._deliver_to_bot_pv(text=msg)
+                    # نوتیف ردیاب داخل ربات کمکی (نه ربات اصلی)
+                    await self._deliver_to_bot_pv(
+                        text=msg, via_helper=True)
                 except errors.FloodWaitError as _fwe:
                     _wait = (_fwe.seconds or 30) + 2
                     self._flood_until = time.time() + _wait
@@ -5605,7 +5729,8 @@ class SelfBot:
                             f"🆔 **آیدی عددی:** `{e.get('sender_id')}`\n"
                             f"📍 **محل حذف:** 👥 گروه: "
                             f"{e.get('chat_title') or 'گروه'}\n\n"
-                            f"**پیام حذف‌شده:**\n{_txt}"))
+                            f"**پیام حذف‌شده:**\n{_txt}"),
+                            via_helper=True)
                     except Exception:
                         pass
                     await self._tracker_group_notify(
@@ -5664,6 +5789,9 @@ class SelfBot:
         if not deleted_entries:
             return
 
+        # آرشیو خروجی چت هم حذف‌شده‌ها را علامت بزند تا در صفحه‌ی
+        # HTML با برچسب «حذف شده» بیایند (آیتم ۷).
+        await self._archive_mark_deleted(chat_id, deleted_ids)
         # فقط پیام‌های طرف مقابل گزارش می‌شوند؛ حذف پیام خود کاربر
         # خبر نیست و در لاگ/پیوی ربات نمی‌آید.
         incoming = [e for e in deleted_entries if not e["out"]]
@@ -5705,7 +5833,8 @@ class SelfBot:
         if not self._tracker_notify_budget():
             return
         try:
-            await self._deliver_to_bot_pv(text=summary)
+            await self._deliver_to_bot_pv(
+                text=summary, via_helper=True)
             # مدیای حذف‌شده (عکس/فیلم/ویس تایم‌دار و…) هم خودش بیاید
             for e in incoming:
                 _mb = e.get("media_bytes")
@@ -5722,7 +5851,8 @@ class SelfBot:
                     caption=f"🗑 {e.get('media_type') or 'رسانه'} حذف‌شده از {sender_name}"
                             + (f" (تایم‌دار {e['media_ttl']} ثانیه)"
                                if e.get("media_ttl") else ""),
-                    voice_note=(e.get("media_type") == "voice"))
+                    voice_note=(e.get("media_type") == "voice"),
+                    via_helper=True)
         except errors.FloodWaitError as _fwe:
             # FloodWait بی‌صدا بلعیده نمی‌شود؛ _flood_until ست می‌شود.
             _wait = (_fwe.seconds or 30) + 2
@@ -5908,6 +6038,259 @@ class SelfBot:
             return path
 
         return await asyncio.to_thread(_write)
+
+    # ─── خروجی HTML چت / آرشیو ماندگار (آیتم ۷، 2026-12-17) ─────
+    # منطق آرشیو و ساخت HTML در cianet/chat_export.py است (بدون
+    # Telethon، تست‌پذیر)؛ اینجا فقط اتصال به رویداد/دستور/تحویل.
+    # آرشیو فقط وقتی پر می‌شود که ردیاب روشن باشد (همان گیت
+    # _cache_message) و فقط پیویِ آدم‌ها: چت ربات، چت سکوت‌شده و
+    # چت سرویس تلگرام 777000 (کد لاگین) هرگز آرشیو نمی‌شوند.
+    def _chat_archive_store(self):
+        store = getattr(self, "_chat_archive_store_obj", None)
+        if store is None:
+            from cianet.chat_export import ChatArchiveStore
+            from cianet.core import DB_PATH as _db
+            store = ChatArchiveStore(
+                _db, os.path.join(TRACKER_MEDIA_DIR, "archive"))
+            self._chat_archive_store_obj = store
+        return store
+
+    async def _archive_message(self, message, chat_id, *, media_type,
+                               media_mime, media_bytes, media_size,
+                               file_name, sender_name):
+        owner = self._owner_uid()
+        if not owner or not chat_id or chat_id <= 0:
+            return
+        if chat_id == TELEGRAM_SERVICE_ID \
+                or getattr(message, "sender_id", None) \
+                == TELEGRAM_SERVICE_ID:
+            return
+        if chat_id == self.my_id or chat_id in self._owner_ids():
+            return  # Saved Messages / چت خود کاربر آرشیو نمی‌شود
+        if getattr(message, "action", None) is not None:
+            return  # پیام سرویس (پین، جوین و…)
+        text = message.raw_text or ""
+        if message.out and text.strip()[:1] in _DOT_PREFIX_CHARS:
+            return  # دستور نقطه‌ای سلف، پیام واقعی چت نیست
+        if not text.strip() and not media_type:
+            return
+        # پروفایل طرف مقابل: در پیام ورودی فرستنده، در خروجی خود چت
+        peer = getattr(message, "chat", None) if message.out \
+            else getattr(message, "sender", None)
+        peer_name = (
+            getattr(peer, "first_name", None)
+            or getattr(peer, "title", None)
+            or getattr(peer, "username", None) or "")
+        _last = getattr(peer, "last_name", None)
+        if _last and _last not in str(peer_name):
+            peer_name = f"{peer_name} {_last}".strip()
+        date_ts = None
+        if getattr(message, "date", None) is not None:
+            try:
+                date_ts = message.date.timestamp()
+            except Exception:
+                date_ts = None
+        store = self._chat_archive_store()
+        await asyncio.to_thread(
+            store.add_message, owner, chat_id, message.id,
+            text=text, sender_id=message.sender_id,
+            sender_name=sender_name,
+            sender_username=getattr(
+                getattr(message, "sender", None), "username", None) or "",
+            out=bool(message.out), date_ts=date_ts,
+            media_type=media_type, media_mime=media_mime,
+            media_bytes=media_bytes, media_size=media_size,
+            file_name=file_name,
+            reply_to_msg_id=getattr(message, "reply_to_msg_id", None),
+            peer_name=peer_name,
+            peer_username=getattr(peer, "username", None) or "")
+
+    async def _archive_mark_deleted(self, chat_id, msg_ids):
+        owner = self._owner_uid()
+        if not owner or not chat_id or chat_id <= 0:
+            return
+        try:
+            await asyncio.to_thread(
+                self._chat_archive_store().mark_deleted,
+                owner, chat_id, list(msg_ids or []))
+        except Exception:
+            pass
+
+    async def _on_delete_history(self, update):
+        """حذف تاریخچه/چت: خروجی HTML آرشیو به پیوی ربات می‌رود.
+
+        فقط پیوی، فقط اگر آرشیوی از قبل ذخیره شده باشد و ردیاب
+        روشن باشد؛ حذف تکراری همان چت تا ۱۰ دقیقه دوباره خروجی
+        نمی‌فرستد (حذف تاریخچه‌ی بلند چند آپدیت پشت‌سرهم دارد).
+        """
+        from cianet.chat_export import delete_history_chat_id
+        chat_id = delete_history_chat_id(update)
+        if not chat_id or chat_id <= 0 \
+                or chat_id == TELEGRAM_SERVICE_ID:
+            return
+        if not self._sync_tracker_setting():
+            return
+        owner = self._owner_uid()
+        if not owner:
+            return
+        store = self._chat_archive_store()
+        count = await asyncio.to_thread(
+            store.count_messages, owner, chat_id)
+        if not count:
+            return  # چیزی ذخیره نشده بود؛ خبر/اسپم هم نیست
+        last = getattr(self, "_chat_export_last", None)
+        if last is None:
+            last = self._chat_export_last = {}
+        if time.time() - last.get(chat_id, 0) < 600:
+            return
+        last[chat_id] = time.time()
+        await asyncio.to_thread(store.mark_chat_deleted, owner, chat_id)
+        ok, _n, _dest = await self._send_chat_export(
+            chat_id, reason="🗑 این چت حذف شد — خروجی چت قبلی:")
+        if not ok:
+            last.pop(chat_id, None)  # تلاش دستی/بعدی ممکن بماند
+
+    async def _send_chat_export(self, chat_id, reason=""):
+        """فایل HTML آرشیو یک چت را به پیوی ربات می‌فرستد.
+
+        برمی‌گرداند: (موفق؟, تعداد پیام, مقصد/مسیر فایل نگه‌داشته‌شده)
+        """
+        from cianet.chat_export import write_export_file
+        owner = self._owner_uid()
+        if not owner:
+            return False, 0, None
+        store = self._chat_archive_store()
+        # پروفایل تازه (اسم/یوزرنیم/عکس کوچک) اگر هنوز در دسترس
+        # باشد؛ وگرنه همان پروفایل آرشیوشده‌ی قبل از حذف.
+        profile = {}
+        try:
+            ent = await asyncio.wait_for(
+                self.client.get_entity(chat_id), timeout=15)
+            _name = (getattr(ent, "first_name", None)
+                     or getattr(ent, "title", None)
+                     or getattr(ent, "username", None) or "")
+            _last = getattr(ent, "last_name", None)
+            if _last and _last not in str(_name):
+                _name = f"{_name} {_last}".strip()
+            profile["peer_name"] = _name
+            profile["peer_username"] = getattr(ent, "username", None) or ""
+            try:
+                avatar = await asyncio.wait_for(
+                    self.client.download_profile_photo(
+                        ent, file=bytes, download_big=False), timeout=15)
+                if avatar:
+                    profile["avatar_bytes"] = avatar
+            except Exception:
+                pass
+        except Exception:
+            pass
+        path, count = await asyncio.to_thread(
+            write_export_file, store, owner, chat_id,
+            profile=profile, reason=reason, tz=_IRAN_TZ)
+        if not path:
+            return False, 0, None
+        chat = await asyncio.to_thread(store.get_chat, owner, chat_id) \
+            or {}
+        peer_name = profile.get("peer_name") \
+            or chat.get("peer_name") or str(chat_id)
+        caption = (
+            f"📄 **خروجی چت با «{peer_name}»**\n"
+            f"💬 {count} پیام ذخیره‌شده — فایل HTML را باز کن تا چت "
+            "را مثل تلگرام ببینی (عکس/ویس داخل خود فایل است).\n"
+            "⚠️ فقط پیام‌هایی که قبل از حذف ذخیره شده بودند داخلش است.")
+        try:
+            dest = await self._deliver_to_bot_pv(
+                file=path, caption=caption, via_helper=True)
+        except Exception as e:
+            print(f"⚠️ [{self.tag}] ارسال خروجی چت ناموفق بود — "
+                  f"فایل حفظ شد: {path} ({e})")
+            return False, count, path
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return True, count, dest
+
+    async def _handle_chat_export_cmd(self, event, delete_archive=False):
+        """`.خروجی چت` در پیوی، یا با ریپلای روی پیام کاربر در گروه
+        (خروجی پیوی همان کاربر)؛ `.حذف آرشیو چت` آرشیو را پاک می‌کند.
+        فایل همیشه به پیوی ربات می‌رود، نه داخل گروه/همان چت."""
+        in_group = bool(getattr(event, "is_group", False)
+                        or getattr(event, "is_channel", False))
+        target = None
+        if getattr(event, "is_reply", False):
+            try:
+                reply = await event.get_reply_message()
+            except Exception:
+                reply = None
+            if reply is not None and reply.sender_id \
+                    and reply.sender_id != self.my_id:
+                target = int(reply.sender_id)
+        if target is None and not in_group:
+            target = int(event.chat_id) if event.chat_id else None
+        if target is None or target <= 0 \
+                or target == TELEGRAM_SERVICE_ID \
+                or target == self.my_id \
+                or target in self._owner_ids():
+            msg = ("ℹ️ در پیوی همان کاربر بنویس: `.خروجی چت`\n"
+                   "یا در گروه روی پیامش ریپلای کن و بنویس: `.خروجی چت`")
+            if in_group:
+                try:
+                    await event.delete()
+                except Exception:
+                    pass
+                await self._deliver_to_bot_pv(text=msg)
+            else:
+                await event.edit(msg)
+            return
+        owner = self._owner_uid()
+        store = self._chat_archive_store()
+        if delete_archive:
+            removed = await asyncio.to_thread(
+                store.delete_archive, owner, target) if owner else 0
+            msg = (f"🗑 آرشیو چت پاک شد ({removed} پیام). از این به بعد "
+                   "پیام‌های تازه دوباره ذخیره می‌شوند؛ برای توقف کامل "
+                   "`.ردیاب خاموش` بزن.")
+            if in_group:
+                try:
+                    await event.delete()
+                except Exception:
+                    pass
+                await self._deliver_to_bot_pv(text=msg)
+            else:
+                await event.edit(msg)
+            return
+        if in_group:
+            try:
+                await event.delete()
+            except Exception:
+                pass
+        else:
+            try:
+                await event.edit("⏳ در حال ساخت خروجی چت…")
+            except Exception:
+                pass
+        ok, count, dest = await self._send_chat_export(
+            target, reason="📄 خروجی چت (دستی):")
+        if ok:
+            msg = (f"✅ خروجی چت ساخته شد ({count} پیام) و به "
+                   f"{dest or 'پیوی ربات'} فرستاده شد.")
+        elif count:
+            msg = ("⚠️ فایل خروجی ساخته شد ولی ارسالش ناموفق بود؛ "
+                   "دوباره `.خروجی چت` بزن.")
+        else:
+            msg = ("ℹ️ از این چت هیچ پیامی ذخیره نشده است.\n"
+                   "آرشیو فقط وقتی پر می‌شود که ردیاب روشن باشد "
+                   "(`.ردیاب روشن`) و پیام‌ها بعد از آن رد و بدل شوند؛ "
+                   "پیام‌های قبل از آن یا بعد از حذف دوطرفه قابل "
+                   "برگرداندن نیستند.")
+        if in_group:
+            await self._deliver_to_bot_pv(text=msg)
+        else:
+            try:
+                await event.edit(msg)
+            except Exception:
+                pass
 
     def _clear_tracker_cache(self) -> None:
         """
@@ -6611,6 +6994,22 @@ class SelfBot:
             except Exception:
                 pass
             return
+        # ─── خروجی HTML چت (آیتم ۷) ──────────────────────────────
+        # قبل از گیت گروه: در گروه فقط با ریپلای کار می‌کند و فایل
+        # به پیوی ربات می‌رود (داخل گروه هیچ‌چیز نشان داده نمی‌شود).
+        try:
+            from cianet.chat_export import (
+                is_delete_archive_command, is_export_command)
+            if is_export_command(text):
+                await self._handle_chat_export_cmd(event)
+                return
+            if is_delete_archive_command(text):
+                await self._handle_chat_export_cmd(
+                    event, delete_archive=True)
+                return
+        except Exception as _e:
+            print(f"⚠️ [{self.tag}] خطا در دستور خروجی چت: {_e}")
+            return
         # ─── شش قابلیت تازه (user_features) ───────────────────────
         # پاسخ کلمه‌ای، پیام زمان‌بندی، ذخیره استوری/عکس پروفایل،
         # آمار گروه، بکاپ تنظیمات و پاسخ آفلاین — فقط با نقطه،
@@ -6653,11 +7052,11 @@ class SelfBot:
                     if _uf_action and _uf_action.get(
                             "kind") == "group_admins":
                         if _uf_action.get("deliver") == "chat":
-                            # در همان گروه: همان‌جا نشان داده می‌شود
-                            try:
-                                await event.edit(_uf_reply)
-                            except Exception:
-                                pass
+                            # در همان گروه: همان‌جا با نوار پیشرفت
+                            # پرمیوم 0 تا 100 نشان داده می‌شود
+                            _prog = self._wait_progress(
+                                event,
+                                "👑 در حال گرفتن ادمین‌های گروه…")
                             try:
                                 _data = await asyncio.wait_for(
                                     self._compute_group_admins(
@@ -6671,6 +7070,7 @@ class SelfBot:
                                 _txt = (
                                     "❌ ادمین‌های گروه گرفته نشد: "
                                     "اکانتت به این گروه دسترسی ندارد.")
+                            await _prog.stop()
                             try:
                                 await event.edit(_txt)
                             except Exception:

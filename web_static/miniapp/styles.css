@@ -1391,3 +1391,39 @@ html[data-theme="light"] .speed-gauge .gauge-bg{stroke:rgba(20,20,30,.13)}
 .speed-note{margin-top:7px;font-size:10.5px}
 @media(max-width:380px){.speed-gauge{max-width:232px}.speed-num{font-size:36px}
   .speed-metric b{font-size:15px}.speed-start{font-size:16px;padding:15px 10px}}
+
+/* ── تست سرعت 2026-12-17: گرافیک خفن‌تر + نوار پیشرفت پرمیوم سه‌بخشی ──
+   عقربه مخروطی بدون نقطه مرکزی، قوس گرادیانی با هاله، نوار
+   پینگ/دانلود/آپلود با درصد و برق متحرک؛ همه جمع‌وجور در یک صفحه گوشی */
+.speed-card{background:linear-gradient(165deg,rgba(0,198,255,.08),
+  rgba(255,255,255,.02) 45%,rgba(124,77,255,.08));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 18px 44px rgba(0,0,0,.35)}
+.speed-gauge .gauge-bg{stroke:rgba(255,255,255,.10)}
+html[data-theme="light"] .speed-gauge .gauge-bg{stroke:rgba(20,20,30,.12)}
+.speed-gauge .gauge-fg{filter:drop-shadow(0 0 9px rgba(0,145,255,.75))}
+.gauge-needle-shape{fill:url(#spNeedleGrad);
+  filter:drop-shadow(0 0 5px rgba(160,225,255,.9))}
+.speed-num{text-shadow:0 0 26px rgba(0,183,235,.5)}
+.speed-metric{transition:border-color .25s,box-shadow .25s,transform .25s}
+.speed-progress{margin:10px 2px 0}
+.speed-segs{display:flex;gap:5px}
+.speed-seg{height:9px;border-radius:99px;overflow:hidden;position:relative;
+  background:rgba(255,255,255,.08);border:1px solid var(--line);
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.35)}
+html[data-theme="light"] .speed-seg{background:rgba(20,20,30,.08)}
+.speed-seg.seg-ping{flex:12}.speed-seg.seg-down{flex:48}.speed-seg.seg-up{flex:40}
+.speed-seg span{display:block;height:100%;width:0;border-radius:99px;
+  transition:width .3s linear;position:relative}
+.speed-seg.seg-ping span{background:linear-gradient(90deg,#ffb300,#ffd54f);
+  box-shadow:0 0 12px rgba(255,213,79,.65)}
+.speed-seg.seg-down span{background:linear-gradient(90deg,#00e5ff,#0091ff);
+  box-shadow:0 0 12px rgba(0,145,255,.7)}
+.speed-seg.seg-up span{background:linear-gradient(90deg,#7c4dff,#b388ff,#e040fb);
+  box-shadow:0 0 12px rgba(179,136,255,.7)}
+.speed-seg span::after{content:"";position:absolute;inset:0;border-radius:99px;
+  background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.55) 50%,transparent 70%);
+  background-size:200% 100%;animation:spShine 1.4s linear infinite}
+@keyframes spShine{from{background-position:180% 0}to{background-position:-80% 0}}
+.speed-prog-meta{display:flex;justify-content:space-between;align-items:center;
+  margin-top:5px;font-size:11.5px;font-weight:800;color:var(--muted)}
+.speed-prog-meta b{color:var(--text);font-size:13px;font-variant-numeric:tabular-nums}

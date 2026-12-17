@@ -12,9 +12,9 @@ for i in ("spCardPing","spCardDown","spCardUp","spPing","spDown","spUp","spJitte
     assert i in seg, i
 assert ".speed-metrics{display:grid;grid-template-columns:repeat(3,1fr)" in css
 assert "el.classList.toggle('active'" in seg
-# glowing tip at arc start (0), follows same frac; needle+arc+number one state
-assert 'id="spTip" cx="42" cy="158"' in seg
-assert "(135 + gCur.frac * 270)" in seg
+# no centre dot / no arc tip dot; needle+arc+number one state
+assert 'id="spTip"' not in seg and "gauge-tip" not in seg
+assert "(-45 + gCur.frac * 270)" in seg
 assert "fracToValue(gCur.frac)" in seg and "gauge-hub" not in seg
 assert "url(#spArcGrad)" in css and "spGlow" in seg
 # tip position math: frac 0 -> (42,158); frac 1 -> (158,158)
@@ -27,6 +27,6 @@ assert ".speed-unit{position:absolute" in css and "bottom:10.5%" in css
 assert seg.index('id="spUnit"') < seg.index('speed-phase-wrap') < seg.index('id="spPhase"')
 # measurement unchanged: warmup, median ping, parallel streams, completed chunks
 assert "SAMPLES = 15" in seg and "median(low)" in seg
-assert "STREAMS = 4" in seg and "STREAMS = 3" in seg and "sent += CHUNK" in seg
-assert "?v=89" in (root/"web_static/miniapp/index.html").read_text()
+assert "STREAMS = 4" in seg and "STREAMS = 3" in seg and "completed += size" in seg
+assert "?v=91" in (root/"web_static/miniapp/index.html").read_text()
 print("ok")

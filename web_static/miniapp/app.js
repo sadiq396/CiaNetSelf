@@ -1636,13 +1636,17 @@
       '<path class="gauge-fg" id="spArc" d="M42 158 A82 82 0 1 1 158 158"/>' +
       scaleLabels +
       '<g id="spNeedle" transform="rotate(-45 100 100)">' +
-      '<polygon class="gauge-needle-shape" points="34,98.2 34,101.8 94,100.7 94,99.3"/></g>' +
-      '<circle class="gauge-tip" id="spTip" cx="42" cy="158" r="5.5"/>' +
+      '<polygon class="gauge-needle-shape" points="31,98.4 31,101.6 84,100.4 84,99.6"/></g>' +
       '</svg>' +
       '<div class="speed-num" id="spNum" dir="ltr">0.00</div>' +
       '<div class="speed-unit" id="spUnit" dir="ltr">↓ Mbps</div></div>' +
       '<div class="speed-phase-wrap"><div class="pill green" id="spPhase">آماده تست</div></div>' +
-      '<div class="speed-bar"><span id="spBar"></span></div>' +
+      '<div class="speed-progress"><div class="speed-segs" dir="ltr">' +
+      '<div class="speed-seg seg-ping"><span id="spSegPing"></span></div>' +
+      '<div class="speed-seg seg-down"><span id="spSegDown"></span></div>' +
+      '<div class="speed-seg seg-up"><span id="spSegUp"></span></div></div>' +
+      '<div class="speed-prog-meta"><span id="spProgStage">آماده تست</span>' +
+      '<b id="spProgPct" dir="ltr">0%</b></div></div>' +
       '<div class="speed-bottom" dir="ltr">' +
       '<div class="speed-isp"><b id="spIsp">—</b><span id="spMyIp">—</span></div>' +
       '<div class="speed-server"><b id="spServerName">Cloudflare</b><span id="spServer">نزدیک‌ترین سرور</span></div></div>' +
@@ -1672,12 +1676,6 @@
       if (needle) needle.setAttribute('transform',
         'rotate(' + (-45 + gCur.frac * 270).toFixed(2) + ' 100 100)');
       var arc = $('spArc');
-      var tip = $('spTip');
-      if (tip) {
-        var ta = (135 + gCur.frac * 270) * Math.PI / 180;
-        tip.setAttribute('cx', (100 + 82 * Math.cos(ta)).toFixed(2));
-        tip.setAttribute('cy', (100 + 82 * Math.sin(ta)).toFixed(2));
-      }
       arc.style.strokeDasharray = ARC;
       arc.style.strokeDashoffset = ARC * (1 - Math.max(0, Math.min(1, gCur.frac)));
       /* عدد از همان قوس ساخته می‌شود: وارون مقیاس لگاریتمی گیج */
@@ -1721,8 +1719,6 @@
       if (needle) needle.setAttribute('transform', 'rotate(-45 100 100)');
       var arc = $('spArc');
       if (arc) { arc.style.strokeDasharray = ARC; arc.style.strokeDashoffset = ARC; }
-      var tip = $('spTip');
-      if (tip) { tip.setAttribute('cx', '42'); tip.setAttribute('cy', '158'); }
       if ($('spNum')) $('spNum').textContent = '0.00';
     }
     gauge(0);
@@ -1768,8 +1764,22 @@
       }
     }
     function bar(frac) {
-      var b = $('spBar');
-      if (b) b.style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%';
+      /* نوار پیشرفت پرمیوم سه‌بخشی: پینگ/دانلود/آپلود با درصد */
+      frac = Math.max(0, Math.min(1, frac));
+      var W = [0.12, 0.48, 0.40], ids = ['spSegPing', 'spSegDown', 'spSegUp'];
+      var names = ['پینگ', 'دانلود', 'آپلود'], acc = 0, stage = 'تمام شد ✓';
+      for (var i = 0; i < 3; i++) {
+        var f = Math.max(0, Math.min(1, (frac - acc) / W[i]));
+        var el = $(ids[i]);
+        if (el) el.style.width = (f * 100).toFixed(1) + '%';
+        if (frac < acc + W[i] && stage === 'تمام شد ✓') stage = names[i];
+        acc += W[i];
+      }
+      if (frac <= 0) stage = 'آماده تست';
+      var pct = $('spProgPct');
+      if (pct) pct.textContent = Math.round(frac * 100) + '%';
+      var st = $('spProgStage');
+      if (st) st.textContent = stage;
     }
     function authHeaders() {
       var h = {};
@@ -1906,7 +1916,11 @@
         lastBytes = got; lastT = now;
         if (now - t0 >= RAMP_MS) windows.push(rate);
         ema = ema ? ema * 0.55 + rate * 0.45 : rate;
-        if (now - t0 > 600) gauge(ema);
+        if (now - t0 > 600) {
+          gauge(ema);
+          if ($('spDown')) $('spDown').textContent =
+            enNum(ema, ema < 1 ? 2 : 1) + ' Mbps';
+        }
         bar(0.12 + Math.min(1, (now - t0) / RUN_MS) * 0.48);
       }, 250);
       function stream(n) {
@@ -1957,63 +1971,123 @@
       }, function (e) { clearInterval(sampler); throw e; });
     }
     function uploadTest() {
-      /* آپلود واقعی: تکه‌های کوچک پی‌درپی و فقط بایت تکه‌های
-         کامل‌شده شمرده می‌شود؛ بایت بافرشده در سوکت (که عدد را
-         باد می‌کرد) حساب نمی‌شود. */
+      /* آپلود واقعی (اصلاح 2026-12-17: آپلود 0.0 می‌شد):
+         علت: تکه ۲۵۶KB × ۳ جریان و شمردن فقط تکه کامل‌شده؛ روی
+         آپلود ضعیف (<۱Mbps) هیچ تکه‌ای در ۶ ثانیه کامل نمی‌شد.
+         حالا: تکه تطبیقی از ۳۲KB شروع می‌شود (نت ضعیف = تکه کوچک،
+         نت قوی = تا ۱MB)، پیشرفت واقعی هر جریان (e.loaded، سقف
+         اندازه همان تکه) شمرده می‌شود، ۱٫۵ ثانیه گرم‌کردن از حساب
+         حذف است و نرخ نهایی میانگین پیراسته پنجره‌های بعد از گرم‌کردن
+         است؛ پس بافر سوکت عدد را باد نمی‌کند. اگر Cloudflare جواب
+         نداد/خطا داد، همان جریان با تکه کوچک به نقطه خودمان می‌رود. */
       return new Promise(function (resolve, reject) {
-        var STREAMS = 3, RAMP_MS = 1200, RUN_MS = 6000, CHUNK = 262144;
-        var buf = new Uint8Array(CHUNK);
-        for (var i = 0; i < CHUNK; i += 65536) {
-          var part = new Uint8Array(Math.min(65536, CHUNK - i));
+        var STREAMS = 3, RAMP_MS = 1500, RUN_MS = 8000;
+        var SIZES = [16384, 32768, 65536, 131072, 262144, 524288, 1048576];
+        var buf = new Uint8Array(SIZES[SIZES.length - 1]);
+        for (var i = 0; i < buf.length; i += 65536) {
+          var part = new Uint8Array(Math.min(65536, buf.length - i));
           if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(part);
           buf.set(part, i);
         }
-        var sent = 0, t0 = performance.now(), stopAt = t0 + RUN_MS;
-        var windows = [], lastBytes = 0, lastT = t0, ema = 0, finished = false;
-        var sampler = setInterval(function () {
-          var now = performance.now();
-          var rate = mbps(sent - lastBytes, (now - lastT) / 1000);
-          lastBytes = sent; lastT = now;
-          if (now - t0 >= RAMP_MS) windows.push(rate);
-          ema = ema ? ema * 0.55 + rate * 0.45 : rate;
-          if (now - t0 > 600) gauge(ema);
-          bar(0.6 + Math.min(1, (now - t0) / RUN_MS) * 0.4);
-        }, 250);
+        var completed = 0, inflight = [0, 0, 0], sizeIdx = [1, 1, 1];
+        var useOwn = [false, false, false], gen = 0, finished = false;
+        var t0 = performance.now(), stopAt = t0 + RUN_MS, fellBack = false;
+        var windows = [], samples = [], lastBytes = 0, lastT = t0;
+        var rampBytes = null;
+        function effective() {
+          return completed + inflight[0] + inflight[1] + inflight[2];
+        }
         function finish() {
-          if (finished) return; finished = true;
+          if (finished) return; finished = true; gen++;
           clearInterval(sampler);
-          if (windows.length >= 4) {
+          (run.xhrs || []).forEach(function (x) { try { x.abort(); } catch (e) {} });
+          var val = 0;
+          if (windows.length >= 6) {
             var sorted = windows.slice().sort(function (a, b) { return a - b; });
             var cut = Math.floor(sorted.length * 0.2);
             var core = sorted.slice(cut, sorted.length - cut || undefined);
-            resolve(core.reduce(function (a, b) { return a + b; }, 0) / core.length);
-          } else resolve(mbps(sent, (performance.now() - t0) / 1000));
+            val = core.reduce(function (a, b) { return a + b; }, 0) / core.length;
+          } else if (rampBytes != null && effective() > rampBytes) {
+            val = mbps(effective() - rampBytes,
+                       (performance.now() - t0 - RAMP_MS) / 1000);
+          } else if (effective() > 0) {
+            val = mbps(effective(), (performance.now() - t0) / 1000);
+          }
+          resolve(val > 0 ? val : null);
         }
-        function stream(idx, useOwn) {
-          if (finished) return;
+        var sampler = setInterval(function () {
+          var now = performance.now(), eff = effective();
+          if (rampBytes == null && now - t0 >= RAMP_MS) rampBytes = eff;
+          var rate = mbps(eff - lastBytes, (now - lastT) / 1000);
+          lastBytes = eff; lastT = now;
+          if (now - t0 >= RAMP_MS) windows.push(rate);
+          samples.push({ t: now, b: eff });
+          while (samples.length > 2 && now - samples[0].t > 1100) samples.shift();
+          var live = samples.length > 1
+            ? mbps(eff - samples[0].b, (now - samples[0].t) / 1000) : rate;
+          if (now - t0 > 500) {
+            gauge(live);
+            if ($('spUp')) $('spUp').textContent =
+              enNum(live, live < 1 ? 2 : 1) + ' Mbps';
+          }
+          bar(0.6 + Math.min(1, (now - t0) / RUN_MS) * 0.4);
+          /* هیچ بایتی نرفت: Cloudflare بسته است؛ با تکه ریز به
+             نقطه خودمان برو و زمان اندازه‌گیری از نو شروع شود */
+          if (!fellBack && now - t0 > 3500 && eff === 0) {
+            fellBack = true; gen++;
+            (run.xhrs || []).forEach(function (x) { try { x.abort(); } catch (e) {} });
+            useOwn = [true, true, true]; sizeIdx = [0, 0, 0];
+            inflight = [0, 0, 0]; windows = []; samples = [];
+            rampBytes = null; t0 = now; stopAt = now + 6000;
+            lastBytes = 0; lastT = now;
+            for (var k = 0; k < STREAMS; k++) stream(k);
+            return;
+          }
+          if (now >= stopAt) finish();
+        }, 200);
+        function stream(idx) {
+          if (finished || run.stopped) return;
           if (performance.now() >= stopAt) { finish(); return; }
+          var myGen = gen, size = SIZES[sizeIdx[idx]], started = performance.now();
           var xhr = new XMLHttpRequest();
           run.xhrs.push(xhr);
-          xhr.open('POST', useOwn ? '/api/miniapp/speedtest/upload'
-                                  : 'https://speed.cloudflare.com/__up');
-          if (useOwn && INIT) xhr.setRequestHeader('X-Telegram-Init-Data', INIT);
+          xhr.open('POST', useOwn[idx] ? '/api/miniapp/speedtest/upload'
+                                       : 'https://speed.cloudflare.com/__up');
+          if (useOwn[idx] && INIT) xhr.setRequestHeader('X-Telegram-Init-Data', INIT);
           xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+          xhr.timeout = 15000;
+          if (xhr.upload) xhr.upload.onprogress = function (e) {
+            if (myGen !== gen || finished) return;
+            inflight[idx] = Math.min(size, e.loaded || 0);
+          };
           xhr.onload = function () {
-            sent += CHUNK;
-            stream(idx, useOwn);
+            if (myGen !== gen || finished) return;
+            inflight[idx] = 0;
+            if (xhr.status >= 200 && xhr.status < 300) {
+              completed += size;
+              var dur = performance.now() - started;
+              if (dur < 350 && sizeIdx[idx] < SIZES.length - 1) sizeIdx[idx]++;
+              else if (dur > 1800 && sizeIdx[idx] > 0) sizeIdx[idx]--;
+              stream(idx);
+            } else fail(idx);
           };
-          xhr.onabort = function () {
-            if (run.stopped) { clearInterval(sampler); reject(abortErr()); }
-          };
-          xhr.onerror = function () {
+          function fail(i2) {
+            inflight[i2] = 0;
             if (run.stopped) { clearInterval(sampler); reject(abortErr()); return; }
-            if (!useOwn) stream(idx, true);
-            else setTimeout(function () { stream(idx, true); }, 300);
+            if (!useOwn[i2]) { useOwn[i2] = true; sizeIdx[i2] = 0; stream(i2); }
+            else if (sizeIdx[i2] > 0) { sizeIdx[i2]--; stream(i2); }
+            else setTimeout(function () { if (myGen === gen) stream(i2); }, 400);
+          }
+          xhr.onerror = function () { if (myGen === gen && !finished) fail(idx); };
+          xhr.ontimeout = function () { if (myGen === gen && !finished) fail(idx); };
+          xhr.onabort = function () {
+            if (run.stopped && !finished) {
+              clearInterval(sampler); reject(abortErr());
+            }
           };
-          xhr.send(buf);
+          xhr.send(buf.subarray(0, size));
         }
-        for (var k = 0; k < STREAMS; k++) stream(k, false);
-        setTimeout(finish, RUN_MS + 400);
+        for (var k = 0; k < STREAMS; k++) stream(k);
       });
     }
     function setRunning(on) {
@@ -2068,14 +2142,15 @@
         checkAlive();
         result.down = down;
         $('spDown').textContent = enNum(down, 1) + ' Mbps';
-        gauge(down);
+        gauge(0);
         phase('در حال آپلود…');
         return uploadTest();
       }).then(function (up) {
         checkAlive();
         result.up = up;
-        $('spUp').textContent = enNum(up, 1) + ' Mbps';
-        gaugeReset(); bar(1);
+        $('spUp').textContent = up == null ? '—'
+          : enNum(up, up < 1 ? 2 : 1) + ' Mbps';
+        gauge(up == null ? result.down : up); bar(1);
         phase('تست تمام شد ✓');
         var quality = result.down >= 100 ? 'عالی 🚀' :
           result.down >= 50 ? 'خیلی خوب' : result.down >= 25 ? 'خوب' :
@@ -2084,7 +2159,8 @@
         if (sum) {
           sum.textContent = 'کیفیت اتصال: ' + quality +
             ' • دانلود ' + enNum(result.down, 1) + ' Mbps' +
-            ' • آپلود ' + enNum(result.up, 1) + ' Mbps' +
+            ' • آپلود ' + (result.up == null ? 'سنجیده نشد'
+              : enNum(result.up, result.up < 1 ? 2 : 1) + ' Mbps') +
             ' • پینگ ' + enNum(result.ping, 0) + ' ms' +
             ' • جیتر ' + enNum(result.jitter, 0) + ' ms';
           sum.classList.remove('hidden');

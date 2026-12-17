@@ -6,5 +6,5 @@ assert ".speed-start{display:block;width:100%" in css
 assert "gaugeReset" in js and "rotate(-45 100 100)" in js
 assert "candidates" in js and "no-cors" in js and "generate_204" in js
 assert "Promise.race([Promise.all(jobs), deadline])" in js
-assert "?v=89" in (root/"web_static/miniapp/index.html").read_text()
+assert "?v=91" in (root/"web_static/miniapp/index.html").read_text()
 print("pass")

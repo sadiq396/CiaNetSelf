@@ -23,7 +23,7 @@ def test_help_commands_only():
     from cianet.help_text import (FEATURES, build_help_index_text,
                                   build_help_sections, build_help_text,
                                   command_features, search_help)
-    assert len(FEATURES) == 74
+    assert len(FEATURES) == 75
     cmds = command_features()
     assert len(cmds) >= 100 and all(c["dot_command"] and c["usage_fa"] for c in cmds)
     bad = {"miniapp_parity", "miniapp_login", "numeric_keypad",
@@ -194,7 +194,7 @@ def test_button_editor_preview_and_toggle():
                 ".bot-btn.tone-red", ".bot-btn.tone-plain",
                 ".switch.big input:checked"):
         assert cls in CSS, cls
-    assert "?v=89" in INDEX
+    assert "?v=91" in INDEX
 
 
 if __name__ == "__main__":

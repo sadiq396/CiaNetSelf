@@ -24,5 +24,5 @@ assert ".ic-actions{position:sticky;bottom:96px" in CSS
 assert "حساب حذف‌شده" in APP and 'class="ic-id"' in APP
 
 
-assert "?v=89" in INDEX and "?v=87" not in INDEX
+assert "?v=91" in INDEX and "?v=87" not in INDEX
 print("test_inactive_list_layout_20261215 PASS")

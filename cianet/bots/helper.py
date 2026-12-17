@@ -64,9 +64,110 @@ class HelperBot:
     بدون دسترسی به توکن‌ها/سشن‌ها/رمزها.
     """
 
+    # نمونه‌ی زنده‌ی ربات کمکی — تا سلف نتیجه‌ی ادمین‌های گروه و
+    # نوتیف‌های ردیاب را داخل همین ربات (نه ربات اصلی) بفرستد.
+    _live_instance = None
+
     def __init__(self):
         self.client = None
         self._pending = {}  # user_id -> (kind, value, ts)
+
+    @classmethod
+    def live_client(cls):
+        bot = cls._live_instance
+        client = getattr(bot, "client", None) if bot is not None else None
+        if client is None:
+            return None
+        try:
+            if not client.is_connected():
+                return None
+        except Exception:
+            pass
+        return client
+
+    @staticmethod
+    def _quote_html(text, expandable=True):
+        from cianet.miniapp_api import markdown_to_blockquote_html
+        return markdown_to_blockquote_html(text or "",
+                                           expandable=expandable)
+
+    @staticmethod
+    async def send_via_helper(owner_id, text):
+        """پیام متنی نقل‌قولی از ربات کمکی به پیوی کاربر؛ پیام را
+        برمی‌گرداند تا فراخوان بتواند همان را ویرایش کند (پیشرفت
+        ادمین‌های گروه). نبود ربات/خطا -> None، بدون ارسال از ربات
+        اصلی."""
+        client = HelperBot.live_client()
+        if client is None or not owner_id:
+            return None
+        try:
+            try:
+                return await client.send_message(
+                    owner_id, HelperBot._quote_html(text),
+                    parse_mode="html")
+            except Exception:
+                try:
+                    return await client.send_message(
+                        owner_id,
+                        HelperBot._quote_html(text, expandable=False),
+                        parse_mode="html")
+                except Exception:
+                    return await client.send_message(owner_id, text)
+        except Exception as e:
+            print(f"⚠️ [helper-delivery] {type(e).__name__}")
+            return None
+
+    @staticmethod
+    async def edit_via_helper(message, text) -> bool:
+        """ویرایش همان پیام ربات کمکی با نقل‌قول برجسته."""
+        if message is None:
+            return False
+        try:
+            try:
+                await message.edit(HelperBot._quote_html(text),
+                                   parse_mode="html")
+            except Exception:
+                await message.edit(
+                    HelperBot._quote_html(text, expandable=False),
+                    parse_mode="html")
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    async def deliver_via_helper(owner_id, text=None, file=None,
+                                 caption=None, voice_note=False,
+                                 progress_callback=None) -> bool:
+        """تحویل متن/فایل به پیوی همین ربات کمکی. False یعنی فراخوان
+        خودش مسیر جایگزین (Saved Messages) را برود — هرگز ربات اصلی."""
+        client = HelperBot.live_client()
+        if client is None or not owner_id:
+            return False
+        try:
+            if file is not None:
+                _cap = caption or None
+                if _cap:
+                    try:
+                        await client.send_file(
+                            owner_id, file,
+                            caption=HelperBot._quote_html(_cap),
+                            parse_mode="html",
+                            voice_note=bool(voice_note),
+                            progress_callback=progress_callback)
+                        return True
+                    except Exception:
+                        pass
+                await client.send_file(
+                    owner_id, file, caption=_cap,
+                    voice_note=bool(voice_note),
+                    progress_callback=progress_callback)
+                return True
+            if text:
+                return await HelperBot.send_via_helper(
+                    owner_id, text) is not None
+        except Exception as e:
+            print(f"⚠️ [helper-delivery] {type(e).__name__}")
+        return False
 
     @staticmethod
     def _ui_lang(user_id):
@@ -441,18 +542,31 @@ class HelperBot:
             self._remove_panel_card(card_path)
 
     async def _send_panel_message(self, event, lang: str):
-        """پنل مستقیم ربات راهنما هم یک پیام عکس‌دارِ چسبیده است."""
+        """پنل مستقیم ربات راهنما: دقیقاً یک پیام مرتب — عکس کارت +
+        کپشن نام/آیدی + دکمه‌ها زیر همان عکس، نه دو تکه. دوتکه‌شدن
+        قبلی از این بود که سلف هم «.پنل» داخل پیوی همین ربات را
+        می‌دید و پنل اینلاین دوم می‌فرستاد؛ سلف حالا در پیوی ربات
+        کمکی پنل نمی‌فرستد و فقط همین پیام می‌آید."""
         card_path, caption, buttons = await self._build_panel_card(
             event, lang)
         try:
             return await event.respond(
                 self._caption_html(caption),
                 file=card_path,
+                force_document=False,
                 parse_mode="html",
                 buttons=buttons,
             )
         finally:
             self._remove_panel_card(card_path)
+
+    async def _send_help_message(self, event, lang: str):
+        """«.راهنما» در پیوی ربات کمکی: فهرست بخش‌ها در یک پیام."""
+        return await event.respond(
+            self.help_index_text(lang),
+            buttons=self._own_buttons(
+                self.help_index_buttons(lang),
+                getattr(event, "sender_id", None)))
 
     # ── صفحه‌بندی پنل: هر صفحه حداکثر ۱۰ دکمه‌ی قابلیت ──────────
     PAGE_SIZE = 10
@@ -505,27 +619,50 @@ class HelperBot:
         # از دکمه‌ی منوی BotFather است).
         lang = "en" if lang == "en" else "fa"
         topics = HELPER_TOPICS_EN if lang == "en" else HELPER_TOPICS_FA
+        # چیدمان خواسته‌شده (2026-12-17):
+        # صفحه ۱: راهنما|ابزارها، فال حافظ|تبچی، سکوت|تیک،
+        #         پروفایل|بازی‌ها + کانفینگ رایگان تمام‌عرض.
+        #         «تبچی» فقط همین‌جاست (داخل ابزارها نیست) و ضربه
+        #         رویش راهنمایش را همان‌جا باز می‌کند (hb:*:tabchi).
+        # صفحه ۲: چرخ شانس|قرعه‌کشی، کد تخفیف|نمایندگی،
+        #         ارسال دسته‌جمعی|وضعیت، نکات|تیکت و پشتیبانی.
+        # «کریپتو» از پنل اصلی حذف شد؛ فقط داخل ابزارهاست.
+        topic_btns = {}
+        for k in HELPER_ORDER:
+            if k == "time":
+                # تایم تکراری از پنل اصلی حذف شد (فقط داخل ابزارها با
+                # نام «ساعت و زمان» است) و فال حافظ جایش آمد.
+                topic_btns[k] = UI.go(
+                    "🔮 فال حافظ" if lang == "fa" else "🔮 Hafez Fal",
+                    f"hfal:{lang}")
+            elif k == "crypto":
+                continue  # کریپتو فقط داخل ابزارها
+            else:
+                topic_btns[k] = UI.go(topics[k][0], f"hb:{lang}:{k}")
         items = [
             UI.go("📖 راهنما" if lang == "fa" else "📖 Help",
                   f"hhelp:{lang}"),
             UI.go("🧰 ابزارها" if lang == "fa" else "🧰 Tools",
                   f"hb:{lang}:tools"),
+            topic_btns["time"], topic_btns["tabchi"],
+            topic_btns["mute"], topic_btns["read"],
+            topic_btns["profile"], topic_btns["games"],
+            # ── صفحه ۲ پنل اصلی ──
+            UI.go("🎡 چرخ شانس و امتیاز" if lang == "fa"
+                  else "🎡 Wheel & XP", "hp:wheel"),
+            UI.go("🎁 قرعه‌کشی" if lang == "fa" else "🎁 Giveaway",
+                  "hp:lottery"),
+            UI.go("🏷️ کد تخفیف" if lang == "fa"
+                  else "🏷️ Discount code", "hp:discount"),
+            UI.go("🤝 نمایندگی" if lang == "fa" else "🤝 Reseller",
+                  "hp:reseller"),
+            topic_btns["broadcast"], topic_btns["status"],
+            topic_btns["tips"],
+            UI.go("🎟️ تیکت و پشتیبانی" if lang == "fa"
+                  else "🎟️ Tickets & support", "hp:tickets"),
         ]
-        for k in HELPER_ORDER:
-            if k == "time":
-                # تایم تکراری از پنل اصلی حذف شد (فقط داخل ابزارها با
-                # نام «ساعت و زمان» است) و فال حافظ جایش آمد.
-                items.append(UI.go(
-                    "🔮 فال حافظ" if lang == "fa" else "🔮 Hafez Fal",
-                    f"hfal:{lang}"))
-            else:
-                items.append(UI.go(topics[k][0], f"hb:{lang}:{k}"))
         # «کانفینگ رایگان» داخل ابزارها نیست: ردیف جدا و تمام‌عرض در
-        # پنل اصلی، زیر ردیف بازی‌ها/پروفایل (ابزارها|راهنما،
-        # تبچی|فال حافظ، تیک|سکوت، بازی‌ها|پروفایل، کانفینگ رایگان).
-        items.append(UI.go(
-            "🎟️ تیکت و پشتیبانی" if lang == "fa"
-            else "🎟️ Tickets & support", "hp:tickets"))
+        # صفحه ۱ پنل اصلی، زیر ردیف بازی‌ها/پروفایل.
         free_sub_btn = UI.go(
             "🌐 کانفینگ رایگان" if lang == "fa" else "🌐 Free config",
             f"hfreesub:{lang}")
@@ -595,10 +732,8 @@ class HelperBot:
             ("🛡️ مدیریت گروه و ضداسپم", "🛡️ Group & anti-spam", "hp:groupManage"),
             ("↪️ فوروارد خودکار", "↪️ Auto-forward", "hp:autoForward"),
             ("⏰ یادآور", "⏰ Reminder", "hp:reminders"),
-            ("🎁 قرعه‌کشی", "🎁 Giveaway", "hp:lottery"),
-            ("🎡 چرخ شانس و امتیاز", "🎡 Wheel & XP", "hp:wheel"),
-            ("🏷️ کد تخفیف", "🏷️ Discount code", "hp:discount"),
-            ("🤝 نمایندگی", "🤝 Reseller", "hp:reseller"),
+            # قرعه‌کشی/چرخ شانس/کد تخفیف/نمایندگی داخل ابزارها
+            # نیستند؛ صفحه ۲ پنل اصلی‌اند (2026-12-17).
             ("📈 گزارش هفتگی", "📈 Weekly report", "hp:weekly"),
             ("🔐 ورود دومرحله‌ای", "🔐 Two-factor", "hp:twoFa"),
             ("📱 سشن‌های فعال", "📱 Sessions", "hp:sessions"),
@@ -607,7 +742,9 @@ class HelperBot:
             ("📊 آمار و تگ", "📊 Stats & tags", "hp:statsTags"),
             ("🪪 کارت اطلاعات کاربر", "🪪 Profile card", "hp:profileCard"),
             ("🖼️ تبدیل عکس", "🖼️ Convert photo", "hp:convertPhoto"),
-            ("🔁 تبچی", "🔁 Tabchi", "hp:tabchi"),
+            # تبچی داخل ابزارها نیست؛ فقط صفحه ۱ پنل اصلی است.
+            # کریپتو برعکس فقط همین‌جا داخل ابزارهاست.
+            ("💰 کریپتو", "💰 Crypto", f"hb:{lang}:crypto"),
             ("⚡ تیک، سکوت و محافظت ورود", "⚡ Auto-read, silence & login guard",
              "hf:sf"),
             ("🌦️ آب‌وهوا", "🌦️ Weather", "hp:weather"),
@@ -707,6 +844,20 @@ class HelperBot:
         "wheel": ".امتیاز",
     }
 
+    # صفحه‌هایی که روی پنل اصلی‌اند (نه داخل ابزارها): بازگشتشان
+    # به پنل اصلی است، نه ابزارها — تبچی صفحه ۱ و چرخ/قرعه/تخفیف/
+    # نمایندگی/تیکت صفحه ۲ (2026-12-17).
+    _MAIN_PANEL_FEATURES = {"tabchi", "wheel", "lottery", "discount",
+                            "reseller", "tickets"}
+
+    @staticmethod
+    def _feature_back_row(key):
+        if key in HelperBot._MAIN_PANEL_FEATURES:
+            return [UI.go("⬅️ پنل اصلی", "hh:fa"),
+                    UI.danger("بستن پنل", "hclose")]
+        return [UI.go("⬅️ ابزارها", "hb:fa:tools"),
+                UI.danger("بستن پنل", "hclose")]
+
     @staticmethod
     def feature_page(user_id, key):
         from cianet import phase2 as _p2
@@ -726,8 +877,7 @@ class HelperBot:
                     DB_PATH, user_id, ".جدول امتیاز")
                 if board:
                     text += "\n\n" + board
-            rows.append([UI.go("⬅️ ابزارها", "hb:fa:tools"),
-                         UI.danger("بستن پنل", "hclose")])
+            rows.append(HelperBot._feature_back_row(key))
             return text, rows
         title, desc, cmd, prompt = HelperBot._FEATURE_PAGES.get(
             key, ("🧰 **ابزارها**", None, ".راهنما", None))
@@ -744,12 +894,15 @@ class HelperBot:
                     lines += [body, ""]
         if desc:
             lines += [desc, ""]
-        lines.append(f"دستور: `{cmd}` — در مینی‌اپ ← ابزارها هم همین صفحه هست.")
+        if key in HelperBot._MAIN_PANEL_FEATURES:
+            lines.append(f"دستور: `{cmd}` — در مینی‌اپ هم همین صفحه هست.")
+        else:
+            lines.append(
+                f"دستور: `{cmd}` — در مینی‌اپ ← ابزارها هم همین صفحه هست.")
         rows = []
         if prompt:
             rows.append([UI.go("➕ افزودن / اجرا", f"hpadd:{key}")])
-        rows.append([UI.go("⬅️ ابزارها", "hb:fa:tools"),
-                     UI.danger("بستن پنل", "hclose")])
+        rows.append(HelperBot._feature_back_row(key))
         return "\n".join(lines), rows
 
     @staticmethod
@@ -802,16 +955,18 @@ class HelperBot:
         own = HelperBot._own_buttons(
             buttons, getattr(event, "sender_id", None))
         text = free_sub_html(DB_PATH)
+        # پیام/عکس پنل هرگز پاک نمی‌شود (2026-12-17): صفحه کانفینگ
+        # درجا روی همان پیام پنل ویرایش می‌شود و عکس کارت می‌ماند؛
+        # بازگشت (hh) هم کپشن پنل را روی همان عکس برمی‌گرداند.
+        # فقط اگر ویرایش نشد (مثلاً لینک ادمین آن‌قدر بلند است که از
+        # سقف کپشن عکس رد می‌شود) پیام تازه فرستاده می‌شود — باز هم
+        # بدون پاک‌کردن پنل.
         try:
-            await event.delete()
-        except Exception:
-            pass
-        try:
-            return await event.respond(text, buttons=own,
-                                       parse_mode="html")
-        except Exception:
             return await event.edit(text, buttons=own,
                                     parse_mode="html")
+        except Exception:
+            return await event.respond(text, buttons=own,
+                                       parse_mode="html")
 
     @staticmethod
     async def send_speed_test(event, lang: str = "fa"):
@@ -1152,7 +1307,7 @@ class HelperBot:
         lines = ["🕵️ **ضد حذف و ادیت پیوی**\n",
                  f"وضعیت: **{'🟢 روشن' if enabled else '⚪ خاموش'}**",
                  "وقتی طرف مقابل در پیوی پیامش را حذف یا ادیت کند، "
-                 "نسخه قبلی در لاگ مینی‌اپ و پیوی ربات می‌آید.",
+                 "نسخه قبلی در لاگ مینی‌اپ و پیوی همین ربات می‌آید.",
                  "دستور: `.ردیاب روشن` / `.ردیاب خاموش`"]
         if log:
             lines.append("\n**آخرین لاگ‌ها:**")
@@ -1394,7 +1549,7 @@ class HelperBot:
         lines = ["👑 **ادمین‌های گروه**\n",
                  "لینک عمومی، @یوزرنیم یا آیدی عددی گروه را بفرست؛ "
                  "مالک اول و بعد ادمین‌ها (نام، یوزرنیم و آیدی عددی) "
-                 "داخل پیوی ربات ارسال می‌شود. فقط گروهی که اکانت "
+                 "همین‌جا در پیوی همین ربات می‌آید. فقط گروهی که اکانت "
                  "خودت به آن دسترسی دارد."]
         for it in items:
             lines.append(f"• {st.get(it['status'], it['status'])} — "
@@ -1749,6 +1904,9 @@ class HelperBot:
         await asyncio.wait_for(
             self.client.start(bot_token=HELPER_BOT_TOKEN), timeout=30)
         self._register()
+        # از این لحظه سلف می‌تواند ادمین‌های گروه/ردیاب را همین‌جا
+        # (پیوی ربات کمکی) تحویل دهد.
+        HelperBot._live_instance = self
         me = await self.client.get_me()
         print(f"🤖 ربات راهنما بالا آمد: @{getattr(me, 'username', '?')}")
         _main_username = (os.environ.get("MAIN_BOT_USERNAME", "")
@@ -1889,8 +2047,8 @@ class HelperBot:
                             _txt, _btns = self.gadm_page(event.sender_id)
                             await event.respond(
                                 "✅ درخواست ثبت شد؛ مالک و ادمین‌های "
-                                "گروه داخل پیوی ربات ارسال می‌شود.\n\n"
-                                + _txt, buttons=_btns)
+                                "گروه همین‌جا در پیوی همین ربات "
+                                "می‌آید.\n\n" + _txt, buttons=_btns)
                         elif _kind == "hf_gs":
                             _parts = text.split()
                             _days = 7
@@ -2051,8 +2209,15 @@ class HelperBot:
                         await event.respond(f"❌ {_ve}")
                     return
                 self._pending.pop(event.sender_id, None)
-            if _helper_is_trigger(_helper_normalize(event.raw_text or "")):
-                await self._send_panel_message(event, "fa")
+            _norm = _helper_normalize(event.raw_text or "")
+            if _helper_is_trigger(_norm):
+                # «.پنل» = یک پیام پنل؛ «.راهنما» = فهرست راهنما.
+                # سلف در پیوی این ربات دیگر پنل دوم نمی‌فرستد.
+                if _norm in (".راهنما", ".help"):
+                    await self._send_help_message(
+                        event, self._ui_lang(event.sender_id))
+                else:
+                    await self._send_panel_message(event, "fa")
 
         @self.client.on(events.CallbackQuery)
         async def _h_cb(event):
@@ -2788,8 +2953,9 @@ class HelperBot:
                     # دستور/گروه) + لیست قیمت در کپشن؛ fallback متنی
                     _btns = [
                         [UI.go("🔄 به‌روزرسانی", "hcrypto:now")],
-                        [UI.go("⬅️ کریپتو", "hb:fa:crypto")],
-                    ] + self.back_buttons("fa")
+                        [UI.go("⬅️ کریپتو", "hb:fa:crypto"),
+                         UI.go("🧰 ابزارها", "hb:fa:tools")],
+                    ]
                     _sent = False
                     try:
                         import io as _io
@@ -2882,14 +3048,23 @@ class HelperBot:
                                         ] + self.back_buttons(lang),
                             )
                     elif key == "crypto":
-                        # «کریپتو» → متن راهنما + دکمه‌ی قیمت زنده
+                        # «کریپتو» فقط داخل ابزارهاست: متن راهنما +
+                        # دکمه‌ی قیمت زنده؛ بازگشت به ابزارها.
                         entry = topics.get(key)
                         if entry:
                             await event.edit(
                                 entry[1],
                                 buttons=[
                                     [UI.go("💰 قیمت الان", "hcrypto:now")],
-                                ] + self.back_buttons(lang),
+                                    [UI.go("⬅️ ابزارها"
+                                           if lang == "fa"
+                                           else "⬅️ Tools",
+                                           f"hb:{lang}:tools"),
+                                     UI.danger("بستن پنل"
+                                               if lang == "fa"
+                                               else "Close panel",
+                                               "hclose")],
+                                ],
                             )
                     else:
                         entry = topics.get(key)

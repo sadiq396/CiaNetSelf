@@ -29,7 +29,10 @@ assert abs(f2v(cur)-3.96)<0.05
 # measurement method
 assert "SAMPLES = 15" in js and "warm" in js
 assert "STREAMS = 4" in js and "RAMP_MS = 1500" in js
-assert "sent += CHUNK" in js  # upload counts completed chunks only
-assert "e.loaded" not in js.split("function uploadTest")[1].split("function setRunning")[0]
+# upload: adaptive chunks + capped real progress, warmup excluded
+# (completed-only 256KB chunks gave exactly 0.0 on weak uplinks)
+up=js.split("function uploadTest")[1].split("function setRunning")[0]
+assert "completed += size" in up and "Math.min(size, e.loaded" in up
+assert "SIZES = [16384, 32768" in up and "RAMP_MS = 1500" in up
 assert "cf-meta-city" in js
 print("ok")

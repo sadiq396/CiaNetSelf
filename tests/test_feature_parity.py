@@ -44,7 +44,8 @@ MINIAPP_PAGE = {
     "keyword_alert": "keywordAlert", "panel_greeting": "home",
     "welcome_card": "home", "friend_list": "friendEnemy", "stats_tag": "statsTags",
     "delete_own": "deleteMy", "copy_content": "copy",
-    "anti_delete_edit": "tracker", "presence_modes": "presence",
+    "anti_delete_edit": "tracker", "chat_export": "tracker",
+    "presence_modes": "presence",
     "keyword_reply": "kwReply", "scheduled_messages": "scheduled",
     "story_profile_saver": "storySave", "group_stats": "groupStats",
     "settings_backup": "backup", "offline_reply": "offline",
@@ -66,9 +67,9 @@ def pages_defined():
 
 
 def test_help_count_and_data():
-    assert len(FEATURES) == 74, len(FEATURES)
+    assert len(FEATURES) == 75, len(FEATURES)
     keys = [f["key"] for f in FEATURES]
-    assert len(set(keys)) == 74
+    assert len(set(keys)) == 75
     assert set(keys) == set(MINIAPP_PAGE), set(keys) ^ set(MINIAPP_PAGE)
     data = json.loads(HELP_DATA[
 HELP_DATA.index("{"):HELP_DATA.rindex("}") + 1])
@@ -110,8 +111,12 @@ def test_panel_buttons():
     for key in ["voice", "downloader", "autoReply", "groupManage", "autoForward",
                 "reminders", "lottery", "wheel", "discount", "reseller", "weekly",
                 "twoFa", "sessions", "keywordAlert", "friendEnemy", "statsTags",
-                "profileCard", "convertPhoto", "tabchi", "tickets"]:
+                "profileCard", "convertPhoto", "tickets"]:
         assert f'"hp:{key}"' in HELPER, key
+    # tabchi is main-panel only (hb:<lang>:tabchi guide), not a tools
+    # hp: page anymore (2026-12-17)
+    assert '"hp:tabchi"' not in HELPER
+    assert 'topic_btns["tabchi"]' in HELPER
 
 
 def test_dot_commands_dispatch():
