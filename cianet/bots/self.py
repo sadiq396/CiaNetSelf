@@ -6739,15 +6739,18 @@ class SelfBot:
                 return
         _title = ("🎵 در حال پیدا کردن آهنگ…" if _suggest
                   else f"🎵 در حال جستجوی «{_query}»…")
-        _last = [0]
+        _last = [0]; _last_t = [0.0]
         async def _progress(pct):
             try:
                 pct = max(0, min(100, int(pct)))
             except Exception:
                 return
-            if pct - _last[0] < 5 and pct < 100:
+            import time as _t
+            if pct < 100 and pct - _last[0] < 5:
                 return
-            _last[0] = pct
+            if pct < 100 and _t.monotonic() - _last_t[0] < 2.0 and _last[0]:
+                return
+            _last[0] = pct; _last_t[0] = _t.monotonic()
             try:
                 await event.edit(progress_text(_title, pct))
             except Exception:
@@ -6756,17 +6759,31 @@ class SelfBot:
         _path = None
         try:
             if _suggest:
-                _res = await _music.random_channel_song(
-                    self.client, _progress)
+                # Fast: re-send channel document, no download/re-upload.
+                _msg, _name, _dur, _ch = await asyncio.wait_for(
+                    _music.random_channel_song_ref(self.client, _progress),
+                    timeout=60)
+                await _progress(100)
+                _cap = _music.truncate_caption(f"🎵 {_name}", 200)
+                try:
+                    await self.client.send_file(
+                        event.chat_id,
+                        getattr(_msg, "document", None) or _msg.media,
+                        caption=_cap)
+                except Exception:
+                    await self.client.forward_messages(
+                        event.chat_id, _msg, drop_author=True)
             else:
-                _res = await _music.search_youtube_audio(
-                    _query, _progress)
-            _path = _res[0]
-            _name = _res[1] if len(_res) > 1 else _query
-            await _progress(100)
-            await self.client.send_file(
-                event.chat_id, _path, caption=f"🎵 {_name}",
-                attributes=None)
+                _res = await asyncio.wait_for(
+                    _music.search_youtube_audio(_query, _progress),
+                    timeout=180)
+                _path = _res[0]
+                _name = _res[1] if len(_res) > 1 else _query
+                await _progress(100)
+                await self.client.send_file(
+                    event.chat_id, _path,
+                    caption=_music.truncate_caption(f"🎵 {_name}", 200),
+                    attributes=None)
             try:
                 await event.delete()
             except Exception:
@@ -6774,7 +6791,7 @@ class SelfBot:
         except Exception as _e:
             try:
                 await event.edit(
-                    f"❌ آهنگ پیدا نشد: {type(_e).__name__}")
+                    f"❌ آهنگ پیدا نشد: {str(_e)[:200] or type(_e).__name__}")
             except Exception:
                 pass
         finally:
