@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""ᵛ¹ˑ³ live fixes (2026-12-13 night): games delete-before-next-roll,
+"""ᵛ¹ˑ⁴ live fixes (2026-12-13 night): games delete-before-next-roll,
 fal bot/command HTML safety, weather location button, price quote
-block, admin stats/list + user detail, version ᵛ¹ˑ³ everywhere."""
+block, admin stats/list + user detail, version ᵛ¹ˑ⁴ everywhere."""
 import asyncio
 import pathlib
 import sys
@@ -52,15 +52,15 @@ def _src(rel):
 def test_version_v15_everywhere():
     import json
     brand = json.loads(_src("BRAND.json"))
-    assert brand["version"] == "1.3"
-    assert brand["display_version"] == "ᵛ¹ˑ³"
+    assert brand["version"] == "1.4"
+    assert brand["display_version"] == "ᵛ¹ˑ⁴"
     for rel in ("cianet/core.py", "web_panel.py",
                 "web_static/miniapp/index.html",
                 "web_static/miniapp/app.js", "README.md",
                 "install.sh", "UPDATE.txt"):
         text = _src(rel)
-        assert "ᵛ¹ˑ³" in text, rel
-        assert "ᵛ¹ˑ⁴" not in text, rel
+        assert "ᵛ¹ˑ⁴" in text, rel
+        assert "ᵛ¹ˑ⁵" not in text, rel
 
 
 def test_price_caption_real_blockquote_no_literal_gt():

@@ -21,9 +21,17 @@ Design notes (mirrors cianet/downloader_worker.py + cianet/phase2.py):
 * yt-dlp runs in a worker thread (``asyncio.to_thread``) exactly like the
   downloader worker; its progress hook fires from that thread and is
   bridged back onto the event loop, throttled to >=1% steps and kept
-  monotonic. Callback errors never break a download.
-* No ffmpeg post-processor: the best native audio format is kept as-is
-  (m4a preferred), so this works on the weak Windows server too.
+  monotonic, carrying real downloaded/total MB for the progress bar.
+  Callback errors never break a download. A hard timeout aborts the
+  download (the hook raises) with a clear Persian error -- no hang.
+* No ffmpeg post-processor / re-encode: the smallest good native audio
+  format is kept as-is (~96-128 kbps m4a preferred), parallel fragments
+  + big HTTP chunks beat throttling, and a repeat query in the same
+  process is served from the result cache instantly.
+* ``.پیشنهاد آهنگ`` samples a random channel at a random point in its
+  whole history (random message-id batch, then random-offset music
+  windows) on every call -- never just the recent posts, never the
+  same pick twice in a row when an alternative exists.
 * Every download lands in its own ``cianet_music_*`` temp directory.
   On any failure/cancellation that directory is removed; on success the
   caller owns the file and should call :func:`cleanup_file` after sending.
@@ -31,12 +39,15 @@ Design notes (mirrors cianet/downloader_worker.py + cianet/phase2.py):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import os
 import random
 import re
 import shutil
 import tempfile
+import threading
+import time as _time
 import urllib.parse
 from pathlib import Path
 from typing import Awaitable, Callable, Optional, Tuple, Union
@@ -52,6 +63,10 @@ __all__ = [
     "truncate_caption",
     "cleanup_file",
     "cleanup_paths",
+    "format_mb",
+    "format_download_detail",
+    "progress_bar_text",
+    "clear_music_cache",
 ]
 
 #: Public remix/rap channels scanned by :func:`random_channel_song`
@@ -82,9 +97,47 @@ def truncate_caption(text, limit=200):
     t=" ".join(str(text or "").split())
     return t if len(t)<=limit else t[:limit-1].rstrip()+"…"
 
-import time as _time
-_CAND_CACHE={}  # channel -> (ts, [(msg,dur,title,filename)])
-_CAND_TTL=1800
+# v1.4 (2026-12-18): no 30-min candidate cache any more -- .پیشنهاد آهنگ
+# samples a random channel at a random point in its WHOLE history on every
+# call (see _sample_channel_candidates). Only the channel's max message id
+# is cached briefly, plus the last pick (to avoid an immediate repeat).
+_MAXID_CACHE = {}  # (id(client), channel) -> (ts, max_id)
+_MAXID_TTL = 600
+_LAST_PICK = [None]  # (channel, msg_id-or-title) of the previous suggestion
+_YT_CACHE = {}  # normalised query -> (ts, cached_path, title, duration)
+_YT_CACHE_TTL = int(os.environ.get("CIANET_MUSIC_CACHE_TTL", "21600") or 21600)
+_YT_TIMEOUT = int(os.environ.get("CIANET_MUSIC_YT_TIMEOUT", "90") or 90)
+
+
+def format_mb(num_bytes):
+    """``2.5 MB`` with English digits (``0.0 MB`` for unknown)."""
+    try:
+        return f"{float(num_bytes or 0) / 1048576:.1f} MB"
+    except (TypeError, ValueError):
+        return "0.0 MB"
+
+
+def format_download_detail(downloaded_bytes, total_bytes):
+    """``2.5 MB / 5.0 MB`` (or just downloaded when total is unknown)."""
+    if not downloaded_bytes and not total_bytes:
+        return ""
+    if total_bytes:
+        return f"{format_mb(downloaded_bytes)} / {format_mb(total_bytes)}"
+    return format_mb(downloaded_bytes)
+
+
+def progress_bar_text(pct, downloaded_bytes=None, total_bytes=None):
+    """``▰▰▰▰▰▱▱▱▱▱ 50%`` + MB line -- same look as cianet.progress_bar."""
+    try:
+        value = max(0.0, min(100.0, float(pct)))
+    except (TypeError, ValueError):
+        value = 0.0
+    filled = max(0, min(10, int(round(value / 10.0))))
+    lines = ["▰" * filled + "▱" * (10 - filled) + f" {value:.0f}%"]
+    detail = format_download_detail(downloaded_bytes, total_bytes)
+    if detail:
+        lines.append(detail)
+    return "\n".join(lines)
 
 
 class MusicError(RuntimeError):
@@ -99,24 +152,54 @@ class MusicNotFoundError(MusicError):
 # Progress bridging (sync/async callback, thread-safe, monotonic, throttled)
 # --------------------------------------------------------------------------
 
+def _callback_wants_detail(callback):
+    """True if ``callback(pct, detail)`` is accepted (2+ positional args).
+
+    Keeps old one-argument callbacks (``percents.append``, ``cb(pct)``)
+    working while the bot handler receives the MB detail line.
+    """
+    try:
+        params = list(inspect.signature(callback).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    positional = [p for p in params if p.kind in (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    if any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params):
+        return True
+    return len(positional) >= 2
+
+
 class _Progress:
-    """Serialises percent updates onto the loop and flushes them on demand."""
+    """Serialises percent updates onto the loop and flushes them on demand.
+
+    The callback is called as ``cb(pct)`` or, when it accepts a second
+    argument, ``cb(pct, "2.5 MB / 5.0 MB")`` with real downloaded/total
+    bytes from the yt-dlp (or Telethon) progress hook.
+    """
 
     def __init__(self, callback: Optional[ProgressCallback]):
         self._cb = callback
+        self._wants_detail = bool(callback) and _callback_wants_detail(callback)
         self._loop = asyncio.get_running_loop()
         self._lock = asyncio.Lock()
         self._last = -1.0
         self._pending = []
-        self._last_ts=0.0
+        self._last_ts = 0.0
+        self._downloaded = None
+        self._total = None
 
-    async def emit(self, pct) -> None:
+    async def emit(self, pct, downloaded_bytes=None, total_bytes=None) -> None:
         if self._cb is None or pct is None:
             return
         try:
             value = max(0.0, min(100.0, float(pct)))
         except (TypeError, ValueError):
             return
+        if downloaded_bytes is not None:
+            self._downloaded = downloaded_bytes
+        if total_bytes:
+            self._total = total_bytes
         async with self._lock:
             # Monotonic + throttled: skip <1% steps, but always allow the
             # first update and the final 100.
@@ -125,28 +208,35 @@ class _Progress:
             if self._last >= 0 and value - self._last < 1.0 and value < 100.0:
                 return
             self._last = value
+            self._last_ts = _time.monotonic()
             try:
-                result = self._cb(value)
+                if self._wants_detail:
+                    result = self._cb(value, format_download_detail(
+                        self._downloaded, self._total))
+                else:
+                    result = self._cb(value)
                 if inspect.isawaitable(result):
                     await result
             except Exception:
                 pass  # a broken progress message must not kill the download
 
-    def emit_threadsafe(self, pct) -> None:
+    def emit_threadsafe(self, pct, downloaded_bytes=None, total_bytes=None):
         """Called from the yt-dlp worker thread; never blocks it."""
         if self._cb is None:
             return
         try:
-            fut = asyncio.run_coroutine_threadsafe(self.emit(pct), self._loop)
+            fut = asyncio.run_coroutine_threadsafe(
+                self.emit(pct, downloaded_bytes, total_bytes), self._loop)
         except RuntimeError:  # loop already closed
             return
         self._pending.append(fut)
 
-    def emit_nowait(self, pct) -> None:
+    def emit_nowait(self, pct, downloaded_bytes=None, total_bytes=None):
         """Called from Telethon's (sync) progress callback on the loop."""
         if self._cb is None:
             return
-        self._pending.append(asyncio.ensure_future(self.emit(pct)))
+        self._pending.append(asyncio.ensure_future(
+            self.emit(pct, downloaded_bytes, total_bytes)))
 
     async def flush(self) -> None:
         """Wait for every scheduled update so 100% lands before returning."""
@@ -237,7 +327,60 @@ def _youtube_target(query: str) -> str:
     return f"ytsearch1:{query}"
 
 
-def _download_youtube_sync(query, tmpdir, hook, max_bytes):
+def _yt_cache_dir():
+    path = os.environ.get("CIANET_MUSIC_CACHE_DIR") or os.path.join(
+        tempfile.gettempdir(), "cianet_music_cache")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def clear_music_cache():
+    """Drop cached YouTube results (files + index) and sampling state."""
+    _YT_CACHE.clear()
+    _MAXID_CACHE.clear()
+    _LAST_PICK[0] = None
+    try:
+        shutil.rmtree(_yt_cache_dir(), ignore_errors=True)
+    except Exception:
+        pass
+
+
+def _yt_cache_lookup(query, max_bytes):
+    """(cached_path, title, duration) for a repeat query, else None."""
+    hit = _YT_CACHE.get(query.casefold())
+    if not hit:
+        return None
+    ts, path, title, duration = hit
+    if _time.monotonic() - ts > _YT_CACHE_TTL or not os.path.isfile(path) \
+            or not (0 < os.path.getsize(path) <= max_bytes):
+        _YT_CACHE.pop(query.casefold(), None)
+        return None
+    return path, title, duration
+
+
+def _yt_cache_store(query, filepath, title, duration):
+    """Copy a finished download into the result cache (best effort)."""
+    try:
+        ext = os.path.splitext(filepath)[1].lower() or ".m4a"
+        key = hashlib.sha256(query.casefold().encode("utf-8")).hexdigest()
+        dest = os.path.join(_yt_cache_dir(), key + ext)
+        tmp = dest + ".tmp"
+        shutil.copyfile(filepath, tmp)
+        os.replace(tmp, dest)
+        _YT_CACHE[query.casefold()] = (_time.monotonic(), dest, title, duration)
+        # Prune oldest cached files beyond ~40 songs so the weak server's
+        # disk does not fill up.
+        files = sorted(
+            (os.path.join(_yt_cache_dir(), n)
+             for n in os.listdir(_yt_cache_dir())),
+            key=lambda p: os.path.getmtime(p) if os.path.isfile(p) else 0)
+        for old in files[:-40]:
+            _remove_partial(old)
+    except Exception:
+        pass
+
+
+def _download_youtube_sync(query, tmpdir, hook, max_bytes, abort=None):
     """Blocking yt-dlp work; runs in a thread. Returns (path, title, secs)."""
     try:
         import yt_dlp
@@ -248,25 +391,40 @@ def _download_youtube_sync(query, tmpdir, hook, max_bytes):
     mb = max(1, int(max_bytes) // 1048576)
     opts = {
         "outtmpl": os.path.join(str(tmpdir), "%(title).80s-%(id)s.%(ext)s"),
-        # Native audio only, m4a first; no ffmpeg conversion needed.
+        # Smallest good native audio, m4a first (Telegram plays it as a
+        # proper audio file; webm/opus can arrive as a document), NO
+        # ffmpeg post-processor / re-encode -- the file is sent as-is.
+        # ~96-128 kbps => a 3-minute song is ~2-3 MB, so the bar reaches
+        # 100 fast even on weak internet.
         "format": (
+            f"bestaudio[ext=m4a][abr<=96][abr>=64][filesize<{mb}M]/"
             f"bestaudio[ext=m4a][abr<=128][filesize<{mb}M]/"
+            f"bestaudio[abr<=96][filesize<{mb}M]/"
             f"bestaudio[abr<=128][filesize<{mb}M]/"
             f"bestaudio[ext=m4a][filesize<{mb}M]/bestaudio[filesize<{mb}M]/"
             f"worstaudio/worst"
         ),
         "max_filesize": int(max_bytes),
         "noplaylist": True,
+        "playlist_items": "1",
         "quiet": True,
         "no_warnings": True,
+        "noprogress": True,
         "restrictfilenames": True,
-        "socket_timeout": 15,
-        "concurrent_fragment_downloads": 4,
-        "skip_unavailable_fragments": True,
+        # Fail fast instead of hanging: short socket timeout, one retry.
+        "socket_timeout": 10,
         "retries": 1,
-        "fragment_retries": 1,
+        "extractor_retries": 1,
+        "file_access_retries": 1,
+        # Parallel fragments + big HTTP chunks beat YouTube throttling.
+        "concurrent_fragment_downloads": 8,
+        "http_chunk_size": 10485760,
+        "skip_unavailable_fragments": True,
+        "fragment_retries": 3,
         "progress_hooks": [hook],
     }
+    if abort is not None and abort.is_set():
+        raise MusicError("دانلود آهنگ متوقف شد؛ دوباره امتحان کن.")
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(_youtube_target(query), download=True)
@@ -330,7 +488,12 @@ async def search_youtube_audio(
 
     ``progress_cb(percent)`` (sync or async, optional) receives monotonic
     percents in ``0..100``; it is called with ``0`` up front and ``100``
-    only after the file is safely on disk.
+    only after the file is safely on disk. A callback accepting a second
+    argument also gets the MB detail (``"2.5 MB / 5.0 MB"``) from the
+    real yt-dlp progress hook. Repeat queries are served from an
+    in-process result cache; a download exceeding the timeout
+    (``CIANET_MUSIC_YT_TIMEOUT``, default 90s) is aborted with a clear
+    Persian error instead of hanging.
 
     Returns ``(filepath, title, duration_seconds)``. The caller owns
     ``filepath`` (inside a fresh temp dir) and should pass it to
@@ -344,33 +507,70 @@ async def search_youtube_audio(
     progress = _Progress(progress_cb)
     await progress.emit(0)
 
+    # Repeat query in this process: serve the cached file instantly
+    # (search + download are the slow parts; a copy is milliseconds).
+    cached = _yt_cache_lookup(query, max_bytes)
+    if cached is not None:
+        cached_path, title, duration = cached
+        tmpdir = tempfile.mkdtemp(prefix=_TEMP_PREFIXES[0])
+        try:
+            filepath = os.path.join(
+                tmpdir, "song" + (os.path.splitext(cached_path)[1] or ".m4a"))
+            await asyncio.to_thread(shutil.copyfile, cached_path, filepath)
+        except BaseException:
+            _discard_dir(tmpdir)
+            raise
+        size = os.path.getsize(filepath)
+        await progress.emit(100, size, size)
+        await progress.flush()
+        return filepath, title, duration
+
+    abort = threading.Event()
+
     def _hook(d):
         # Fires from the yt-dlp thread (pattern: phase2.download_media).
+        if abort.is_set():
+            # Raising inside the hook is how yt-dlp is stopped promptly
+            # on timeout/cancel instead of downloading to the end.
+            raise MusicError("دانلود آهنگ متوقف شد؛ دوباره امتحان کن.")
         if not isinstance(d, dict):
             return
+        total = d.get("total_bytes") or d.get("total_bytes_estimate")
+        done = d.get("downloaded_bytes") or 0
         if d.get("status") == "downloading":
-            total = d.get("total_bytes") or d.get("total_bytes_estimate")
-            done = d.get("downloaded_bytes") or 0
             if total:
-                progress.emit_threadsafe(min(100.0, done * 100.0 / total))
+                progress.emit_threadsafe(
+                    min(100.0, done * 100.0 / total), done, total)
+            elif done:
+                # Unknown total: still report MB downloaded, bar stays.
+                progress.emit_threadsafe(progress._last if progress._last > 0
+                                         else 1.0, done, None)
         elif d.get("status") == "finished":
-            progress.emit_threadsafe(100.0)
+            progress.emit_threadsafe(100.0, done or total, total or done)
 
     tmpdir = tempfile.mkdtemp(prefix=_TEMP_PREFIXES[0])
     try:
         filepath, title, duration = await asyncio.wait_for(
-            asyncio.to_thread(_download_youtube_sync, query, tmpdir, _hook, max_bytes),
-            timeout=150)
+            asyncio.to_thread(_download_youtube_sync, query, tmpdir, _hook,
+                              max_bytes, abort),
+            timeout=_YT_TIMEOUT)
+    except asyncio.TimeoutError:
+        abort.set()
+        _discard_dir(tmpdir)
+        raise MusicError(
+            "دانلود آهنگ طول کشید و متوقف شد؛ اینترنت ضعیف است، "
+            "کمی بعد دوباره امتحان کن.")
     except asyncio.CancelledError:
-        # The worker thread may still be writing; its files stay in this
-        # private temp dir and are reaped with it best-effort.
+        abort.set()
         _discard_dir(tmpdir)
         raise
     except BaseException:
         _discard_dir(tmpdir)
         raise
+    _yt_cache_store(query, filepath, title, duration)
     await progress.flush()
-    await progress.emit(100)
+    size = os.path.getsize(filepath)
+    await progress.emit(100, size, size)
     await progress.flush()
     return filepath, title, duration
 
@@ -462,10 +662,12 @@ def _safe_filename(filename: str, title: str) -> str:
 
 async def _collect_candidates(client, channel, scan_limit, min_duration,
                               max_bytes):
-    """Recent songs (>= min_duration) from one channel; [] on any failure."""
-    _hit=_CAND_CACHE.get((id(client),str(channel)))
-    if _hit and _time.monotonic()-_hit[0] < _CAND_TTL and _hit[1]:
-        return list(_hit[1])
+    """Recent songs (>= min_duration) from one channel; [] on any failure.
+
+    Fallback only (small/unknown-history channel): the normal path is
+    :func:`_sample_channel_candidates`, which samples the whole history.
+    No candidate caching -- every suggestion must be a fresh random pick.
+    """
     kwargs = {"limit": scan_limit}
     msg_filter = _music_filter()
     if msg_filter is not None:
@@ -498,8 +700,6 @@ async def _collect_candidates(client, channel, scan_limit, min_duration,
         # A client that rejects the filter kwarg only once iterated.
         return await _collect_candidates_plain(
             client, channel, scan_limit, min_duration, max_bytes)
-    if candidates:
-        _CAND_CACHE[(id(client),str(channel))]=(_time.monotonic(), list(candidates))
     return candidates
 
 
@@ -516,11 +716,199 @@ async def _collect_candidates_plain(client, channel, scan_limit,
     return candidates
 
 
+def _rng_shuffle(rng, seq):
+    shuffle = getattr(rng, "shuffle", None)
+    if callable(shuffle):
+        shuffle(seq)
+    return seq
+
+
+def _rng_randint(rng, low, high):
+    randint = getattr(rng, "randint", None)
+    if callable(randint):
+        return int(randint(low, high))
+    return (low + high) // 2
+
+
+def _candidate_key(channel, candidate):
+    msg, _duration, title, _filename = candidate
+    msg_id = getattr(msg, "id", None)
+    return (str(channel), msg_id if msg_id is not None else title)
+
+
+def _valid_candidate(msg, min_duration, max_bytes):
+    info = _audio_info(msg)
+    if info is None:
+        return None
+    duration, title, filename, size = info
+    if duration < min_duration or (size and size > max_bytes):
+        return None
+    return (msg, duration, title, filename)
+
+
+async def _channel_max_id(client, channel):
+    """Newest message id in ``channel`` (cached 10 min), or None."""
+    key = (id(client), str(channel))
+    hit = _MAXID_CACHE.get(key)
+    if hit and _time.monotonic() - hit[0] < _MAXID_TTL:
+        return hit[1]
+    max_id = None
+    try:
+        async for msg in client.iter_messages(channel, limit=1):
+            msg_id = getattr(msg, "id", None)
+            if msg_id:
+                max_id = int(msg_id)
+            break
+    except Exception:
+        max_id = None
+    if max_id:
+        _MAXID_CACHE[key] = (_time.monotonic(), max_id)
+    return max_id
+
+
+async def _sample_by_ids(client, channel, max_id, min_duration, max_bytes,
+                         rng, batch=30):
+    """One request: ``batch`` uniformly random message ids in the channel."""
+    get_messages = getattr(client, "get_messages", None)
+    if not callable(get_messages) or not max_id:
+        return []
+    ids = [_rng_randint(rng, 1, max_id) for _ in range(batch)]
+    try:
+        result = get_messages(channel, ids=ids)
+        if inspect.isawaitable(result):
+            result = await result
+    except TypeError:
+        return []  # duck-typed client without ids= support: use offsets
+    except Exception:
+        return []
+    candidates, seen = [], set()
+    for msg in result or []:
+        if msg is None or getattr(msg, "id", None) in seen:
+            continue
+        seen.add(getattr(msg, "id", None))
+        candidate = _valid_candidate(msg, min_duration, max_bytes)
+        if candidate:
+            candidates.append(candidate)
+    return candidates
+
+
+async def _sample_by_offset(client, channel, max_id, min_duration, max_bytes,
+                            rng, windows=3, window_limit=12):
+    """Parallel windows at random offsets across the whole history.
+
+    ``iter_messages(offset_id=N, filter=music)`` returns music at/before
+    message ``N``, so a uniform random ``N`` in ``[1, max_id]`` lands
+    anywhere in the channel, not just in the recent posts.
+    """
+    async def _window():
+        offset = _rng_randint(rng, 1, max_id)
+        kwargs = {"limit": window_limit, "offset_id": offset}
+        msg_filter = _music_filter()
+        if msg_filter is not None:
+            kwargs["filter"] = msg_filter
+        found = []
+        try:
+            try:
+                iterator = client.iter_messages(channel, **kwargs)
+            except TypeError:
+                kwargs.pop("filter", None)
+                try:
+                    iterator = client.iter_messages(channel, **kwargs)
+                except TypeError:
+                    return found  # no offset support: caller falls back
+            async for msg in iterator:
+                candidate = _valid_candidate(msg, min_duration, max_bytes)
+                if candidate:
+                    found.append(candidate)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        return found
+
+    batches = await asyncio.gather(
+        *[_window() for _ in range(windows)], return_exceptions=True)
+    candidates, seen = [], set()
+    for batch in batches:
+        if isinstance(batch, BaseException):
+            continue
+        for candidate in batch:
+            key = _candidate_key(channel, candidate)
+            if key not in seen:
+                seen.add(key)
+                candidates.append(candidate)
+    return candidates
+
+
+async def _sample_channel_candidates(client, channel, scan_limit,
+                                     min_duration, max_bytes, rng):
+    """Random-history candidates from one channel (bounded, no hang).
+
+    Random message-id batch first (uniform over the whole history, one
+    request), then random-offset music windows, then -- only for a small
+    or id-less channel -- the recent-posts scan.
+    """
+    max_id = await _channel_max_id(client, channel)
+    if max_id and max_id > scan_limit:
+        candidates = await _sample_by_ids(
+            client, channel, max_id, min_duration, max_bytes, rng)
+        if candidates:
+            return candidates
+        for _attempt in range(2):
+            candidates = await _sample_by_offset(
+                client, channel, max_id, min_duration, max_bytes, rng)
+            if candidates:
+                return candidates
+        # Sparse channel: fall through to the recent scan as a last resort.
+    return await _collect_candidates(
+        client, channel, scan_limit, min_duration, max_bytes)
+
+
+async def _pick_candidates(client, channels, scan_limit, min_duration,
+                           max_bytes, rng, progress=None):
+    """(channel, shuffled candidates) from a random channel, or (None, []).
+
+    Channels are tried in shuffled order (so the channel itself is
+    random), at most all of them, each sampling bounded by a timeout.
+    The previous suggestion is moved to the end so it is not repeated
+    when any alternative exists.
+    """
+    pool = [str(c).lstrip("@").strip() for c in channels if str(c).strip()]
+    _rng_shuffle(rng, pool)
+    last_error = None
+    for channel in pool:
+        try:
+            candidates = await asyncio.wait_for(
+                _sample_channel_candidates(
+                    client, channel, scan_limit, min_duration, max_bytes, rng),
+                # 5 channels x 10s worst case stays inside the handler's
+                # 60s budget; normally the first channel answers in ~1s.
+                timeout=10)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # private/renamed/flooded channel: skip
+            last_error = exc
+            continue
+        if not candidates:
+            continue
+        _rng_shuffle(rng, candidates)
+        if len(candidates) > 1 and _LAST_PICK[0] is not None:
+            candidates.sort(
+                key=lambda c: _candidate_key(channel, c) == _LAST_PICK[0])
+        return channel, candidates
+    if last_error is not None:
+        raise MusicNotFoundError(
+            "فعلاً آهنگ مناسبی (حداقل ۳ دقیقه) در کانال‌ها پیدا نشد؛ "
+            f"کمی بعد دوباره امتحان کن. ({str(last_error)[:120]})")
+    return None, []
+
+
 async def _download_message(client, msg, dest, progress):
     """Download one message's media to ``dest``; returns the real path."""
     def _cb(current, total):
         if total:
-            progress.emit_nowait(min(100.0, current * 100.0 / total))
+            progress.emit_nowait(
+                min(100.0, current * 100.0 / total), current, total)
 
     download = getattr(msg, "download_media", None)
     if callable(download):
@@ -547,11 +935,11 @@ async def random_channel_song(
         rng=None) -> Tuple[str, str, int, str]:
     """Pick a random song (>= ``min_duration`` s) from the public channels.
 
-    Channels (:data:`MUSIC_CHANNELS` unless ``channels`` is given) are
-    tried in shuffled order; the first channel with suitable recent audio
-    provides a shuffled candidate pool, and download failures fall through
-    to the next candidate/channel. ``client`` is any Telethon client
-    (userbot session) able to read those public channels.
+    A random channel is sampled at a random point in its WHOLE history
+    (random message-id batch / random-offset music windows -- not just
+    the recent posts), the previous pick is avoided when possible, and
+    download failures fall through to the next candidate. ``client`` is
+    any Telethon client (userbot session) able to read those channels.
 
     ``progress_cb(percent)`` follows the same contract as
     :func:`search_youtube_audio`. Returns
@@ -566,7 +954,6 @@ async def random_channel_song(
     if not pool:
         raise MusicNotFoundError("کانالی برای آهنگ تصادفی تنظیم نشده است.")
     rng = rng or random
-    rng.shuffle(pool)
     max_bytes = int(max_mb or MAX_MB) * 1024 * 1024
     progress = _Progress(progress_cb)
     await progress.emit(0)
@@ -574,40 +961,31 @@ async def random_channel_song(
     tmpdir = tempfile.mkdtemp(prefix=_TEMP_PREFIXES[1])
     last_error = None
     try:
-        for channel in pool:
+        channel, candidates = await _pick_candidates(
+            client, pool, scan_limit, int(min_duration), max_bytes, rng)
+        for msg, duration, title, filename in candidates[:5]:
+            dest = os.path.join(tmpdir, _safe_filename(filename, title))
             try:
-                candidates = await asyncio.wait_for(
-                    _collect_candidates(client, channel, scan_limit,
-                                        int(min_duration), max_bytes),
-                    timeout=20)
+                filepath = await asyncio.wait_for(
+                    _download_message(client, msg, dest, progress),
+                    timeout=120)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # private/renamed/flooded channel: skip
+            except Exception as exc:
                 last_error = exc
+                _remove_partial(dest)
                 continue
-            if not candidates:
+            if os.path.getsize(filepath) > max_bytes:
+                _remove_partial(filepath)
+                last_error = MusicError("حجم آهنگ از سقف مجاز بیشتر بود.")
                 continue
-            rng.shuffle(candidates)
-            for msg, duration, title, filename in candidates[:5]:
-                dest = os.path.join(tmpdir, _safe_filename(filename, title))
-                try:
-                    filepath = await asyncio.wait_for(
-                        _download_message(client, msg, dest, progress),
-                        timeout=120)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    last_error = exc
-                    _remove_partial(dest)
-                    continue
-                if os.path.getsize(filepath) > max_bytes:
-                    _remove_partial(filepath)
-                    last_error = MusicError("حجم آهنگ از سقف مجاز بیشتر بود.")
-                    continue
-                await progress.flush()
-                await progress.emit(100)
-                await progress.flush()
-                return filepath, title, int(duration), channel
+            _LAST_PICK[0] = _candidate_key(
+                channel, (msg, duration, title, filename))
+            await progress.flush()
+            size = os.path.getsize(filepath)
+            await progress.emit(100, size, size)
+            await progress.flush()
+            return filepath, title, int(duration), channel
         detail = f" ({str(last_error)[:120]})" if last_error else ""
         raise MusicNotFoundError(
             "فعلاً آهنگ مناسبی (حداقل ۳ دقیقه) در کانال‌ها پیدا نشد؛ "
@@ -618,28 +996,35 @@ async def random_channel_song(
 
 
 async def random_channel_song_ref(client, progress_cb=None, *, channels=None,
-        min_duration=MIN_DURATION_SECONDS, scan_limit=40, max_mb=None, rng=None):
+        min_duration=MIN_DURATION_SECONDS, scan_limit=40, max_mb=None,
+        rng=None):
     """Fast path: return (message, title, duration, channel) WITHOUT
-    downloading; caller re-sends msg.document/media (Telegram reuses the
-    file, seconds instead of minutes on weak server). Channels scanned
-    in parallel, candidates cached 30min."""
+    downloading; the caller re-sends msg.document/media (Telegram reuses
+    the file, seconds instead of minutes on the weak server).
+
+    Every call is a fresh random pick: a random channel sampled at a
+    random point in its whole history (see
+    :func:`_sample_channel_candidates`), >= ``min_duration`` seconds,
+    avoiding an immediate repeat of the previous suggestion.
+    """
     if client is None or not callable(getattr(client, "iter_messages", None)):
         raise MusicError("اتصال تلگرام برای گرفتن آهنگ در دسترس نیست.")
-    pool=[str(c).lstrip("@").strip() for c in (channels or MUSIC_CHANNELS) if str(c).strip()]
-    rng=rng or random; rng.shuffle(pool)
-    max_bytes=int(max_mb or MAX_MB)*1024*1024
-    progress=_Progress(progress_cb); await progress.emit(10)
-    async def _one(ch):
-        try:
-            return ch, await asyncio.wait_for(_collect_candidates(
-                client,ch,scan_limit,int(min_duration),max_bytes),timeout=20)
-        except Exception:
-            return ch,[]
-    results=await asyncio.gather(*[_one(c) for c in pool])
-    await progress.emit(70)
-    allc=[(ch,c) for ch,cs in results for c in cs]
-    if not allc:
-        raise MusicNotFoundError("فعلاً آهنگ مناسبی (حداقل ۳ دقیقه) در کانال‌ها پیدا نشد؛ کمی بعد دوباره امتحان کن.")
-    ch,(msg,duration,title,filename)=rng.choice(allc)
+    pool = [str(c).lstrip("@").strip()
+            for c in (channels or MUSIC_CHANNELS) if str(c).strip()]
+    if not pool:
+        raise MusicNotFoundError("کانالی برای آهنگ تصادفی تنظیم نشده است.")
+    rng = rng or random
+    max_bytes = int(max_mb or MAX_MB) * 1024 * 1024
+    progress = _Progress(progress_cb)
+    await progress.emit(10)
+    channel, candidates = await _pick_candidates(
+        client, pool, scan_limit, int(min_duration), max_bytes, rng)
+    if not candidates:
+        raise MusicNotFoundError(
+            "فعلاً آهنگ مناسبی (حداقل ۳ دقیقه) در کانال‌ها پیدا نشد؛ "
+            "کمی بعد دوباره امتحان کن.")
+    msg, duration, title, _filename = candidates[0]
+    _LAST_PICK[0] = _candidate_key(channel, candidates[0])
     await progress.emit(100)
-    return msg, truncate_caption(title,120), int(duration), ch
+    await progress.flush()
+    return msg, truncate_caption(title, 120), int(duration), channel

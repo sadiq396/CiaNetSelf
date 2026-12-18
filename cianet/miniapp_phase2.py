@@ -1259,102 +1259,101 @@ def giveaway_draw(db_path, user_id, body):
             "winners": winners, "winner_text": winner_text}
 
 
-# ─── 12) چرخ شانس ───────────────────────────────────────────────────
+# ─── 12) چرخ شانس (ᵛ¹ˑ⁴: جایزه روز اشتراک) + خرید کیف پول + اعلان ──
+# منطق مشترک در cianet.core است (همان که پنل ربات و سلف صدا می‌زنند)
+# و این‌جا تنبل import می‌شود تا این ماژول همچنان جدا import شود.
 
-# (برچسب، نوع، مقدار، وزن) — همان WHEEL_PRIZES در phase2؛ نوع‌ها:
-# discount=درصد تخفیف، xp=امتیاز، extra_days=روز اشتراک اضافه.
-_WHEEL_PRIZES = [
-    ("🎁 ۵٪ تخفیف", "discount", 5, 30),
-    ("⭐ ۵۰ امتیاز", "xp", 50, 25),
-    ("⭐ ۱۰۰ امتیاز", "xp", 100, 15),
-    ("🎁 ۱۰٪ تخفیف", "discount", 10, 12),
-    ("📅 ۱ روز اشتراک اضافه", "extra_days", 1, 10),
-    ("🎁 ۲۰٪ تخفیف", "discount", 20, 5),
-    ("⭐ ۲۰۰ امتیاز", "xp", 200, 3),
-]
+def _core():
+    from cianet import core as _c
+    return _c
 
 
 @_with_tables
 def wheel_status(db_path, user_id, body):
-    """GET /wheel/status — آیا امروز چرخانده‌ام؟ + جوایز ممکن."""
+    """GET /wheel/status — امروز چرخانده‌ام؟ + جوایز روز اشتراک."""
     _validate_user(user_id)
-    mod = _phase2()
-    prizes = None
-    if mod is not None:
-        try:
-            prizes = list(getattr(mod, "WHEEL_PRIZES", []) or [])
-        except Exception:
-            prizes = None
-    if not prizes:
-        prizes = _WHEEL_PRIZES
-    row = None
-    try:
-        row = _one(
-            db_path,
-            "SELECT * FROM wheel_spins WHERE user_id = ? AND spin_date = ?",
-            (user_id, _today()),
-        )
-    except Exception:
-        row = None
-    if row is None:
-        row = _one(
-            db_path,
-            "SELECT * FROM p2_wheel_spins WHERE user_id = ? AND spin_date = ?",
-            (user_id, _today()),
-        )
-    streak = 0
-    if mod is not None:
-        delegated = _delegate("get_streak", args=(db_path, user_id))
-        if delegated and delegated[0] == "ok" and isinstance(delegated[1], dict):
-            streak = int(delegated[1].get("streak") or 0)
-    return {"ok": True, "spun_today": row is not None,
-            "today_prize": row["prize"] if row else None,
-            "streak": streak,
-            "prizes": [{"prize": p[0], "kind": p[1], "value": p[2]}
-                       for p in prizes]}
+    return _core().wheel_status_for(user_id, db_path=db_path)
 
 
 @_with_tables
 def wheel_spin(db_path, user_id, body):
-    """POST /wheel/spin — چرخ شانس روزانه (یک بار در روز، جایزه XP)."""
+    """POST /wheel/spin — چرخ روزانه؛ جایزه ۱–۳۰ روز اشتراک فعال می‌شود."""
     _validate_user(user_id)
-    if _phase2() is not None:
-        delegated = _delegate("spin_wheel", args=(db_path, user_id))
-        if delegated and delegated[0] == "ok" and isinstance(delegated[1], dict):
-            d = delegated[1]
-            if d.get("already"):
-                return {"ok": False, "spun_today": True,
-                        "prize": d.get("prize"),
-                        "error": "امروز قبلاً چرخ را چرخانده‌اید — فردا دوباره بیایید"}
-            xp_out = xp_get(db_path, user_id, {})
-            return {"ok": True, "prize": d.get("prize"),
-                    "kind": d.get("kind"), "value": d.get("value"),
-                    "xp_won": d.get("value") if d.get("kind") == "xp" else 0,
-                    "streak": d.get("streak"),
-                    "total_xp": xp_out.get("xp"), "level": xp_out.get("level")}
-        if delegated and delegated[0] == "error":
-            raise ValueError(str(delegated[1]))
-    existing = _one(
-        db_path,
-        "SELECT * FROM p2_wheel_spins WHERE user_id = ? AND spin_date = ?",
-        (user_id, _today()),
-    )
-    if existing:
+    res = _core().spin_wheel_subscription(user_id, db_path=db_path)
+    if not res.get("ok"):
         return {"ok": False, "spun_today": True,
-                "prize": existing["prize"],
-                "error": "امروز قبلاً چرخ را چرخانده‌اید — فردا دوباره بیایید"}
-    xp_prizes = [p for p in _WHEEL_PRIZES if p[1] == "xp"]
-    prize, _kind, xp, _w = random.choices(
-        xp_prizes, weights=[w for _, _, _, w in xp_prizes], k=1)[0]
-    with _connect(db_path) as conn:
-        conn.execute(
-            "INSERT INTO p2_wheel_spins (user_id, prize, xp, spin_date,"
-            " created_at) VALUES (?, ?, ?, ?, ?)",
-            (user_id, prize, xp, _today(), _now()),
-        )
-    xp_out = add_xp(db_path, user_id, xp, reason="wheel")
-    return {"ok": True, "prize": prize, "xp_won": xp,
-            "total_xp": xp_out["xp"], "level": xp_out["level"]}
+                "prize": res.get("prize"), "days": res.get("days"),
+                "error": res.get("message")}
+    return res
+
+
+@_with_tables
+def wallet_items(db_path, user_id, body):
+    """GET /wallet/items — هرچه با موجودی کیف پول قابل خرید است."""
+    _validate_user(user_id)
+    core = _core()
+    items = core.wallet_purchasable_items(user_id, db_path=db_path)
+    balance = items[0]["balance"] if items else 0
+    return {"ok": True, "balance": balance, "items": items}
+
+
+@_with_tables
+def wallet_purchase(db_path, user_id, body):
+    """POST /wallet/purchase — خرید اشتراک/نمایندگی با موجودی کیف پول.
+
+    بدنه: {item: "plan:<نام پلن>" | "agency"}. موجودی ناکافی خطای
+    فارسی واضح می‌دهد و هیچ پولی کسر نمی‌شود."""
+    _validate_user(user_id)
+    body = _body(body)
+    item = _opt_str(body, "item", "", 200) or _opt_str(body, "plan", "", 200)
+    if item and not item.startswith("plan:") and item not in (
+            "agency", "dedicated_bot", "reseller"):
+        item = "plan:" + item
+    if not item:
+        raise ValueError("آیتم خرید را انتخاب کن")
+    res = _core().wallet_purchase(user_id, item, db_path=db_path)
+    if not res.get("ok"):
+        raise ValueError(res.get("message") or "خرید انجام نشد")
+    return res
+
+
+@_with_tables
+def notifications_cleanup(db_path, user_id, body):
+    """POST /notifications/cleanup — حذف خودکار اعلان‌های منقضی.
+
+    مینی‌اپ قبل از خواندن لیست/زنگوله صدا می‌زند: همگانی منقضی
+    (پیش‌فرض ۲ روز یا مدت ادمین) برای همه حذف و اعلان شخصی قدیمی‌تر
+    از ۲ روز از زنگوله همین کاربر برداشته می‌شود."""
+    _validate_user(user_id)
+    return _core().cleanup_expired_notifications(
+        user_id=user_id, db_path=db_path)
+
+
+@_with_tables
+def notifications_seen(db_path, user_id, body):
+    """POST /notifications/seen — دیده‌شده دیگر در لیست نشان داده نمی‌شود."""
+    _validate_user(user_id)
+    body = _body(body)
+    keys = body.get("keys") or []
+    if not isinstance(keys, list):
+        raise ValueError("کلیدهای اعلان باید لیست باشد")
+    return _core().mark_notifications_seen(user_id, keys, db_path=db_path)
+
+
+@_with_tables
+def admin_notification_expiry(db_path, user_id, body):
+    """POST /admin/notifications/expiry — مدت ماندن همگانی (ادمین، ۱–۳۰ روز)."""
+    _validate_user(user_id)
+    body = _body(body)
+    broadcast_id = _req_int(body, "broadcast_id", "شناسه پیام همگانی",
+                            minimum=1)
+    days = _req_int(body, "expiry_days", "مدت ماندن اعلان (روز)",
+                    minimum=1, maximum=30)
+    res = _core().set_broadcast_expiry(
+        broadcast_id, days, set_by=user_id, db_path=db_path)
+    if not res.get("ok"):
+        raise ValueError(res.get("message") or "ثبت مدت اعلان انجام نشد")
+    return res
 
 
 # ─── 13) کد تخفیف ───────────────────────────────────────────────────
@@ -2235,6 +2234,14 @@ PHASE2_ROUTES = [
     _route("POST", "/api/miniapp/p2/giveaway/draw", giveaway_draw),
     _route("GET", "/api/miniapp/p2/wheel/status", wheel_status),
     _route("POST", "/api/miniapp/p2/wheel/spin", wheel_spin),
+    _route("GET", "/api/miniapp/p2/wallet/items", wallet_items),
+    _route("POST", "/api/miniapp/p2/wallet/purchase", wallet_purchase),
+    _route("POST", "/api/miniapp/p2/notifications/cleanup",
+           notifications_cleanup),
+    _route("POST", "/api/miniapp/p2/notifications/seen",
+           notifications_seen),
+    _route("POST", "/api/miniapp/admin/notifications/expiry",
+           admin_notification_expiry, admin=True),
     _route("POST", "/api/miniapp/p2/discounts/create", discount_create, admin=True),
     _route("POST", "/api/miniapp/p2/discounts/validate", discount_validate),
     _route("GET", "/api/miniapp/p2/discounts/list", discount_list),

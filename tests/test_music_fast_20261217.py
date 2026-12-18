@@ -18,7 +18,7 @@ async def main():
     assert d==240 and len(t)<=120
     n=C.calls
     await music.random_channel_song_ref(C(), channels=["LRAPFARSI"])
-    assert C.calls==n, "cache not used"
+    assert C.calls>n, "v1.4: fresh random sampling each time (no candidate cache)"
     # help buttons exist both surfaces
     root=pathlib.Path(__file__).resolve().parents[1]
     assert "راهنما" in (root/"cianet/bots/helper.py").read_text()

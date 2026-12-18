@@ -3535,7 +3535,7 @@ def fetch_ip_info(ip=None):
                 "https://nominatim.openstreetmap.org/reverse?format=jsonv2"
                 f"&lat={info['lat']}&lon={info['lon']}&zoom=14"
                 "&accept-language=fa",
-                headers={"User-Agent": "CiaNetSelf/1.3 (miniapp ip-info)"})
+                headers={"User-Agent": "CiaNetSelf/1.4 (miniapp ip-info)"})
             with urllib.request.urlopen(_req, timeout=5) as _resp:
                 d = json.loads(_resp.read().decode("utf-8"))
             a = (d or {}).get("address") or {}
