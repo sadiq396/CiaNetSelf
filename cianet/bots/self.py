@@ -4430,16 +4430,6 @@ class SelfBot:
                 return
         # مقصد: خصوصی یعنی Saved Messages؛ وگرنه همان چتِ دستور.
         target = (self.my_id or "me") if private else event.chat_id
-        # entity واقعی چت دستور برای inline_query/click: chat_id عددی
-        # تنها برای بعضی چت‌ها (سرویس تلگرام/کانال) peer کامل نمی‌سازد.
-        _target_entity = target
-        if not private:
-            _target_entity = getattr(event, "chat", None) or target
-            if _target_entity is target:
-                try:
-                    _target_entity = await event.get_chat() or target
-                except Exception:
-                    _target_entity = target
         _sender = None
         try:
             _sender = event.sender or await event.get_sender()
@@ -4459,83 +4449,30 @@ class SelfBot:
             await event.delete()
         except Exception:
             pass
-        # کارت پروفایل دیگر جدا فرستاده نمی‌شود: ربات راهنما آن را
-        # به‌صورت نتیجه‌ی عکسِ اینلاین برمی‌گرداند تا عکس، کپشن
-        # نام/آیدی و دکمه‌ها همه در یک پیام چسبیده باشند.
-        # .پنل = فقط پنل (کارت + دکمه‌ها)، بدون هیچ متن راهنما؛
-        # .راهنما = فهرست بخش‌های راهنما. راهنما فقط با دکمه‌ی
-        # «راهنما» یا دستور .راهنما می‌آید، هرگز همراه پنل.
-        # تا ۳ تلاش: یک تایم‌اوت/نتیجه‌ی بدون دکمه نباید پنل بدون
-        # دکمه بسازد (باگ زنده‌ی تکرارشونده 2026-12-18: هر سه تلاش
-        # که می‌مرد، fallback قدیمی کارت عکس + کپشنِ بدون دکمه
-        # می‌فرستاد — دقیقاً همان چیزی که کاربر می‌دید). نتیجه فقط
-        # وقتی کلیک می‌شود که دکمه‌هایش واقعاً داخلش باشند و خطای
-        # خودِ click هم تلاش بعدی را می‌گیرد، نه fallback بی‌دکمه را.
-        reason = "رباتِ راهنما نتیجه‌ای برنگرداند"
-        for _attempt in range(3):
-            if _attempt:
-                await asyncio.sleep(0.7 * _attempt)
-            try:
-                results = await asyncio.wait_for(
-                    self.client.inline_query(
-                        self.HELPER_USERNAME,
-                        "راهنما" if help_only else "پنل",
-                        entity=_target_entity),
-                    timeout=15)
-            except asyncio.TimeoutError:
-                reason = "رباتِ راهنما جواب نداد (تایم‌اوت)"
-                continue
-            except Exception as e:
-                reason = f"{type(e).__name__}: {e}"
-                continue
-            if not results:
-                reason = "رباتِ راهنما نتیجه‌ای برنگرداند"
-                continue
-            _n_btns = self._inline_result_button_count(results[0])
-            if _n_btns < 2:
-                reason = f"نتیجه‌ی اینلاین بدون دکمه بود (buttons={_n_btns})"
-                print(f"⚠️ [{self.tag}] {reason} — کلیک نشد، تلاش بعدی")
-                continue
-            try:
-                # hide_via: نوارِ «via @bot» بالای پیام نیاید
-                await asyncio.wait_for(
-                    results[0].click(_target_entity, hide_via=True),
-                    timeout=15)
-                print(f"✅ [{self.tag}] پنل اینلاین در همان چت "
-                      f"buttons={_n_btns} target={target}")
-                return
-            except Exception as e:
-                reason = f"click ناموفق: {type(e).__name__}: {e}"
-                continue
-
-        print(f"⚠️ [{self.tag}] پنل اینلاین نیامد: {reason} — "
-              "ارسال مستقیم دکمه‌دار از ربات کمکی")
-        # مسیر نجات: پنل متنی با دکمه‌های واقعی، مستقیم از ربات
-        # کمکیِ همین پروسه — اول همان چت دستور (اگر ربات کمکی آنجا
-        # بتواند بفرستد)، وگرنه پیوی مالک + اطلاع در چت دستور.
-        # کارت/متن بدون دکمه به اسم پنل هرگز فرستاده نمی‌شود.
+        # مسیر اینلاین دقیقاً مثل نسخه sadiq (2026-12-18، دستور کاربر:
+        # «همون نسخه sadiq رو ارتقا بده»): یک inline query ساده به ربات
+        # کمکی و click نتیجه در همان چت دستور — بدون entity، بدون
+        # شمارش دکمه، بدون retry و بدون ارسال به پیوی ربات کمکی.
+        # همین مسیر در sadiq همه‌جا کار می‌کرد؛ لایه‌های اضافه‌ی بعدی
+        # (entity/شمارش/ارسال مستقیم) پنل را به پیوی کمکی می‌بردند.
         try:
-            from cianet.bots.helper import HelperBot as _HB
-            if await _HB.send_panel_direct(
-                    target, _sid, name=_sname, help_only=help_only):
+            results = await asyncio.wait_for(
+                self.client.inline_query(
+                    self.HELPER_USERNAME,
+                    "راهنما" if help_only else "پنل"), timeout=20
+            )
+            if results:
+                # hide_via: نوارِ «via @bot» بالای پیام نیاید
+                await results[0].click(target, hide_via=True)
                 return
-            if _sid and _sid != target and await _HB.send_panel_direct(
-                    _sid, _sid, name=_sname, help_only=help_only):
-                try:
-                    await self.client.send_message(
-                        target,
-                        "📋 پنل را در پیوی ربات کمکی فرستادم: "
-                        f"@{self.HELPER_USERNAME}")
-                except Exception:
-                    pass
-                return
+            reason = "رباتِ راهنما نتیجه‌ای برنگرداند"
+        except asyncio.TimeoutError:
+            reason = "رباتِ راهنما جواب نداد (تایم‌اوت)"
         except Exception as e:
-            print(f"⚠️ [{self.tag}] ارسال مستقیم پنل ناموفق: "
-                  f"{type(e).__name__}: {e}")
+            reason = f"{type(e).__name__}: {e}"
 
+        print(f"⚠️ [{self.tag}] پنل راهنما نیامد: {reason}")
         if help_only:
-            # ربات راهنما نیامد: فقط فهرست کوتاه بخش‌ها فرستاده می‌شود،
-            # نه متن کامل راهنما یک‌جا.
             if not await self._send_help_index(target):
                 try:
                     await self.client.send_message(
@@ -4549,14 +4486,12 @@ class SelfBot:
                 except Exception:
                     pass
             return
-
-        # آخرین مسیر: پیام راهنمای صادقانه، نه پنل جعلی بدون دکمه.
+        # فقط پیام صادقانه در همان چت؛ پنل بدون دکمه یا پیوی کمکی نه.
         try:
             await self.client.send_message(
                 target,
                 "⚠️ پنل این لحظه باز نشد. چند ثانیه دیگر دوباره "
-                "`.پنل` بزن؛ اگر باز هم نیامد، مستقیم به پیوی ربات "
-                f"کمکی برو: @{self.HELPER_USERNAME}")
+                "`.پنل` بزن.")
         except Exception:
             pass
 

@@ -694,69 +694,22 @@ class HelperBot:
     async def _panel_photo_result(self, event, lang: str):
         """نتیجه‌ی اینلاینِ واحد پنل: کارت عکس + کپشن + دکمه‌ها.
 
-        قبلاً کارت، پیام نام/یوزر/آیدی و پیام متنی پنل جدا جدا
-        می‌آمدند. حالا ربات راهنما خودِ کارت پروفایل را به‌صورت
-        نتیجه‌ی عکس برمی‌گرداند تا سلف با یک کلیک، همان یک پیامِ
-        چسبیده (عکس + کپشن کوتاه + دکمه‌های زیر عکس) را بفرستد.
+        دقیقاً مثل نسخه sadiq: کارت ساخته و همان‌جا builder.photo
+        برمی‌گردد — بدون کش عکس، بدون شمارش/نصب دستی markup.
+        دکمه‌ها از _build_panel_card فعلی می‌آیند (قابلیت‌های تازه
+        ᵛ¹ˑ⁴ حفظ می‌شوند).
         """
-        import time as _time
-        sender_id = getattr(event, "sender_id", None)
-        cached = self._panel_photo_cache.get(sender_id)
-        if cached and _time.time() - cached[2] < 3600:
-            # مسیر سریع: عکس آپلودشده‌ی قبلی، بدون دانلود/ساخت/آپلود.
-            # کپشن و دکمه‌ها تازه ساخته می‌شوند تا قفل مالک و وضعیت
-            # فعال‌سازی همیشه به‌روز باشند.
-            sender = None
-            try:
-                sender = await event.get_sender()
-            except Exception:
-                sender = getattr(event, "sender", None)
-            name, user_id = self._sender_identity(sender, sender_id)
-            caption, buttons = self._panel_caption_buttons(
-                lang, name, user_id)
-            try:
-                result = await event.builder.photo(
-                    cached[1],
-                    text=self._caption_html(caption),
-                    parse_mode="html",
-                    buttons=buttons,
-                )
-            except Exception:
-                # عکس کش‌شده ممکن است منقضی شده باشد (file reference)؛
-                # کش را دور بینداز تا .پنل بعدی کارت تازه بسازد و این
-                # نوبت مسیر متنی دکمه‌دار برود — نه پنل بدون دکمه.
-                self._panel_photo_cache.pop(sender_id, None)
-                raise
-            if not self._ensure_result_buttons(result, buttons):
-                self._panel_photo_cache.pop(sender_id, None)
-                raise RuntimeError(
-                    "نتیجه اینلاین عکس کش‌شده بدون دکمه بود")
-            return result
         card_path, caption, buttons = await self._build_panel_card(
             event, lang)
         try:
-            result = await event.builder.photo(
+            return await event.builder.photo(
                 card_path,
                 text=self._caption_html(caption),
                 parse_mode="html",
                 buttons=buttons,
             )
         finally:
-            # builder.photo آپلود را همان‌جا تمام می‌کند؛ فایل کارت
-            # روی دیسک نمی‌ماند (قبلاً هر cache miss یک PNG نشت می‌کرد).
             self._remove_panel_card(card_path)
-        if not self._ensure_result_buttons(result, buttons):
-            raise RuntimeError("نتیجه اینلاین عکس بدون دکمه بود")
-        # عکس آپلودشده را برای .پنل بعدی نگه دار (InputPhoto قابل
-        # استفاده‌ی دوباره است تا وقتی file reference منقضی نشده).
-        try:
-            _photo = getattr(result, "photo", None)
-            if _photo is not None and sender_id:
-                self._panel_photo_cache[sender_id] = (
-                    None, _photo, _time.time())
-        except Exception:
-            pass
-        return result
 
     async def _send_panel_message(self, event, lang: str):
         """پنل مستقیم ربات راهنما: دقیقاً یک پیام مرتب — عکس کارت +
@@ -3415,87 +3368,27 @@ class HelperBot:
         @self.client.on(events.InlineQuery)
         async def _h_inline(event):
             # نتیجه همیشه خودِ پنلِ آماده است — یک ضربه، بدون مرحله‌ی اضافه.
-            # قانون سخت (2026-12-18): نتیجه‌ی بدون دکمه هرگز answer
-            # نمی‌شود؛ اول دکمه‌های نتیجه شمرده می‌شوند، اگر نبود
-            # نتیجه‌ی متنی دکمه‌دار می‌رود و اگر آن هم نشد، هیچ جوابی
-            # نمی‌رود تا سلف دوباره تلاش کند و در نهایت پنل را مستقیم
-            # از همین ربات با دکمه بفرستد.
-            import time as _time
-            _t0 = _time.monotonic()
+            # دقیقاً مثل نسخه sadiq (2026-12-18): بدون سقف زمانی،
+            # بدون شمارش دکمه و بدون fallback متنی.
             norm = _helper_normalize(event.text or "")
             lang = self._ui_lang(event.sender_id)  # زبان مشترک با مینی‌اپ
             # .راهنما = فهرست بخش‌های راهنما؛ .پنل = خود پنل، بدون راهنما
             _want_help = norm in ("راهنما", "help")
-            _sender = getattr(event, "sender", None)
-            _name, _uid = self._sender_identity(
-                _sender, getattr(event, "sender_id", None))
             try:
                 if _want_help:
-                    _btns = self._own_buttons(
-                        self.help_index_buttons(lang), _uid)
-                    if self._count_buttons(_btns) < 2:
-                        _btns = self._emergency_buttons(lang, _uid)
                     result = await event.builder.article(
                         title="📖 راهنمای CiaNet Self",
                         description="راهنمای بخش‌بندی‌شده",
                         text=self.help_index_text(lang),
-                        buttons=_btns,
+                        buttons=self._own_buttons(
+                            self.help_index_buttons(lang),
+                            getattr(event, "sender_id", None)),
                     )
-                    if not self._ensure_result_buttons(result, _btns):
-                        raise RuntimeError(
-                            "نتیجه اینلاین راهنما بدون دکمه بود")
                 else:
                     # پنل یک پیام واحد است: کارت پروفایل چسبیده به
-                    # کپشن نام/آیدی و دکمه‌های زیر همان عکس. سقف ۱۰
-                    # ثانیه: اگر ساخت/آپلود کارت کند شد، به‌جای ردشدن
-                    # از مهلت جواب اینلاین تلگرام، نتیجه‌ی متنی
-                    # دکمه‌دار پایین فرستاده می‌شود.
-                    result = await asyncio.wait_for(
-                        self._panel_photo_result(event, lang),
-                        timeout=10)
-                    if self._result_button_count(result) < 2:
-                        raise RuntimeError(
-                            "نتیجه اینلاین پنل بدون دکمه بود")
+                    # کپشن نام/آیدی و دکمه‌های زیر همان عکس.
+                    result = await self._panel_photo_result(event, lang)
                 await event.answer(
                     [result], cache_time=0, private=True)
-                print(f"✅ [helper] inline {'help' if _want_help else 'panel'}"
-                      f" buttons={self._result_button_count(result)}"
-                      f" {(_time.monotonic() - _t0) * 1000:.0f}ms"
-                      f" inst={id(self) % 100000}")
             except Exception as e:
-                print(f"⚠️ [helper] inline: {type(e).__name__}: {e}"
-                      f" {(_time.monotonic() - _t0) * 1000:.0f}ms"
-                      f" inst={id(self) % 100000}")
-                try:
-                    if _want_help:
-                        _text = self.help_index_text(lang)
-                        _btns = self._own_buttons(
-                            self.help_index_buttons(lang), _uid)
-                        _parse = None
-                    else:
-                        _cap, _btns = self._panel_caption_buttons(
-                            lang, _name, _uid)
-                        _text = self._caption_html(_cap)
-                        _parse = "html"
-                    if self._count_buttons(_btns) < 2:
-                        _btns = self._emergency_buttons(lang, _uid)
-                    _kw = {"parse_mode": _parse} if _parse else {}
-                    _fb = await event.builder.article(
-                        title="CiaNet Self",
-                        description="پنل مدیریت",
-                        text=_text,
-                        buttons=_btns, **_kw)
-                    if not self._ensure_result_buttons(_fb, _btns):
-                        # بدون دکمه answer نمی‌کنیم؛ سلف retry و بعد
-                        # ارسال مستقیم دکمه‌دار را انجام می‌دهد.
-                        print("⛔ [helper] inline fallback هم بدون دکمه"
-                              " بود — جواب اینلاین فرستاده نشد")
-                        return
-                    await event.answer([_fb], cache_time=0, private=True)
-                    print(f"✅ [helper] inline fallback buttons="
-                          f"{self._result_button_count(_fb)}")
-                except Exception as _e2:
-                    print(f"⚠️ [helper] inline fallback: "
-                          f"{type(_e2).__name__}: {_e2}")
-
-
+                print(f"⚠️ [helper] inline: {type(e).__name__}: {e}")
