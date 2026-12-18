@@ -278,6 +278,8 @@ from cianet.core import (
     wallet_credit,
     wallet_debit,
     wallet_pay_from_balance,
+    wallet_purchase,
+    wallet_purchasable_items,
 )
 
 # کلاس‌های هم‌خانواده / توابعِ جابه‌جا‌شده
@@ -391,7 +393,7 @@ class SaaSBot:
         self._announce_pending: set = set()
         self._announce_text: dict = {}
         self._announce_ts: dict = {}
-        # پیام همگانی قالب‌دار/عکس‌دار (ᵛ¹ˑ³): عکس ذخیره‌شده زیر
+        # پیام همگانی قالب‌دار/عکس‌دار (ᵛ¹ˑ⁴): عکس ذخیره‌شده زیر
         # DATA_DIR/broadcast_photos + قالب‌های روشن پیش‌نمایش
         self._announce_photo: dict = {}
         self._announce_formats: dict = {}
@@ -1713,12 +1715,25 @@ class SaaSBot:
                 t_short = (tx["created_at"] or "")[:16].replace("T", " ")
                 reason = (tx.get("reason") or tx.get("ref") or "")[:30]
                 body.append(f"{sign}{fa_digits(amt)} · {t_short} · {reason}")
-        text = UI.screen("💰 کیف پول", body=body,
-                        hint="برای شارژ، با پشتیبانی یا OWNER/ADMIN تماس بگیر.")
-        buttons = [
-            [UI.go("🧾 همه‌ی تراکنش‌ها", "user_wallet_tx")],
-            UI.nav_row(),
-        ]
+        text = UI.screen(
+            "💰 کیف پول", body=body,
+            hint="با موجودی کیف پول می‌توانی اشتراک و نمایندگی بخری؛ "
+                 "برای شارژ با پشتیبانی تماس بگیر.")
+        buttons = []
+        # ᵛ¹ˑ⁴: خرید اشتراک/نمایندگی با موجودی کیف پول از پنل ربات.
+        for _i, _it in enumerate(wallet_purchasable_items(uid)):
+            if _it["kind"] == "agency":
+                buttons.append([UI.go(
+                    f"🤝 خرید نمایندگی با کیف پول "
+                    f"({fa_digits(_it['price_toman'])} تومان)",
+                    "wallet_buy_agency", tone="success")])
+            elif not is_group_plan(_it["plan"]):
+                buttons.append([UI.go(
+                    f"👛 خرید {_it['plan']} با کیف پول "
+                    f"({fa_digits(_it['price_toman'])} تومان)",
+                    f"wallet_buy:{_i}", tone="success")])
+        buttons.append([UI.go("🧾 همه‌ی تراکنش‌ها", "user_wallet_tx")])
+        buttons.append(UI.nav_row())
         await event.edit(text, buttons=buttons)
 
     async def _user_show_wallet_tx(self, event):
@@ -2134,6 +2149,8 @@ class SaaSBot:
             "پرداخت فقط با ارز دیجیتال (تتر) انجام می‌شود.",
         ]
         buttons = [[UI.go("💵 پرداخت با تتر", "dedicated_pay:crypto", tone="success")],
+                   [UI.go("👛 خرید نمایندگی با کیف پول",
+                          "wallet_buy_agency", tone="success")],
                    UI.nav_row()]
         await event.respond(
             UI.screen("🤖 ربات اختصاصی", body=body,
@@ -2221,6 +2238,8 @@ class SaaSBot:
         buttons = []
         if not row or row["status"] in ("rejected",):
             buttons.append([UI.go("🤖 ربات اختصاصی", "dedicated_bot_buy", tone="success")])
+            buttons.append([UI.go("👛 خرید نمایندگی با کیف پول",
+                                  "wallet_buy_agency", tone="success")])
             buttons.append([UI.go("🤝 درخواست نمایندگی", "user_reseller_apply", tone="success")])
         buttons.append(UI.nav_row())
 
@@ -4557,7 +4576,7 @@ class SaaSBot:
 
         if not update_source_configured:
             body = [
-                "🏷 نسخه نصب‌شده: `CiaNet Self ᵛ¹ˑ³`",
+                "🏷 نسخه نصب‌شده: `CiaNet Self ᵛ¹ˑ⁴`",
                 f"{UI.GREEN} انتشار فعلی از بسته ZIP انجام شده است.",
                 f"{UI.GRAY} منبع Git برای به‌روزرسانی خودکار تنظیم نشده؛ نسخه‌های بعدی باید با ZIP جدید نصب شوند.",
                 "",
@@ -5988,7 +6007,7 @@ class SaaSBot:
         if trow["status"] != "open":
             await event.respond("⏳ این تیکت بسته شده است.")
             return True
-        # پاسخ عکس‌دار ادمین با ریپلای هم ذخیره/ارسال می‌شود (ᵛ¹ˑ³)
+        # پاسخ عکس‌دار ادمین با ریپلای هم ذخیره/ارسال می‌شود (ᵛ¹ˑ⁴)
         photo = {}
         abs_path = None
         if has_photo:
@@ -6401,7 +6420,7 @@ class SaaSBot:
         )
 
 
-    # ─── کدهای ردیم اشتراک (ᵛ¹ˑ³) ────────────────────────────────
+    # ─── کدهای ردیم اشتراک (ᵛ¹ˑ⁴) ────────────────────────────────
     async def _owner_show_redeem_codes(self, event):
         """🎁 کدهای ردیم — لیست + ساخت + فعال/غیرفعال + ارسال از ربات."""
         if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
@@ -8440,9 +8459,9 @@ class SaaSBot:
             f"پلن: {order['plan']}\n"
             f"مبلغ: **{base:.4f} USDT**"
             + (f" (معادل {order['amount_toman']:,} تومان)" if order.get("amount_toman") else "")
-            + "\n\n💵 پرداخت فقط با **تتر (USDT)** انجام می‌شود. "
-              "شبکه را انتخاب کن تا فاکتور کریپتویی با مبلغ دقیق یکتا و "
-              "آدرس کیف پول ساخته شود؛ بعد از واریز، اشتراک خودکار فعال می‌شود."
+            + "\n\n💵 پرداخت با **تتر (USDT)** یا با **موجودی کیف پول** است. "
+              "برای تتر شبکه را انتخاب کن تا فاکتور کریپتویی با مبلغ دقیق "
+              "یکتا ساخته شود؛ بعد از واریز، اشتراک خودکار فعال می‌شود."
         )
         buttons = []
         for w in wallets:
@@ -8450,6 +8469,10 @@ class SaaSBot:
                 f"💵 پرداخت با تتر {w['network']}",
                 f"crypto_net:{order['id']}:{w['network']}".encode(),
                 tone="success")])
+        buttons.append([UI.go(
+            f"👛 پرداخت با موجودی کیف پول "
+            f"({fa_digits(get_wallet_balance(order['user_id']))} تومان)",
+            f"order_wallet:{order['id']}".encode(), tone="success")])
         if not wallets:
             text += "\n\n⚠️ کیف پول تتر هنوز توسط ادمین تنظیم نشده — با پشتیبانی تماس بگیر."
         if not order.get("discount_code"):
@@ -8506,11 +8529,52 @@ class SaaSBot:
             f"کد تخفیف رو بفرست:"
         )
 
+    async def _wallet_buy(self, event, item_key: str):
+        """ᵛ¹ˑ⁴: خرید مستقیم اشتراک/نمایندگی با موجودی کیف پول."""
+        res = wallet_purchase(event.sender_id, item_key)
+        if not res.get("ok"):
+            await event.answer(res.get("message") or "خرید انجام نشد.",
+                               alert=True)
+            return
+        text = res.get("message") or "✅ خرید انجام شد."
+        if res.get("report") and not res.get("already_agency"):
+            text += "\n\n" + res["report"]
+        await event.respond(text, buttons=[[UI.go("💰 کیف پول", "user_wallet")],
+                                           UI.nav_row()])
+
     async def _pay_order_from_wallet(self, event, oid: int):
-        """غیرفعال: خرید اشتراک فقط با ارز دیجیتال است (موجودی کیف پول
-        فقط سابقه/نمایش است و برای خرید استفاده نمی‌شود)."""
-        await event.answer(
-            "پرداخت فقط با ارز دیجیتال (تتر) انجام می‌شود.", alert=True)
+        """ᵛ¹ˑ⁴: پرداخت فاکتور از موجودی کیف پول (اتمیک).
+
+        فاکتور نمایندگی/ربات اختصاصی از مسیر ساخت نمایندگی می‌رود تا
+        نقش و کد نمایندگی همان لحظه ساخته و برای کاربر فرستاده شود."""
+        order = get_order(oid)
+        if not order or order["user_id"] != event.sender_id:
+            await event.answer("❌ فاکتور پیدا نشد.", alert=True)
+            return
+        if order["status"] != ORDER_STATUS_PENDING:
+            await event.answer("این فاکتور دیگر در انتظار پرداخت نیست.",
+                               alert=True)
+            return
+        if order["plan"] == DEDICATED_BOT_PLAN:
+            await self._wallet_buy(event, "agency")
+            return
+        res = pay_order_wallet_atomic(event.sender_id, oid)
+        if not res.get("ok"):
+            if res.get("error") == "insufficient_balance":
+                await event.answer(
+                    f"موجودی کیف پولت کافی نیست: "
+                    f"{fa_digits(res.get('balance') or 0)} تومان داری و "
+                    f"این فاکتور {fa_digits(order['amount_toman'])} "
+                    f"تومان است.", alert=True)
+            else:
+                await event.answer("پرداخت از کیف پول انجام نشد.",
+                                   alert=True)
+            return
+        await event.respond(
+            f"✅ فاکتور {res.get('order_no')} از کیف پول پرداخت شد و "
+            f"اشتراک {res.get('plan')} فعال شد ({res.get('days')} روز).\n"
+            f"موجودی جدید: {fa_digits(res.get('balance') or 0)} تومان",
+            buttons=[[UI.go("💰 کیف پول", "user_wallet")], UI.nav_row()])
 
     async def _user_show_orders(self, event):
         orders = list_user_orders(event.sender_id)
@@ -10102,7 +10166,7 @@ class SaaSBot:
         return await self._save_photo_event(event, "broadcast_photos")
 
     async def _handle_photo_wizard(self, event, wiz: dict) -> bool:
-        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵛ¹ˑ³)
+        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵛ¹ˑ⁴)
         if wiz["state"] in (WIZ_TICKET_MSG, WIZ_OWNER_TICKET_REPLY):
             wiz["_ts"] = time.time()
             data = wiz["data"]
@@ -12769,6 +12833,18 @@ class SaaSBot:
                 if data.startswith("order_wallet:"):
                     oid = safe_callback_int(data.split(":", 1)[1], 0)
                     await self._pay_order_from_wallet(event, oid)
+                    return
+                if data == "wallet_buy_agency":
+                    await self._wallet_buy(event, "agency")
+                    return
+                if data.startswith("wallet_buy:"):
+                    _items = wallet_purchasable_items(event.sender_id)
+                    _idx = safe_callback_int(data.split(":", 1)[1], -1)
+                    if 0 <= _idx < len(_items):
+                        await self._wallet_buy(event, _items[_idx]["key"])
+                    else:
+                        await event.answer("این پلن دیگر موجود نیست.",
+                                           alert=True)
                     return
                 if data.startswith("order_tron:"):
                     await self._user_start_trx_pay(event, safe_callback_int(data.split(":", 1)[1], 0))
