@@ -1,0 +1,29 @@
+# Render test deploy (free web service). Existing manually-created
+# services ignore this file; it documents the correct settings.
+# Free tier: 512MB RAM, sleeps after ~15min idle, ephemeral disk —
+# sessions/DB are lost on restart/sleep. Test only, not production.
+services:
+  - type: web
+    name: CiaNetSelf
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: ADMIN_BOT_TOKEN
+        sync: false
+      - key: HELPER_BOT_TOKEN
+        sync: false
+      - key: HELPER_BOT_USERNAME
+        value: CiaNet_Self_Support_bot
+      - key: ADMIN_ID
+        sync: false
+      - key: PANEL_URL
+        value: https://cianetself.onrender.com
+      - key: PANEL_CORS_ORIGINS
+        value: https://cianetself.onrender.com
+      - key: SELFBOT_DATA_DIR
+        value: /data

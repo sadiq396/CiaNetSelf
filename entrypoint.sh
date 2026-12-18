@@ -1,19 +1,18 @@
 #!/bin/sh
-# CiaNet Self ᵛ¹ˑ⁴ — run panel (FastAPI/Mini App) + selfbot in one container.
-# Panel binds 0.0.0.0:$PORT here (behind your HTTPS reverse proxy / platform
-# domain); on a bare VPS install it stays on 127.0.0.1 behind nginx.
+# CiaNet Self ᵛ¹ˑ⁴ — single process: bots + embedded Mini App panel.
+# Render/Docker: panel binds 0.0.0.0:$PORT inside this same process
+# (core.py _headless_saas_mode). Do NOT also start a separate uvicorn:
+# two copies of the app OOM/restart-loop on a 512MB free instance, and
+# `python main.py` without `all` used to hit the interactive
+# Add Account / Choice prompt, exit, and restart forever — the bots
+# (started only by _run_all_accounts) never came up, so /start was silent.
 set -e
 
 mkdir -p "${SELFBOT_DATA_DIR:-/data}/sessions" \
          "${SELFBOT_DATA_DIR:-/data}/downloads" \
          "${SELFBOT_DATA_DIR:-/data}/tracker_media"
 
-echo "🌐 CiaNet Self panel + Mini App on 0.0.0.0:${PORT:-8000}"
-uvicorn web_panel:app --host 0.0.0.0 --port "${PORT:-8000}" &
-PANEL_PID=$!
-
-# If the panel dies, take the container down with it (platform restarts us).
-trap 'kill "$PANEL_PID" 2>/dev/null || true' EXIT INT TERM
-
-echo "🤖 CiaNet Self selfbot starting…"
-exec python main.py
+export CIANET_HEADLESS=1
+export CIANET_EMBED_PANEL=1
+echo "🤖 CiaNet Self starting (headless, panel on 0.0.0.0:${PORT:-8000})…"
+exec python main.py all

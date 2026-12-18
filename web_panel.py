@@ -189,7 +189,8 @@ async def _price_alert_checker():
 
 @app.on_event("startup")
 async def _startup():
-    print("🌐 CiaNet Self Mini App API on http://127.0.0.1:8000/miniapp/", flush=True)
+    _port = os.environ.get("PORT", "").strip() or os.environ.get("CIANET_PANEL_PORT", "8000")
+    print(f"🌐 CiaNet Self Mini App API on port {_port} (/miniapp/)", flush=True)
     print(f"   CORS origins: {ALLOWED_ORIGINS}", flush=True)
     print(f"   Data dir: {DATA_DIR}", flush=True)
     # Price-alert checker (Mini App market): every 3 minutes compare
@@ -266,7 +267,7 @@ def _get_client_ip(request: Request) -> str:
 
 
 # ─── Health check (public) ───────────────────────────────────────────
-@app.get("/api/health")
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 async def health():
     info = {"status": "ok"}
     try:
@@ -5679,7 +5680,7 @@ def _miniapp_redirect():
     )
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 async def root_redirect():
     return _miniapp_redirect()
 

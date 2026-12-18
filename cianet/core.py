@@ -11431,6 +11431,23 @@ def safe_input(prompt=""):
         return ""
 
 
+def _headless_saas_mode() -> bool:
+    """Render/Docker/systemd: no TTY -> never prompt, run all accounts.
+
+    Windows interactive use is unchanged: PowerShell has a TTY and the
+    installer already passes ``all``. A platform env (RENDER) or an
+    explicit CIANET_HEADLESS=1 also counts, even if stdin looks open.
+    """
+    if os.environ.get("CIANET_HEADLESS", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    if os.environ.get("RENDER", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    try:
+        return not sys.stdin.isatty()
+    except Exception:
+        return True
+
+
 # ══════════════════════════════════════════════════════════
 #  سیستم فونت Unicode
 # ══════════════════════════════════════════════════════════
@@ -13927,7 +13944,7 @@ async def main():
         # stdin بسته است، فقط خطای "API ID must be a number" چاپ
         # می‌کنه و گیج‌کننده است. به‌جاش، فقط بگو «هیچ اکانتی نیست»
         # و منتظر بمون — OWNER از مینی‌اپ یا ربات اکانت اضافه می‌کنه.
-        if len(sys.argv) > 1 and sys.argv[1] == "all":
+        if (len(sys.argv) > 1 and sys.argv[1] == "all") or _headless_saas_mode():
             print(
                 "ℹ️ هیچ اکانتی در config.json نیست. "
                 "برای اضافه‌کردن اکانت: از مینی‌اپ یا ربات تلگرام استفاده کن."
@@ -13951,7 +13968,11 @@ async def main():
         print("ℹ️ [embed_panel] نمونه‌ی ربات اختصاصی است — مینی‌اپ فقط در "
               "نمونه‌ی اصلی اجرا می‌شود (تداخل پورت با سرور اصلی).")
     elif embed_panel_env in ("1", "true", "yes"):
-        panel_port = int(os.environ.get("CIANET_PANEL_PORT", "8000"))
+        _port_env = os.environ.get("PORT", "").strip()
+        panel_port = int(_port_env or os.environ.get("CIANET_PANEL_PORT", "8000"))
+        panel_host = os.environ.get(
+            "CIANET_PANEL_HOST", "0.0.0.0" if _port_env else "127.0.0.1"
+        ).strip() or "127.0.0.1"
         # BUG-17b (P1-4, §20.7): قبلاً با asyncio.create_task خام و بدون هیچ
         # مرجعی spawn می‌شد — تسک ممکن بود توسط GC وسطِ اجرا نابود شود.
         # حالا با _spawn_bg (ارجاع قوی در _BG_TASKS) + گاردِ ماژول-سطح
@@ -13959,9 +13980,9 @@ async def main():
         global _EMBED_PANEL_TASK
         if _EMBED_PANEL_TASK is None or _EMBED_PANEL_TASK.done():
             _EMBED_PANEL_TASK = _spawn_bg(
-                _embed_web_panel(port=panel_port), "embed_web_panel"
+                _embed_web_panel(host=panel_host, port=panel_port), "embed_web_panel"
             )
-            print(f"🌐 [embed_panel] مینی‌اپ در همین پروسه روی port {panel_port} شروع شد")
+            print(f"🌐 [embed_panel] مینی‌اپ در همین پروسه روی {panel_host}:{panel_port} شروع شد")
 
     # BUG-1 (P1-4): حلقه‌ی ارسالِ پیام‌های زمان‌بندی‌شده — این قابلیت از طریق
     # سلف به کاربران فروخته می‌شود (جدول scheduled_messages) ولی حلقه‌اش
@@ -13991,6 +14012,11 @@ async def main():
             print(f"❌ Account '{arg}' not found. Available accounts:")
             for t in cfg:
                 print(f"  - {t}")
+        return
+
+    if _headless_saas_mode():
+        print("🤖 [headless] بدون TTY — همه‌ی اکانت‌ها و ربات‌ها از env شروع می‌شوند.")
+        await _run_all_accounts(cfg)
         return
 
     tags = list(cfg.keys())
@@ -14078,6 +14104,9 @@ async def _embed_web_panel(host: str = "127.0.0.1", port: int = 8000):
     except (Exception, SystemExit) as e:
         print(f"⚠️ [embed_panel] خطا در شروع مینی‌اپ (port {port}): "
               f"{type(e).__name__}: {e} — بقیه‌ی سیستم ادامه می‌دهد.")
+    except asyncio.CancelledError:
+        # خاموشیِ عادیِ پروسه (Render restart/sleep) — خطا نیست.
+        return
     except BaseException as e:  # noqa: BLE001 — KeyboardInterrupt و امثالش
         print(f"⚠️ [embed_panel] توقف با {type(e).__name__}.")
         raise
