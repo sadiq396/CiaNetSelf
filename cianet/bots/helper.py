@@ -356,28 +356,131 @@ class HelperBot:
         return UI.with_button_data(buttons, encoded.encode())
 
     @staticmethod
+    def _visible_len(text) -> int:
+        """طول دیده‌شونده‌ی متن (بدون تگ HTML/مارک‌داون) برای سقف کپشن."""
+        t = re.sub(r"<[^>]+>", "", str(text or ""))
+        t = t.replace("**", "").replace("`", "")
+        return len(t)
+
+    @staticmethod
+    def _short_caption(text) -> str:
+        """کپشن کوتاهِ عکس پنل وقتی متن صفحه از سقف ۱۰۲۴ کپشن رد می‌شود:
+        عنوان صفحه می‌ماند و متن کامل در پیام بعدی می‌آید؛ عکس پاک نمی‌شود."""
+        plain = re.sub(r"<[^>]+>", "", str(text or ""))
+        plain = plain.replace("**", "").replace("`", "")
+        lines = [ln.strip() for ln in plain.splitlines() if ln.strip()]
+        title = (lines[0] if lines else "پنل مدیریت CiaNet Self")[:180]
+        return f"{title}\n\nادامه در پیام بعدی 👇"
+
+    @staticmethod
     def _stamp_event(event, owner_id=None):
         """edit/respond این رویداد را طوری می‌پیچد که هر دکمه‌ی
         ارسالی/ویرایشی خودکار مهر مالک بگیرد؛ یعنی همه‌ی صفحه‌ها و
-        ابزارها و بستن پنل، بدون جا افتادن هیچ call siteای."""
+        ابزارها و بستن پنل، بدون جا افتادن هیچ call siteای.
+
+        ᵛ¹ˑ⁵ (زنده 2026-12-18): ویرایش پیام عکس‌دار پنل عکس را پاک
+        می‌کرد و صفحه‌های بلند ابزارها با «خطا در پردازش این دکمه»
+        می‌مردند (سقف کپشن ۱۰۲۴). حالا edit روی پیام عکس‌دار همان
+        عکس را دوباره می‌نشاند (file=media) تا عکس بماند؛ متن بلندتر
+        از کپشن: کپشن کوتاه + دکمه‌ها روی همان عکس و متن کامل در
+        پیام بعدی. اگر ویرایش به هر دلیل نشد، صفحه به‌صورت پیام
+        تازه فرستاده می‌شود تا هیچ دکمه‌ای بی‌اثر/خطادار دیده نشود.
+        پیام اینلاین (بدون message_id) دست‌نخورده می‌ماند — همان
+        مسیر زنده‌ی تأییدشده‌ی sadiq."""
         owner = owner_id or getattr(event, "sender_id", None)
         if not owner or getattr(event, "_cianet_owner_stamped", False):
             return event
-        for name in ("edit", "respond"):
-            orig = getattr(event, name, None)
-            if not callable(orig):
-                continue
+        orig_edit = getattr(event, "edit", None)
+        orig_respond = getattr(event, "respond", None)
 
-            def _make(orig):
-                async def _wrapped(*args, **kwargs):
-                    if kwargs.get("buttons") is not None:
-                        kwargs["buttons"] = HelperBot._own_buttons(
-                            kwargs["buttons"], owner)
-                    return await orig(*args, **kwargs)
-                return _wrapped
+        def _stamp_buttons(kwargs):
+            if kwargs.get("buttons") is not None:
+                kwargs["buttons"] = HelperBot._own_buttons(
+                    kwargs["buttons"], owner)
+            return kwargs
 
+        if callable(orig_respond):
+            async def _respond_wrapped(*args, **kwargs):
+                return await orig_respond(*args, **_stamp_buttons(kwargs))
             try:
-                setattr(event, name, _make(orig))
+                event.respond = _respond_wrapped
+            except Exception:
+                pass
+
+        if callable(orig_edit):
+            async def _edit_wrapped(*args, **kwargs):
+                kwargs = _stamp_buttons(kwargs)
+                text = args[0] if args else kwargs.get("text")
+                rest = args[1:] if args else ()
+                if kwargs.get("file") is not None or text is None:
+                    return await orig_edit(*args, **kwargs)
+                # پیام فعلی (فقط پیوی/گروه؛ اینلاین message ندارد)
+                msg = getattr(event, "_cianet_panel_message", None)
+                if msg is None and not getattr(
+                        event, "inline_message_id", None):
+                    msg = getattr(event, "message", None)
+                    if msg is None:
+                        get_msg = getattr(event, "get_message", None)
+                        if callable(get_msg):
+                            try:
+                                msg = await get_msg()
+                            except Exception:
+                                msg = None
+                    try:
+                        event._cianet_panel_message = msg
+                    except Exception:
+                        pass
+                media = None
+                if msg is not None:
+                    media = (getattr(msg, "photo", None)
+                             or getattr(msg, "media", None))
+                if not media:
+                    try:
+                        return await orig_edit(*args, **kwargs)
+                    except Exception as e:
+                        if type(e).__name__ == "MessageNotModifiedError":
+                            raise
+                        if callable(orig_respond):
+                            return await orig_respond(
+                                text, *rest,
+                                **{k: v for k, v in kwargs.items()
+                                   if k != "text"})
+                        raise
+                # پیام عکس‌دار: عکس باید بماند.
+                if HelperBot._visible_len(text) > 1000:
+                    short = HelperBot._short_caption(text)
+                    result = await orig_edit(
+                        short, file=media,
+                        buttons=kwargs.get("buttons"))
+                    if callable(orig_respond):
+                        try:
+                            await orig_respond(
+                                text,
+                                parse_mode=kwargs.get("parse_mode"))
+                        except Exception:
+                            await orig_respond(
+                                re.sub(r"<[^>]+>", "",
+                                       str(text or ""))[:4000])
+                    return result
+                try:
+                    return await orig_edit(
+                        text, *rest, file=media, **kwargs)
+                except Exception as e:
+                    if type(e).__name__ == "MessageNotModifiedError":
+                        raise
+                    # نشاندن دوباره‌ی عکس نشد: ویرایش کپشنِ تنها،
+                    # و اگر آن هم نشد پیام تازه — دکمه نباید بمیرد.
+                    try:
+                        return await orig_edit(*args, **kwargs)
+                    except Exception:
+                        if callable(orig_respond):
+                            return await orig_respond(
+                                text, *rest,
+                                **{k: v for k, v in kwargs.items()
+                                   if k != "text"})
+                        raise
+            try:
+                event.edit = _edit_wrapped
             except Exception:
                 pass
         try:
@@ -914,7 +1017,7 @@ class HelperBot:
             text = titles[key] + "\n\n" + body
             rows = []
             if key == "wheel":
-                # ᵛ¹ˑ⁴: جایزه چرخ ۱ تا ۳۰ روز اشتراک است (۳۰ روز خیلی نادر).
+                # ᵛ¹ˑ⁵: جایزه چرخ ۱ تا ۳۰ روز اشتراک است (۳۰ روز خیلی نادر).
                 text = (titles[key] + "\n\n"
                         "روزی یک بار بچرخان و ۱ تا ۳۰ روز اشتراک ببر؛ "
                         "اشتراکت همان لحظه تمدید می‌شود.\n\n" + body)
@@ -966,20 +1069,10 @@ class HelperBot:
         own = HelperBot._own_buttons(
             buttons, getattr(event, "sender_id", None))
         text = fal_text_html(fal)
-        # پیام پنل عکس دارد و edit روی آن فقط کپشن را عوض می‌کند و
-        # عکس می‌ماند؛ پس اول پیام پنل پاک و فال متنی جدا فرستاده
-        # می‌شود. اگر پاک/ارسال نشد (پنل اینلاین در گروه)، همان
-        # پیام ویرایش می‌شود تا دکمه‌ها از کار نیفتند.
-        try:
-            await event.delete()
-        except Exception:
-            pass
-        try:
-            return await event.respond(text, buttons=own,
-                                       parse_mode="html")
-        except Exception:
-            return await event.edit(text, buttons=own,
-                                    parse_mode="html")
+        # ᵛ¹ˑ⁵: عکس پنل هرگز پاک نمی‌شود (خواسته‌ی زنده‌ی کاربر)؛
+        # فال روی همان پیام ویرایش می‌شود و اگر متن از سقف کپشن رد
+        # شود، _stamp_event کپشن کوتاه + متن کامل در پیام بعدی می‌دهد.
+        return await event.edit(text, buttons=own, parse_mode="html")
 
     @staticmethod
     async def send_free_sub(event, lang: str = "fa"):
@@ -3028,7 +3121,7 @@ class HelperBot:
                         _prompt or "مقدار را بفرست:",
                         buttons=self.back_buttons("fa"))
                 elif data == "hpact:wheel":
-                    # ᵛ¹ˑ⁴: جایزه چرخ روز اشتراک است (منطق مشترک core).
+                    # ᵛ¹ˑ⁵: جایزه چرخ روز اشتراک است (منطق مشترک core).
                     from cianet.core import spin_wheel_subscription as _spin
                     _res = _spin(event.sender_id, db_path=DB_PATH)
                     _out = (_res.get("message") or _res.get("prize") or "")

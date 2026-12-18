@@ -1900,6 +1900,13 @@ class SelfBot:
                 # تنظیمات — همه با اکانت خود کاربر و همان DB مشترک.
                 await self._user_features_tick()
                 await self._parity2_tick()
+                # صف موزیک مینی‌اپ (جستجو/پیشنهاد آهنگ) — همان بک‌اند
+                # دستورها، پیشرفت MB در مینی‌اپ، تحویل به پیوی کمکی.
+                mreq = await asyncio.to_thread(
+                    _ma.claim_next_music_request, _db, self._owner_ids())
+                if mreq:
+                    await self._run_music_request(mreq)
+                    continue
                 req = await asyncio.to_thread(
                     _ma.claim_next_copy_request, _db, self._owner_ids())
                 if not req:
@@ -7291,6 +7298,80 @@ class SelfBot:
         finally:
             await _stop_prog()
 
+    async def _run_music_request(self, req):
+        """درخواست موزیک مینی‌اپ: جستجو (یوتیوب، MB واقعی) یا پیشنهاد
+        (رندوم از هر جای کانال‌ها) — تحویل به پیوی ربات کمکی."""
+        from cianet import music as _music
+        from cianet.core import DB_PATH as _db
+        from cianet import miniapp_api as _ma
+        rid = req["id"]
+        owner = req["user_id"]
+        _last = [-1]
+        async def _progress(pct, detail=""):
+            try:
+                pct = max(0, min(100, int(pct)))
+            except Exception:
+                return
+            if pct == _last[0] and pct < 100:
+                return
+            _last[0] = pct
+            try:
+                await asyncio.to_thread(
+                    _ma.update_music_progress, _db, rid, pct,
+                    detail or "")
+            except Exception:
+                pass
+        _path = None
+        try:
+            await _progress(0)
+            if req.get("kind") == "suggest":
+                _msg, _name, _dur, _ch = await asyncio.wait_for(
+                    _music.random_channel_song_ref(self.client, _progress),
+                    timeout=60)
+                await _progress(100)
+                _cap = _music.truncate_caption(f"🎵 {_name}", 200)
+                from cianet.bots.helper import HelperBot as _HB
+                sent = await _HB.deliver_via_helper(
+                    owner,
+                    file=getattr(_msg, "document", None) or _msg.media,
+                    caption=_cap)
+                if not sent:
+                    await self.client.send_file(
+                        "me",
+                        getattr(_msg, "document", None) or _msg.media,
+                        caption=_cap)
+            else:
+                _res = await asyncio.wait_for(
+                    _music.search_youtube_audio(
+                        req.get("query") or "", _progress),
+                    timeout=180)
+                _path = _res[0]
+                _name = _res[1] if len(_res) > 1 else req.get("query")
+                await _progress(100)
+                _cap = _music.truncate_caption(f"🎵 {_name}", 200)
+                from cianet.bots.helper import HelperBot as _HB
+                sent = await _HB.deliver_via_helper(
+                    owner, file=_path, caption=_cap)
+                if not sent:
+                    await self.client.send_file(
+                        "me", _path, caption=_cap)
+            await asyncio.to_thread(
+                _ma.finish_music_request, _db, rid, True,
+                f"🎵 {_name} — به پیوی ربات کمکی فرستاده شد")
+        except Exception as _e:
+            try:
+                await asyncio.to_thread(
+                    _ma.finish_music_request, _db, rid, False,
+                    f"آهنگ پیدا نشد: {str(_e)[:200] or type(_e).__name__}")
+            except Exception:
+                pass
+        finally:
+            if _path:
+                try:
+                    os.remove(_path)
+                except Exception:
+                    pass
+
     async def _handle_music_cmd(self, event, text):
         """`.جستجو آهنگ <نام>` یوتیوب صوتی و `.پیشنهاد آهنگ` رندوم
         از کانال‌های عمومی؛ هر دو در همان چت با نوار پیشرفت ۰ تا ۱۰۰."""
@@ -8566,7 +8647,7 @@ class SelfBot:
                 return
         except Exception:
             pass
-        # ᵛ¹ˑ⁴: .چرخ شانس — در گروه مثل گیف می‌چرخد (ادیت فریم‌به‌فریم
+        # ᵛ¹ˑ⁵: .چرخ شانس — در گروه مثل گیف می‌چرخد (ادیت فریم‌به‌فریم
         # روی همان پیام) و جایزه روز اشتراک است؛ همان منطق مشترک
         # مینی‌اپ (core.spin_wheel_subscription، روزی یک بار).
         if _dot_prefixed and text == "چرخ شانس" and self.enabled:
@@ -8988,7 +9069,7 @@ class SelfBot:
                     "پاسخ پشتیبانی را در مینی‌اپ (بخش تیکت‌ها) یا در ربات می‌بینی.")
                 return
 
-            # ─── کد ردیم / هدیه (ᵛ¹ˑ⁴) ────────────────────────
+            # ─── کد ردیم / هدیه (ᵛ¹ˑ⁵) ────────────────────────
             if text in ("ردیم", "کد هدیه") or text.startswith(("ردیم ", "کد هدیه ")):
                 from cianet import redeem as _rd
                 from cianet.core import DB_PATH as _rd_db

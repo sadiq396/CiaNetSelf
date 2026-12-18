@@ -2,7 +2,7 @@
 web_panel.py — CiaNet Self Mini App Backend (FastAPI)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-بک‌اند مینی‌اپ CiaNet Self ᵛ¹ˑ⁴: فقط APIهای /api/miniapp/* (ورود با
+بک‌اند مینی‌اپ CiaNet Self ᵛ¹ˑ⁵: فقط APIهای /api/miniapp/* (ورود با
 هویت تلگرام، بدون رمز) و /api/health. مدیریت کامل داخل مینی‌اپ
 (بخش ادمین) و ربات ادمین است. ریشه‌ی دامنه و مسیرهای قدیمی به
 /miniapp/ ریدایرکت می‌شوند.
@@ -368,6 +368,7 @@ _MINIAPP_SELF_CONTROL_PREFIXES = (
     "/api/miniapp/clock", "/api/miniapp/chats", "/api/miniapp/accounts",
     "/api/miniapp/format-mode", "/api/miniapp/translate-settings",
     "/api/miniapp/copy", "/api/miniapp/delete-my",
+    "/api/miniapp/music",
     "/api/miniapp/deleted-cleanup", "/api/miniapp/inactive-cleanup",
     "/api/miniapp/tracker", "/api/miniapp/self-features",
     "/api/miniapp/presence", "/api/miniapp/reply-texts",
@@ -2354,6 +2355,34 @@ async def miniapp_copy_enqueue(req: MiniappCopyRequest, request: Request):
             "note_fa": "درخواست ثبت شد؛ سلف خودت کپی را به پیوی ربات می‌فرستد."}
 
 
+class MiniappMusicRequest(BaseModel):
+    kind: str = "search"        # search | suggest
+    query: str = ""
+
+
+@app.get("/api/miniapp/music")
+async def miniapp_music_list(request: Request):
+    ctx = _miniapp_auth(request)
+    return {"ok": True, "items": _miniapp_api().list_music_requests(
+        _miniapp_db_path(), ctx["user_id"])}
+
+
+@app.post("/api/miniapp/music")
+async def miniapp_music_enqueue(req: MiniappMusicRequest,
+                                request: Request):
+    """جستجو موزیک / پیشنهاد آهنگ داخل مینی‌اپ (ᵛ¹ˑ⁵): همان بک‌اند
+    دستورهای .جستجو آهنگ و .پیشنهاد آهنگ؛ سلف خود کاربر اجرا می‌کند،
+    پیشرفت با MB همین‌جا دیده می‌شود و آهنگ به پیوی ربات کمکی می‌رود."""
+    ctx = _miniapp_auth(request)
+    try:
+        item = _miniapp_api().enqueue_music_request(
+            _miniapp_db_path(), ctx["user_id"], req.kind, req.query)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "item": item,
+            "note_fa": "درخواست ثبت شد؛ آهنگ به پیوی ربات کمکی می‌آید."}
+
+
 class MiniappDeleteMyRequest(BaseModel):
     chat_ref: str            # numeric id or @username of group/private
     count: Optional[object] = None  # None/"all" = all own; else 1..1000
@@ -3858,7 +3887,7 @@ async def miniapp_admin_update(request: Request):
         _install, _vdir, versions = _miniapp_rollback_candidates()
     except Exception:
         versions = []
-    return {"ok": True, "version": "CiaNet Self ᵛ¹ˑ⁴", "info": info,
+    return {"ok": True, "version": "CiaNet Self ᵛ¹ˑ⁵", "info": info,
             "repo": info.get("repo"), "branch": info.get("branch"),
             "update_available": info.get("update_available"),
             "error": info.get("error"),
@@ -4684,7 +4713,7 @@ async def miniapp_ticket_close(ticket_id: int, request: Request):
     return {"ok": True}
 
 
-# ─── عکس تیکت/همگانی + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ⁴) ─────────────
+# ─── عکس تیکت/همگانی + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ⁵) ─────────────
 _TICKET_PHOTO_MAX = 8 * 1024 * 1024
 
 

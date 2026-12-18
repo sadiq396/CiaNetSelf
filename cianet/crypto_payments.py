@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Crypto-only subscription payments (CiaNet Self ᵛ¹ˑ⁴).
+"""Crypto-only subscription payments (CiaNet Self ᵛ¹ˑ⁵).
 
 Pure-stdlib module operating on the shared SaaS SQLite DB.  It owns:
 
@@ -291,7 +291,7 @@ def ensure_crypto_tables(db_path):
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_crypto_inv_tx "
                 "ON crypto_invoices(tx_hash)")
-        # پیام همگانی قالب‌دار/عکس‌دار (ᵛ¹ˑ⁴): ستون‌های جدید روی DB قدیمی،
+        # پیام همگانی قالب‌دار/عکس‌دار (ᵛ¹ˑ⁵): ستون‌های جدید روی DB قدیمی،
         # idempotent — formats JSON list، photo_path مسیر نسبی زیر DATA_DIR.
         _ncols = {r[1] for r in conn.execute(
             "PRAGMA table_info(crypto_notifications)")}
@@ -1013,7 +1013,7 @@ def mark_notification_sent(db_path, notification_id):
 
 def _http_json(url, payload=None, timeout=15, opener=None):
     data = None
-    headers = {"Accept": "application/json", "User-Agent": "CiaNetSelf/1.4"}
+    headers = {"Accept": "application/json", "User-Agent": "CiaNetSelf/1.5"}
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"

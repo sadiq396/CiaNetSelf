@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Stub tests: price card candles fallback + readable Persian + ᵛ¹ˑ⁴.
+"""Stub tests: price card candles fallback + readable Persian + ᵛ¹ˑ⁵.
 
 Regression for live screenshot: USDT card had only dashed gridlines
 (no candles), cramped/reversed Persian labels, footer v1.1.
@@ -73,7 +73,7 @@ assert png2 and len(png2) > 10000
 # ── 2) footer/version source: no v1.1 anywhere in card code ──
 src = (ROOT / "cianet/core.py").read_text()
 assert "v1.1" not in src and "₁.₁" not in src
-assert core.BUILD_VERSION == "CiaNet Self ᵛ¹ˑ⁴", core.BUILD_VERSION
+assert core.BUILD_VERSION == "CiaNet Self ᵛ¹ˑ⁵", core.BUILD_VERSION
 
 # ── 3) candle fallbacks with stubbed HTTP ──
 async def fake_http(url, timeout=5):
@@ -127,7 +127,7 @@ assert asyncio.run(core.fetch_price_candles("XXXX")) == []
 print("test_price_card: PASS")
 
 
-# ── 4) ᵛ¹ˑ⁴ caption table: monospace, English digits, 24h stats ──
+# ── 4) ᵛ¹ˑ⁵ caption table: monospace, English digits, 24h stats ──
 cap = core.format_price_caption("USDT", ROWS, candles=flat)
 assert "```" not in cap and "قیمت:" in cap and "294,619 تومان" in cap, cap
 assert "تغییرات 24 ساعت" in cap and "**تتر** | USDT" in cap and "> **" not in cap, cap

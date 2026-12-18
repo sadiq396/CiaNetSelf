@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""قالب‌بندی پیام همگانی CiaNet Self ᵛ¹ˑ⁴ — منبع مشترک مینی‌اپ و ربات.
+"""قالب‌بندی پیام همگانی CiaNet Self ᵛ¹ˑ⁵ — منبع مشترک مینی‌اپ و ربات.
 
 فرمت‌ها مستقل و هم‌زمان‌اند (هر کدام روشن/خاموش جدا): quote, spoiler,
 italic, bold, underline, strikethrough, monospace. هر فرمت فعال روی کل

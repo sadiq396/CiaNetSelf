@@ -290,7 +290,7 @@ class ChatArchiveStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_chat_archive_msg"
                 " ON chat_archive_messages (owner_id, chat_id, date_ts)")
-            # ستون‌های تازه (ᵛ¹ˑ⁴): بیو، رفرنس نسبی رسانه (تا با
+            # ستون‌های تازه (ᵛ¹ˑ⁵): بیو، رفرنس نسبی رسانه (تا با
             # جابه‌جایی سرور/پوشه، مسیر مطلق کهنه رسانه را گم نکند)،
             # مدت ویس/ویدیو و هش کد کوتاه لینک. روی DB قدیمی هم
             # با ALTER اضافه می‌شوند، بدون دست‌زدن به داده‌ی موجود.
@@ -1566,7 +1566,7 @@ def build_chat_html(profile, messages, *, tz=None, reason="",
   <div class="chat-area" id="chat-area">
     {''.join(bubbles)}
   </div>
-  <div class="footer">CiaNet Self ᵛ¹ˑ⁴ — خروجی چت</div>
+  <div class="footer">CiaNet Self ᵛ¹ˑ⁵ — خروجی چت</div>
   <button type="button" class="scroll-down" id="scroll-down"
     aria-label="رفتن به پایین">{_icon("chevron-down")}</button>
   <div class="composer"><div class="composer-inner">

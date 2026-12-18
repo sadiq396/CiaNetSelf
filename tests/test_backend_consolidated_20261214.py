@@ -129,7 +129,7 @@ def test_panel_caption_html_expanded_italic():
     cap = build_panel_caption_html("Muhammad<sadiq>", 6891242026)
     assert "<i>Muhammad&lt;sadiq&gt;</i>" in cap
     assert "6891242026" in cap
-    assert "<blockquote><i>پنل مدیریت CiaNet Self ᵛ¹ˑ⁴" in cap
+    assert "<blockquote><i>پنل مدیریت CiaNet Self ᵛ¹ˑ⁵" in cap
     assert "گزینه‌های زیر را انتخاب بکن</i></blockquote>" in cap
     assert "expandable" not in cap
     helper = _src("cianet/bots/helper.py")

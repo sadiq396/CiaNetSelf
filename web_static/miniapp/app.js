@@ -1,4 +1,4 @@
-/* CiaNet Self Mini App ᵛ¹ˑ⁴ — فرانت‌اند بازنویسی‌شده از صفر (2026-12-11)
+/* CiaNet Self Mini App ᵛ¹ˑ⁵ — فرانت‌اند بازنویسی‌شده از صفر (2026-12-11)
    تک‌صفحه‌ای، بدون کتابخانه بیرونی. احراز هویت با initData تلگرام و
    هدر X-Telegram-Init-Data روی همه فراخوانی‌های /api/miniapp/*.
    هیچ داده نمونه‌ای وجود ندارد: خطای احراز هویت یعنی صفحه خطای
@@ -325,7 +325,8 @@
     calendar: ic('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
     download: ic('<path d="M12 3v12M6 11l6 6 6-6M4 21h16"/>'),
     refresh: ic('<path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/>'),
-    lock: ic('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>')
+    lock: ic('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
+    music: ic('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>')
   };
 
   var state = {
@@ -1156,6 +1157,7 @@
       row(ICON.shield, 'red', 'نوع اتصال رسمی/غیررسمی', 'API رسمی یا غیررسمی تلگرام', 'connectionMode') +
       row(ICON.chat, '', 'ویس به متن و متن به ویس', 'تبدیل پیام صوتی و ساخت ویس', 'voice') +
       row(ICON.download, 'blue', 'دانلودر', 'اینستاگرام، یوتیوب و تیک‌تاک', 'downloader') +
+      row(ICON.music, 'green', 'آهنگ', 'جستجو موزیک و پیشنهاد آهنگ', 'music') +
       row(ICON.chat, 'green', 'پاسخ خودکار ساده', 'کلمه ← پاسخ، بدون هوش مصنوعی', 'autoReply') +
       row(ICON.users, '', 'مدیریت گروه و ضداسپم', 'ضداسپم، ضدلینک، اخطار و سکوت', 'groupManage') +
       row(ICON.send, '', 'فوروارد خودکار', 'از یک چت به چت دیگر', 'autoForward') +
@@ -1182,6 +1184,84 @@
       row(ICON.chart, '', 'وضعیت سلف', 'همه تنظیمات فعلی در یک نگاه', 'selfStatus') +
       row(ICON.ticket, 'blue', 'ارتباط با پشتیبانی', 'تیکت با عکس و پیگیری', 'tickets');
     wireBack(); wireRows();
+  };
+
+  /* ── آهنگ: جستجو موزیک + پیشنهاد آهنگ (ᵛ¹ˑ⁵) ──
+     همان بک‌اند دستورهای .جستجو آهنگ و .پیشنهاد آهنگ؛ پیشرفت با
+     MB واقعی همین‌جا دیده می‌شود و فایل به پیوی ربات کمکی می‌رود. */
+  PAGES.music = function () {
+    var timer = null;
+    function bar(pct) {
+      pct = Math.max(0, Math.min(100, Number(pct) || 0));
+      var full = Math.round(pct / 10);
+      var segs = '';
+      for (var i = 0; i < 10; i++) segs += i < full ? '▰' : '▱';
+      return '<div dir="ltr" style="letter-spacing:2px">' + segs +
+        ' ' + pct + '%</div>' +
+        '<div style="height:8px;border-radius:99px;background:rgba(127,127,127,.25);overflow:hidden;margin-top:6px">' +
+        '<div style="height:100%;width:' + pct + '%;border-radius:99px;background:linear-gradient(90deg,#22c55e,#4ade80);transition:width .4s"></div></div>';
+    }
+    function itemHtml(it) {
+      if (!it) return '';
+      var title = it.kind === 'suggest' ? 'پیشنهاد آهنگ'
+        : 'جستجو: ' + (it.query || '');
+      var st = { pending: 'در صف…', running: 'در حال دانلود…',
+        done: 'تمام شد ✅', failed: 'ناموفق ❌' }[it.status] || it.status;
+      return '<div class="card"><b>🎵 ' + esc(title) + '</b>' +
+        '<p class="muted">' + esc(st) +
+        (it.detail ? ' · <span dir="ltr">' + esc(it.detail) + '</span>' : '') +
+        '</p>' + bar(it.progress) +
+        (it.result ? '<p class="muted">' + esc(it.result) + '</p>' : '') +
+        '</div>';
+    }
+    function render(items) {
+      var active = (items || []).filter(function (it) {
+        return it.status === 'pending' || it.status === 'running';
+      })[0];
+      view.innerHTML = head('آهنگ') +
+        '<div class="card"><h2>🎵 جستجو موزیک</h2>' +
+        '<p class="muted">اسم آهنگ را بنویس؛ صوتی از یوتیوب دانلود می‌شود و به پیوی ربات کمکی می‌آید.</p>' +
+        '<div class="flex search"><input class="input" id="muQ" placeholder="اسم آهنگ… مثلا دلبر">' +
+        '<button class="btn primary" type="button" id="muGo"' +
+        (active ? ' disabled' : '') + '>جستجو</button></div></div>' +
+        '<div class="card"><h2>🎧 پیشنهاد آهنگ</h2>' +
+        '<p class="muted">آهنگ رندوم بالای 3 دقیقه، هر بار از هر جای کانال‌های عمومی.</p>' +
+        '<button class="btn primary block" type="button" id="muSuggest"' +
+        (active ? ' disabled' : '') + '>پیشنهاد آهنگ</button></div>' +
+        '<div id="muList">' + (items || []).map(itemHtml).join('') + '</div>' +
+        '<p class="muted center">دستور در هر چت: ' +
+        '<span class="cmd" data-copy=".جستجو آهنگ">.جستجو آهنگ</span> · ' +
+        '<span class="cmd" data-copy=".پیشنهاد آهنگ">.پیشنهاد آهنگ</span></p>' +
+        providerFooter();
+      wireBack(); wireCopy();
+      $('muGo').addEventListener('click', function () {
+        var q = ($('muQ').value || '').trim();
+        if (!q) { toast('اسم آهنگ را بنویس'); return; }
+        send('search', q);
+      });
+      $('muSuggest').addEventListener('click', function () {
+        send('suggest', '');
+      });
+      if (timer) clearTimeout(timer);
+      if (active && state.page === 'music') {
+        timer = setTimeout(load, 1500);
+      }
+    }
+    function send(kind, query) {
+      api('/api/miniapp/music', { method: 'POST',
+        body: { kind: kind, query: query } }).then(function () {
+        toast('درخواست ثبت شد 🎵'); load();
+      }).catch(function (e) { toast((e && e.message) || 'خطا'); });
+    }
+    function load() {
+      if (state.page !== 'music') return;
+      apiSoft('/api/miniapp/music', { items: [] }).then(function (j) {
+        if (state.page !== 'music') return;
+        render((j && j.items) || []);
+      }).catch(function () { render([]); });
+    }
+    render([]);
+    load();
   };
 
   /* ── فال حافظ: عکس کارت + شعر + خلاصه ── */
@@ -4509,7 +4589,7 @@
       (!me.self_logged_in
         ? '<button class="btn primary block" type="button" data-activate>فعال‌سازی در ربات اصلی</button>'
         : '') +
-      '<p class="muted center">CiaNet Self ᵛ¹ˑ⁴ — مینی‌اپ شیشه‌ای</p>' + providerFooter();
+      '<p class="muted center">CiaNet Self ᵛ¹ˑ⁵ — مینی‌اپ شیشه‌ای</p>' + providerFooter();
     wireBack(); wireRows(); wireActivate(); wireCopy();
     var pfBio = $('pfBio');
     if (pfBio) pfBio.addEventListener('input', function () {
@@ -5928,8 +6008,8 @@
         statusCls = 'green';
       }
       view.innerHTML = head('آپدیت و ورژن') +
-        '<div class="card"><b>' + esc(enDigits(j.version || 'CiaNet Self ᵛ¹ˑ⁴')) + '</b>' +
-        '<div class="kv"><span>نسخه فعلی</span><b dir="ltr">ᵛ¹ˑ⁴</b></div>' +
+        '<div class="card"><b>' + esc(enDigits(j.version || 'CiaNet Self ᵛ¹ˑ⁵')) + '</b>' +
+        '<div class="kv"><span>نسخه فعلی</span><b dir="ltr">ᵛ¹ˑ⁵</b></div>' +
         '<div class="kv"><span>منبع آپدیت</span><b dir="ltr">GitHub — sadiq396/CiaNetSelf</b></div>' +
         '<div class="kv"><span>شاخه</span><b dir="ltr">main</b></div>' +
         (info.local_commit

@@ -998,6 +998,136 @@ def finish_copy_request(db_path, request_id, ok, result=""):
              int(request_id)))
 
 
+# ─── Music queue (Mini App جستجو موزیک / پیشنهاد آهنگ, ᵛ¹ˑ⁵) ───
+# Same pattern as copy/delete queues: Mini App enqueues, the user's
+# own selfbot executes with the SAME backend as .جستجو آهنگ /
+# .پیشنهاد آهنگ (cianet.music: fast YouTube audio with real MB
+# progress; random >=3min song from the public channels, random
+# from anywhere in their history), progress (pct + MB detail) is
+# written back here for the Mini App bar, and the audio is delivered
+# to the helper-bot PV (never the main bot).
+
+def ensure_music_tables(db_path):
+    with _connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS music_requests ("
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "  user_id INTEGER NOT NULL,"
+            "  kind TEXT NOT NULL,"          # 'search' | 'suggest'
+            "  query TEXT,"
+            "  status TEXT NOT NULL DEFAULT 'pending',"
+            "  progress INTEGER NOT NULL DEFAULT 0,"
+            "  detail TEXT,"
+            "  result TEXT,"
+            "  created_at TEXT,"
+            "  updated_at TEXT"
+            ")"
+        )
+
+
+def _music_row(row):
+    return {
+        "id": row["id"], "user_id": row["user_id"], "kind": row["kind"],
+        "query": row["query"], "status": row["status"],
+        "progress": row["progress"], "detail": row["detail"],
+        "result": row["result"], "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def enqueue_music_request(db_path, user_id, kind, query=""):
+    kind = str(kind or "").strip().lower()
+    if kind not in ("search", "suggest"):
+        raise ValueError("نوع درخواست آهنگ نامعتبر است")
+    query = str(query or "").strip()[:200]
+    if kind == "search" and not query:
+        raise ValueError("اسم آهنگ را بنویس")
+    ensure_music_tables(db_path)
+    with _connect(db_path) as conn:
+        # One active request per user: a second tap returns the
+        # running one instead of stacking downloads on a weak server.
+        row = conn.execute(
+            "SELECT * FROM music_requests WHERE user_id = ? AND"
+            " status IN ('pending', 'running')"
+            " ORDER BY id DESC LIMIT 1", (int(user_id),)).fetchone()
+        if row is not None:
+            return _music_row(row)
+        cur = conn.execute(
+            "INSERT INTO music_requests (user_id, kind, query, status,"
+            " created_at, updated_at) VALUES (?, ?, ?, 'pending',"
+            " datetime('now'), datetime('now'))",
+            (int(user_id), kind, query))
+        row = conn.execute(
+            "SELECT * FROM music_requests WHERE id = ?",
+            (cur.lastrowid,)).fetchone()
+    return _music_row(row)
+
+
+def list_music_requests(db_path, user_id, limit=10):
+    ensure_music_tables(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM music_requests WHERE user_id = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (int(user_id), max(1, min(int(limit), 50)))).fetchall()
+    return [_music_row(r) for r in rows]
+
+
+def claim_next_music_request(db_path, user_ids):
+    ids = [int(u) for u in (user_ids or []) if u]
+    if not ids:
+        return None
+    ensure_music_tables(db_path)
+    marks = ",".join("?" * len(ids))
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT * FROM music_requests WHERE user_id IN (%s) AND"
+                " (status = 'pending' OR (status = 'running' AND"
+                "  updated_at < datetime('now', '-10 minutes')))"
+                " ORDER BY id ASC LIMIT 1" % marks, ids).fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            conn.execute(
+                "UPDATE music_requests SET status = 'running',"
+                " progress = 0, detail = NULL,"
+                " updated_at = datetime('now') WHERE id = ?",
+                (row["id"],))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    claimed = _music_row(row)
+    claimed["status"] = "running"
+    claimed["progress"] = 0
+    return claimed
+
+
+def update_music_progress(db_path, request_id, progress, detail=""):
+    ensure_music_tables(db_path)
+    try:
+        pct = max(0, min(100, int(progress)))
+    except (TypeError, ValueError):
+        pct = 0
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE music_requests SET progress = ?, detail = ?,"
+            " updated_at = datetime('now') WHERE id = ?",
+            (pct, str(detail or "")[:120], int(request_id)))
+
+
+def finish_music_request(db_path, request_id, ok, result=""):
+    ensure_music_tables(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE music_requests SET status = ?, result = ?,"
+            " progress = ?, updated_at = datetime('now') WHERE id = ?",
+            ("done" if ok else "failed", str(result or "")[:500],
+             100 if ok else 0, int(request_id)))
+
+
 # ─── Delete-my-messages queue (Mini App / panel section) ─────────────
 # Same pattern as the copy queue: the Mini App / helper panel cannot
 # use the user's selfbot client, so the request is queued in the
@@ -3568,7 +3698,7 @@ def fetch_ip_info(ip=None):
                 "https://nominatim.openstreetmap.org/reverse?format=jsonv2"
                 f"&lat={info['lat']}&lon={info['lon']}&zoom=14"
                 "&accept-language=fa",
-                headers={"User-Agent": "CiaNetSelf/1.4 (miniapp ip-info)"})
+                headers={"User-Agent": "CiaNetSelf/1.5 (miniapp ip-info)"})
             with urllib.request.urlopen(_req, timeout=5) as _resp:
                 d = json.loads(_resp.read().decode("utf-8"))
             a = (d or {}).get("address") or {}
