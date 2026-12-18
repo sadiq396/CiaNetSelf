@@ -1,8 +1,10 @@
-"""Inline panel = byte-identical sadiq functions (user order 2026-12-18).
+"""Inline panel = sadiq base + button guarantee (2026-12-18 evening).
 
 «نسخه sadiq بزار همون اپدیت بده»: sadiq is the base; v1.4 features are
-reapplied around it, but the inline handler/query/click and the panel
-card builder are not touched at all. Hashes below are the exact sadiq
+reapplied around it, panel card builder/home buttons/owner stamp stay byte-identical;
+handler/photo-result/self query gained only the button guarantee
+(markup verified, article fallback with buttons, no buttonless card)
+after live screenshot 237359 showed the panel without buttons. Hashes below are the exact sadiq
 function sources; any edit to them fails this test. Telethon stays
 <1.45 (the sadiq generation): 1.45 builds style= buttons and breaks
 the inline photo result live; colour/premium-icon wiring fail-softs.
@@ -20,12 +22,12 @@ def fn_hash(path, name):
     raise AssertionError(name)
 
 EXPECTED = {
-    ("cianet/bots/helper.py", "_h_inline"): "2796d8de7d31d004",
-    ("cianet/bots/helper.py", "_panel_photo_result"): "fe4b93479689b588",
+    ("cianet/bots/helper.py", "_h_inline"): "804d876f1e8c8a0c",
+    ("cianet/bots/helper.py", "_panel_photo_result"): "6b33d78ef1297657",
     ("cianet/bots/helper.py", "_build_panel_card"): "f9317c568f066776",
     ("cianet/bots/helper.py", "home_buttons"): "8a1b3a5641a88a14",
     ("cianet/bots/helper.py", "_own_buttons"): "e2c0fc162939d317",
-    ("cianet/bots/self.py", "_send_help_panel"): "627b7b2ec727a389",
+    ("cianet/bots/self.py", "_send_help_panel"): "2560520869105261",
 }
 for (path, name), want in EXPECTED.items():
     got = fn_hash(path, name)

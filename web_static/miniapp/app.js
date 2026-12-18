@@ -1176,7 +1176,6 @@
       row(ICON.chart, 'gold', 'آمار و تگ', 'آمار استفاده و تگ کاربران', 'statsTags') +
       row(ICON.user, 'blue', 'کارت اطلاعات کاربر', 'پروفایل با آیدی عددی', 'profileCard') +
       row(ICON.refresh, '', 'تبدیل عکس', 'دایره، استیکر و گیف با ریپلای', 'convertPhoto') +
-      row(ICON.star, 'gold', 'آهنگ', 'جستجوی آهنگ و پیشنهاد آهنگ', 'music') +
       row(ICON.refresh, '', 'تبچی', 'ارسال تکراری کنترل‌شده با محدودیت', 'tabchi') +
       row(ICON.star, 'gold', 'بازی‌ها', 'تاس، دارت، بسکتبال، فوتبال و اسلات تضمینی', 'games') +
       row(ICON.send, 'blue', 'ارسال دسته‌جمعی', 'فوروارد به همه پیوی‌ها یا گروه‌های خودت', 'userBroadcast') +
@@ -3532,7 +3531,6 @@
     });
   };
 
-  /* ── چرخ شانس ᵛ¹ˑ⁴: چرخ چرخان، جایزه ۱ تا ۳۰ روز اشتراک ── */
   PAGES.wheelXp = function () {
     loading();
     Promise.all([
@@ -3540,45 +3538,17 @@
       apiSoft('/api/miniapp/p2/xp', {}),
       apiSoft('/api/miniapp/p2/leaderboard', { board: [] })
     ]).then(function (res) {
-      var wheel = res[0] || {}, xp = res[1] || {},
-        board = arr(res[2], ['board', 'items']);
-      var prizes = arr(wheel, ['prizes']);
-      if (!prizes.length) {
-        prizes = [1, 2, 3, 5, 7, 10, 15, 30].map(function (d) {
-          return { days: d };
-        });
-      }
-      var seg = 360 / prizes.length;
-      var colors = ['#2b2f36', '#1d2126', '#33302a', '#20262b',
-        '#2e2a33', '#1f2a24', '#33272e', '#8a6d1f'];
-      var grad = prizes.map(function (pz, i) {
-        return colors[i % colors.length] + ' ' + (i * seg) + 'deg ' +
-          ((i + 1) * seg) + 'deg';
-      }).join(',');
-      var labels = prizes.map(function (pz, i) {
-        var a = i * seg + seg / 2;
-        return '<span class="wheel-label" style="transform:rotate(' + a +
-          'deg) translateY(-92px)">' + faNum(pz.days, 0) + ' روز</span>';
-      }).join('');
-      view.innerHTML = head('چرخ شانس') +
-        '<div class="card center wheel-card">' +
-        '<div class="wheel-wrap"><div class="wheel-pointer"></div>' +
-        '<div class="wheel" id="wheelDisc" style="background:conic-gradient(' +
-        grad + ')">' + labels +
-        '<span class="wheel-hub">🎡</span></div></div>' +
-        '<b id="wheelMsg">' +
-        (wheel.spun_today
-          ? 'امروز چرخاندی؛ جایزه‌ات: ' + esc(wheel.today_prize || '')
-          : 'روزی یک بار بچرخان و ۱ تا ۳۰ روز اشتراک ببر') +
-        '</b><p class="muted">بیشتر وقت‌ها ۱ تا ۳ روز می‌بری؛ ' +
-        '۳۰ روز خیلی خیلی نادر است. اشتراک همان لحظه تمدید می‌شود.</p>' +
-        '<button class="btn primary block" type="button" id="whSpin"' +
-        (wheel.spun_today ? ' disabled' : '') + '>🎡 چرخاندن چرخ شانس</button></div>' +
+      var wheel = res[0] || {}, xp = res[1] || {}, board = arr(res[2], ['board', 'items']);
+      view.innerHTML = head('چرخ شانس و امتیاز') +
         '<div class="stat-grid">' +
         '<div class="stat"><b>' + faNum(xp.xp, 0) + '</b><small>امتیاز XP</small></div>' +
         '<div class="stat"><b>' + faNum(xp.level, 0) + '</b><small>سطح</small></div>' +
-        '<div class="stat"><b>' + (xp.rank ? faNum(xp.rank, 0) : '—') +
-        '</b><small>رتبه</small></div></div>' +
+        '<div class="stat"><b>' + (xp.rank ? faNum(xp.rank, 0) : '—') + '</b><small>رتبه</small></div></div>' +
+        '<div class="card center"><b>' +
+        (wheel.spun_today ? 'امروز چرخاندی؛ فردا دوباره بیا' : 'جایزه روزانه‌ات آماده است') +
+        '</b></div>' +
+        '<button class="btn primary block" type="button" id="whSpin"' +
+        (wheel.spun_today ? ' disabled' : '') + '>چرخاندن چرخ شانس</button>' +
         '<h2 class="sec">جدول امتیاز</h2>' +
         listCards(board, function (it) {
           return '<div class="kv"><span>' + faNum(it.rank, 0) + '. کاربر ' +
@@ -3586,42 +3556,8 @@
             faNum(it.xp, 0) + ' XP · سطح ' + faNum(it.level, 0) + '</b></div>';
         }, 'هنوز کسی امتیاز نگرفته.') + cmdHint('.چرخ شانس');
       wireBack(); wireCopy();
-      var disc = $('wheelDisc'), spinning = false;
       $('whSpin').addEventListener('click', function () {
-        if (spinning) return;
-        spinning = true;
-        this.disabled = true;
-        $('wheelMsg').textContent = 'چرخ می‌چرخد… 🍀';
-        disc.classList.add('wheel-spinning');
-        api('/api/miniapp/p2/wheel/spin', { method: 'POST', body: {} })
-          .then(function (j) {
-            var idx = 0;
-            prizes.forEach(function (pz, i) {
-              if (Number(pz.days) === Number(j.days)) idx = i;
-            });
-            /* اشاره‌گر بالا (۰ درجه) روی مرکز قطاع جایزه بایستد */
-            var target = 360 * 6 - (idx * seg + seg / 2);
-            disc.classList.remove('wheel-spinning');
-            disc.style.transform = 'rotate(' + target + 'deg)';
-            setTimeout(function () {
-              spinning = false;
-              $('wheelMsg').innerHTML = '🎉 <b>' + faNum(j.days, 0) +
-                ' روز اشتراک بردی!</b>' +
-                (j.expire_date
-                  ? '<br><small class="muted">اشتراکت تا ' +
-                    esc(j.expire_date) + ' فعال است.</small>' : '');
-              toast(j.message || 'جایزه اشتراک فعال شد');
-              if (window.Telegram && Telegram.WebApp &&
-                  Telegram.WebApp.HapticFeedback) {
-                Telegram.WebApp.HapticFeedback.notificationOccurred('success');
-              }
-            }, 3800);
-          }).catch(function (e) {
-            spinning = false;
-            disc.classList.remove('wheel-spinning');
-            $('wheelMsg').textContent = e.message;
-            toast(e.message);
-          });
+        postForm('/api/miniapp/p2/wheel/spin', {}, 'چرخ چرخید', function () { PAGES.wheelXp(); });
       });
     });
   };
@@ -3878,18 +3814,6 @@
     wireBack(); wireCopy();
   };
 
-  PAGES.music = function () {
-    view.innerHTML = head('آهنگ') +
-      '<p class="muted">در هر چت دستور را بفرست؛ آهنگ صوتی در همان چت با نوار پیشرفت می‌آید.</p>' +
-      [['.جستجو آهنگ دلبر', 'جستجوی آهنگ از یوتیوب (صوتی)'],
-       ['.پیشنهاد آهنگ', 'آهنگ رندوم بالای 3 دقیقه از کانال‌های عمومی']].map(function (c) {
-        return '<div class="card flex" style="align-items:center"><span style="flex:1"><b>' +
-          esc(c[1]) + '</b></span><span class="cmd" data-copy="' + esc(c[0]) + '">' +
-          esc(c[0]) + '</span></div>';
-      }).join('');
-    wireBack(); wireCopy();
-  };
-
   PAGES.tabchi = function () {
     loading();
     apiSoft('/api/miniapp/tabchi', { enabled: false, interval: 5 }).then(function (j) {
@@ -3984,42 +3908,15 @@
     Promise.all([
       apiSoft('/api/miniapp/wallet', { balance: 0, transactions: [] }),
       apiSoft('/api/miniapp/plans', { plans: [], wallets: [] }),
-      apiSoft('/api/miniapp/orders', { orders: [] }),
-      apiSoft('/api/miniapp/p2/wallet/items', { items: [] })
+      apiSoft('/api/miniapp/orders', { orders: [] })
     ]).then(function (res) {
       var w = res[0] || {}, p = res[1] || {};
       var plans = arr(p, ['plans', 'items']);
-      var allWItems = arr(res[3] || {}, ['items']);
-      var wItems = allWItems.filter(function (it) { return it.kind !== 'license'; });
-      var licItems = allWItems.filter(function (it) { return it.kind === 'license'; });
-      var wBuyCard = function (it) {
-        var afford = it.can_afford !== false;
-        return '<div class="card flex wallet-buy-card" style="align-items:center">' +
-          '<span class="tile ' + (it.kind === 'agency' ? 'gold' : 'green') + '">' +
-          (it.kind === 'agency' ? ICON.users : it.kind === 'license' ? ICON.lock : ICON.wallet) + '</span>' +
-          '<span style="flex:1"><b>' + esc(it.label_fa || it.plan || 'خرید') +
-          '</b><br><small class="muted">' + faNum(it.price_toman, 0) + ' تومان' +
-          (it.duration_days ? ' • ' + faNum(it.duration_days, 0) + ' روز' : '') +
-          (it.kind === 'license' ? ' • یک‌بارمصرف' : '') +
-          (afford ? '' : ' • موجودی کافی نیست') + '</small></span>' +
-          '<button class="btn ' + (afford ? 'green' : 'ghost') +
-          ' small" type="button" data-wbuy="' + esc(it.key) +
-          '" data-wlabel="' + esc(it.label_fa || it.plan || '') +
-          '" data-wprice="' + esc(it.price_toman) + '">خرید با کیف پول</button></div>';
-      };
       var txs = arr(w, ['transactions', 'items']);
       view.innerHTML = head('موجودی من') +
         '<div class="card center"><div class="muted">موجودی کیف پول</div>' +
         '<div style="font-size:30px;font-weight:900;color:var(--gold)">' +
         faNum(w.balance != null ? w.balance : (state.me || {}).wallet_balance, 0) + '</div></div>' +
-        '<h2 class="sec">خرید با موجودی کیف پول</h2>' +
-        (wItems.length ? wItems.map(wBuyCard).join('')
-          : '<div class="empty">آیتمی برای خرید با کیف پول نیست.</div>') +
-        '<h2 class="sec">خرید کد لایسنس</h2>' +
-        '<p class="muted">کد لایسنس همان لحظه‌ی پرداخت خودکار ساخته می‌شود؛ ' +
-        'یک‌بارمصرف است و با «فعال‌سازی با لایسنس» فعال می‌شود — برای خودت یا هر کس دیگری.</p>' +
-        (licItems.length ? licItems.map(wBuyCard).join('')
-          : '<div class="empty">پلنی برای خرید کد لایسنس نیست.</div>') +
         '<h2 class="sec">خرید اشتراک با تتر</h2>' +
         (plans.length ? plans.map(function (pl) {
           return '<div class="card flex" style="align-items:center"><span style="flex:1"><b>' +
@@ -4071,37 +3968,6 @@
         var code = $('rdCode').value.trim();
         if (!code) { toast('کد را وارد کن'); return; }
         postForm('/api/miniapp/redeem', { code: code }, 'کد فعال شد و اشتراک آمد');
-      });
-      Array.prototype.forEach.call(view.querySelectorAll('[data-wbuy]'), function (b) {
-        b.addEventListener('click', function () {
-          askConfirm('خرید با کیف پول',
-            '«' + b.dataset.wlabel + '» با ' + faNum(b.dataset.wprice, 0) +
-            ' تومان از موجودی کیف پولت خریده شود؟', function () {
-              api('/api/miniapp/p2/wallet/purchase',
-                { method: 'POST', body: { item: b.dataset.wbuy } })
-                .then(function (j) {
-                  view.innerHTML = head('خرید انجام شد') +
-                    '<div class="card center wallet-done"><b>' +
-                    esc(j.message || 'خرید انجام شد.') + '</b>' +
-                    (j.agency_code
-                      ? '<p>کد نمایندگی تو:</p><p><span class="cmd" data-copy="' +
-                        esc(j.agency_code) + '" dir="ltr">' + esc(j.agency_code) +
-                        '</span></p><p class="muted">برای کپی روی کد بزن؛ ' +
-                        'کد در پیوی ربات هم فرستاده شد.</p>' : '') +
-                    (j.license_code
-                      ? '<p>کد لایسنس تو:</p><p><span class="cmd" data-copy="' +
-                        esc(j.license_code) + '" dir="ltr">' + esc(j.license_code) +
-                        '</span></p><p class="muted">برای کپی روی کد بزن؛ ' +
-                        'کد در پیوی ربات هم فرستاده شد و با «فعال‌سازی با لایسنس» فعال می‌شود.</p>' : '') +
-                    '<p class="muted">مبلغ: ' + faNum(j.amount, 0) +
-                    ' تومان • موجودی جدید: ' + faNum(j.balance, 0) + ' تومان</p>' +
-                    '<button class="btn primary block" type="button" id="wbBack">' +
-                    'برگرد به کیف پول</button></div>';
-                  wireBack(); wireCopy();
-                  $('wbBack').addEventListener('click', function () { PAGES.wallet(); });
-                }).catch(function (e) { toast(e.message); });
-            }, 'خرید', 'لغو');
-        });
       });
       Array.prototype.forEach.call(view.querySelectorAll('[data-buy]'), function (b) {
         b.addEventListener('click', function () {
@@ -4209,110 +4075,87 @@
   }
   PAGES.notifications = function () {
     loading();
-    /* اول اعلان‌های منقضی خودکار حذف شوند (پیش‌فرض ۲ روز؛ همگانی با
-       مدت ادمین)، بعد لیست خوانده شود. دیده‌شده‌ها دیگر نشان داده
-       نمی‌شوند. */
-    api('/api/miniapp/p2/notifications/cleanup',
-      { method: 'POST', body: {} }).catch(function () { return {}; })
-      .then(function (clean) {
-        var expiresMap = (clean && clean.broadcast_expires_at) || {};
-        return apiSoft('/api/miniapp/notifications',
-          { items: [], unread: 0 }).then(function (j) {
-          var items = arr(j, ['items', 'notifications', 'codes'])
-            .filter(function (n) { return n.read !== true; });
-          function keyOf(n) {
-            return n.key || ((n.kind || 'n') + ':' + (n.id || n.code || ''));
-          }
-          function iconOf(n) {
-            if (n.kind === 'broadcast') return ICON.send;
-            if (n.kind === 'redeem') return ICON.gift;
-            if (n.kind === 'ticket_reply') return ICON.ticket;
-            if (n.kind === 'wallet') return ICON.wallet;
-            if (n.kind === 'subscription') return ICON.calendar;
-            return ICON.bell;
-          }
-          view.innerHTML = head('اعلان‌ها') +
-            (items.length
-              ? '<p class="notif-hint">برای انتخاب و حذف، روی اعلان نگه دار؛ ' +
-                'اعلان دیده‌شده دیگر نشان داده نمی‌شود و بعد از ۲ روز ' +
-                'خودکار حذف می‌شود.</p>' + selBarHtml() +
-                items.map(function (n) {
-                  var isTicket = n.kind === 'ticket_reply' && n.ticket_id;
-                  var isBroadcast = n.kind === 'broadcast';
-                  var title = n.title ||
-                    (isBroadcast ? 'پیام همگانی'
-                      : (n.kind === 'redeem' ? 'کد هدیه' : 'اعلان'));
-                  var body = n.text || n.message ||
-                    (n.duration_days
-                      ? 'اشتراک ' + faNum(n.duration_days, 0) + ' روزه' : '');
-                  var expires = isBroadcast ? expiresMap[String(n.id)] : null;
-                  return '<div class="card notif-card unread' +
-                    (isTicket ? ' tappable' : '') +
-                    '" data-key="' + esc(keyOf(n)) + '"' +
-                    (isTicket ? ' data-ticket="' + esc(n.ticket_id) + '"' : '') + '>' +
-                    '<div class="notif-top"><input class="sel-check" type="checkbox" aria-label="انتخاب اعلان">' +
-                    '<span class="notif-ico">' + iconOf(n) + '</span><b>' +
-                    '<span class="notif-dot" aria-label="ناخوانده"></span>' +
-                    esc(title) + '</b></div>' +
-                    (n.has_photo || n.photo_url
-                      ? authPhotoHtml(n.photo_url, 'notif-photo') : '') +
-                    (n.code ? '<p><span class="cmd" data-copy="' + esc(n.code) + '">' +
-                      esc(n.code) + '</span></p>' : '') +
-                    (body
-                      ? (isBroadcast || (n.formats && n.formats.length)
-                          ? fmtHtml(body, n.formats)
-                          : '<p class="muted">' + textHtml(body) + '</p>')
-                      : '') +
-                    (n.created_at
-                      ? '<p class="muted notif-date" dir="ltr">' +
-                        esc(fmtDateEn(n.created_at)) + '</p>' : '') +
-                    (expires
-                      ? '<p class="muted notif-expiry">⏳ تا ' +
-                        esc(fmtDateEn(expires)) + ' می‌ماند، بعد خودکار حذف می‌شود</p>'
-                      : '') +
-                    (n.code && n.can_redeem !== false
-                      ? '<button class="btn green small" type="button" data-redeem="' +
-                        esc(n.code) + '">فعال کن</button>'
-                      : (n.used_recently
-                        ? '<span class="pill green">استفاده شد ✓</span>' : '')) +
-                    (isTicket ? '<p class="muted">برای پاسخ، روی اعلان بزن ‹</p>' : '') +
-                    '</div>';
-                }).join('')
-              : '<div class="empty">اعلان تازه‌ای نیست.</div>');
-          wireBack(); wireCopy(); wireAuthPhotos(view); wireSpoilers(view);
-          Array.prototype.forEach.call(view.querySelectorAll('[data-ticket]'), function (c) {
-            c.addEventListener('click', function (e) {
-              if (e.target.closest('[data-copy],.fmt-spoiler,input')) return;
-              state.ticketId = c.dataset.ticket;
-              sub('ticketDetail');
-            });
-          });
-          var _bar = view.querySelector('.sel-bar');
-          if (_bar) wireLongPressSelect(view, '.notif-card', _bar, function (sel) {
-            askConfirm('مطمئنی؟', faNum(sel.length, 0) + ' اعلان حذف شود؟', function () {
-              api('/api/miniapp/notifications/delete',
-                { method: 'POST', body: { keys: sel.map(function (c) { return c.dataset.key; }) } })
-                .then(function () { toast('اعلان‌ها حذف شد'); PAGES.notifications(); })
-                .catch(function (err) { toast(err.message); });
-            }, 'تأیید', 'لغو');
-          });
-          Array.prototype.forEach.call(view.querySelectorAll('[data-redeem]'), function (b) {
-            b.addEventListener('click', function () {
-              postForm('/api/miniapp/redeem', { code: b.dataset.redeem },
-                'کد فعال شد و اشتراک آمد', function () { PAGES.notifications(); });
-            });
-          });
-          /* دیده‌شدن: همین اعلان‌ها خوانده+حذف از لیست می‌شوند؛ دفعه
-             بعد دیگر نشان داده نمی‌شوند و نشان زنگوله پاک می‌شود. */
-          if (items.length) {
-            api('/api/miniapp/p2/notifications/seen',
-              { method: 'POST', body: { keys: items.map(keyOf) } })
-              .then(function () { paintBell(0); }).catch(function () {});
-          } else {
-            paintBell(0);
-          }
+    apiSoft('/api/miniapp/notifications', { items: [], unread: 0 }).then(function (j) {
+      var items = arr(j, ['items', 'notifications', 'codes']);
+      function keyOf(n) {
+        return n.key || ((n.kind || 'n') + ':' + (n.id || n.code || ''));
+      }
+      view.innerHTML = head('اعلان‌ها') +
+        (items.length
+          ? '<p class="notif-hint">برای انتخاب و حذف، روی اعلان نگه دار</p>' + selBarHtml() +
+            items.map(function (n) {
+              var isTicket = n.kind === 'ticket_reply' && n.ticket_id;
+              var isBroadcast = n.kind === 'broadcast';
+              var unread = n.read !== true;
+              var title = n.title ||
+                (isBroadcast ? 'پیام همگانی'
+                  : (n.kind === 'redeem' ? 'کد هدیه' : 'اعلان'));
+              var body = n.text || n.message ||
+                (n.duration_days
+                  ? 'اشتراک ' + faNum(n.duration_days, 0) + ' روزه' : '');
+              return '<div class="card notif-card' +
+                (isTicket ? ' tappable' : '') +
+                (unread ? ' unread' : ' read') + '"' +
+                '" data-key="' + esc(keyOf(n)) + '"' +
+                (isTicket ? ' data-ticket="' + esc(n.ticket_id) + '"' : '') + '>' +
+                '<div class="notif-top"><input class="sel-check" type="checkbox" aria-label="انتخاب اعلان"><b>' +
+                (unread ? '<span class="notif-dot" aria-label="ناخوانده"></span>' : '') +
+                esc(title) + '</b></div>' +
+                (n.has_photo || n.photo_url
+                  ? authPhotoHtml(n.photo_url, 'notif-photo') : '') +
+                (n.code ? '<p><span class="cmd" data-copy="' + esc(n.code) + '">' +
+                  esc(n.code) + '</span></p>' : '') +
+                (body
+                  ? (isBroadcast || (n.formats && n.formats.length)
+                      ? fmtHtml(body, n.formats)
+                      : '<p class="muted">' + textHtml(body) + '</p>')
+                  : '') +
+                (n.created_at
+                  ? '<p class="muted notif-date" dir="ltr">' +
+                    esc(fmtDateEn(n.created_at)) + '</p>' : '') +
+                (n.code && n.can_redeem !== false
+                  ? '<button class="btn green small" type="button" data-redeem="' +
+                    esc(n.code) + '">فعال کن</button>'
+                  : (n.used_recently
+                    ? '<span class="pill green">استفاده شد ✓</span>' : '')) +
+                (isTicket ? '<p class="muted">برای پاسخ، روی اعلان بزن ‹</p>' : '') +
+                '</div>';
+            }).join('')
+          : '<div class="empty">اعلان تازه‌ای نیست.</div>');
+      wireBack(); wireCopy(); wireAuthPhotos(view); wireSpoilers(view);
+      Array.prototype.forEach.call(view.querySelectorAll('[data-ticket]'), function (c) {
+        c.addEventListener('click', function (e) {
+          if (e.target.closest('[data-copy],.fmt-spoiler,input')) return;
+          state.ticketId = c.dataset.ticket;
+          sub('ticketDetail');
         });
       });
+      var _bar = view.querySelector('.sel-bar');
+      if (_bar) wireLongPressSelect(view, '.notif-card', _bar, function (sel) {
+        askConfirm('مطمئنی؟', faNum(sel.length, 0) + ' اعلان حذف شود؟', function () {
+          api('/api/miniapp/notifications/delete',
+            { method: 'POST', body: { keys: sel.map(function (c) { return c.dataset.key; }) } })
+            .then(function () { toast('اعلان‌ها حذف شد'); PAGES.notifications(); })
+            .catch(function (err) { toast(err.message); });
+        }, 'تأیید', 'لغو');
+      });
+      Array.prototype.forEach.call(view.querySelectorAll('[data-redeem]'), function (b) {
+        b.addEventListener('click', function () {
+          postForm('/api/miniapp/redeem', { code: b.dataset.redeem },
+            'کد فعال شد و اشتراک آمد', function () { PAGES.notifications(); });
+        });
+      });
+      /* دیده‌شدن: کلیدهای همین اعلان‌ها فرستاده می‌شود تا نشان زنگوله
+         پاک شود و دفعه بعد خوانده دیده شوند (نقطه ناخوانده این بار می‌ماند
+         تا معلوم باشد کدام‌ها تازه بودند). */
+      if (items.length) {
+        api('/api/miniapp/notifications/seen',
+          { method: 'POST', body: { keys: items.map(keyOf) } })
+          .then(function () { paintBell(0); }).catch(function () {});
+      } else {
+        paintBell(0);
+      }
+    });
   };
   function paintBell(n) {
     var b = $('bellBadge');
@@ -4733,7 +4576,7 @@
         row(ICON.bolt, 'blue', 'ربات‌های اختصاصی', 'فهرست، اجرا/توقف، تمدید و لغو ربات‌ها', 'adminBots') +
         '</div><h2 class="sec admin-sec">تنظیمات و ظاهر</h2><div class="admin-grid">' +
         row(ICON.gear, 'purple', 'تنظیمات و دکمه‌ها', 'تم و دکمه‌های ربات، آزمایشی و عضویت اجباری', 'adminTheme') +
-        row(ICON.star, 'gold', 'ایموجی پرمیوم دکمه‌ها', 'آیدی ایموجی پرمیوم هر دکمه ربات', 'adminPremiumEmoji') +
+        row(ICON.star, 'gold', 'ایموجی پرمیوم', 'نگاشت ایموجی دکمه‌ها و پیام‌ها', 'adminPremiumEmoji') +
         row(ICON.globe, 'green', 'کانفینگ ساب رایگان', 'ویرایش لینک ساب اول و دوم برای همه کاربران', 'adminFreeSub') +
         '</div>' +
         (state.me.is_owner ?
@@ -5358,9 +5201,6 @@
             f[0] + '" aria-pressed="false">' + esc(f[1]) + '</button>';
         }).join('') + '</div></div>' +
         photoFieldHtml('bcPhoto', 'عکس (اختیاری — متن یا عکس، یکی کافی است)') +
-        '<div class="field"><label>مدت ماندن در اعلان‌ها (روز، ۱ تا ۳۰ — پیش‌فرض ۲)</label>' +
-        '<input class="input" id="bcExpiry" type="number" min="1" max="30" ' +
-        'inputmode="numeric" value="2"></div>' +
         '<div class="field"><label>پیش‌نمایش</label>' +
         '<div class="card bc-preview" id="bcPreview">' +
         '<p class="muted">متن را بنویس تا پیش‌نمایش با قالب‌های انتخابی ' +
@@ -5440,30 +5280,12 @@
         }
         askConfirm('پیام همگانی',
           'این پیام برای همه کاربران ارسال شود؟', function () {
-            var expiryDays = Math.max(1, Math.min(30,
-              Number($('bcExpiry').value) || 2));
             readPhoto($('bcPhoto'), function (b64, name) {
-              api('/api/miniapp/admin/broadcast',
-                { method: 'POST', body: { text: text, formats: chosenFmts(),
-                  photo_base64: b64 || '', photo_name: name || '' } })
-                .then(function (j) {
-                  var bid = j && j.broadcast && j.broadcast.id;
-                  if (!bid) {
-                    toast('پیام همگانی در صف ارسال رفت');
-                    PAGES.adminBroadcast(); return;
-                  }
-                  return api('/api/miniapp/admin/notifications/expiry',
-                    { method: 'POST',
-                      body: { broadcast_id: bid, expiry_days: expiryDays } })
-                    .then(function () {
-                      toast('پیام همگانی رفت؛ اعلان ' + faNum(expiryDays, 0) +
-                        ' روز می‌ماند');
-                      PAGES.adminBroadcast();
-                    }).catch(function () {
-                      toast('پیام رفت ولی مدت اعلان ثبت نشد — پیش‌فرض ۲ روز');
-                      PAGES.adminBroadcast();
-                    });
-                }).catch(function (e) { toast(e.message); });
+              admPost('/api/miniapp/admin/broadcast',
+                { text: text, formats: chosenFmts(),
+                  photo_base64: b64 || '', photo_name: name || '' },
+                'پیام همگانی در صف ارسال رفت',
+                function () { PAGES.adminBroadcast(); });
             });
           }, 'تأیید', 'لغو');
       });
@@ -5649,27 +5471,16 @@
           });
         });
       }
-      var ICON_NAMES_FA = { bolt: 'برق', wallet: 'کیف پول', shield: 'سپر',
-        lock: 'قفل', gift: 'هدیه', users: 'کاربران', headset: 'پشتیبانی',
-        chat: 'گفتگو', chart: 'نمودار', book: 'کتاب', ticket: 'تیکت',
-        gear: 'تنظیمات', clock: 'ساعت', globe: 'جهان', bell: 'زنگوله',
-        crown: 'تاج', star: 'ستاره', tools: 'ابزار', send: 'ارسال',
-        check: 'تیک', back: 'بازگشت', home: 'خانه', refresh: 'بروزرسانی',
-        fire: 'آتش', diamond: 'الماس', heart: 'قلب', camera: 'دوربین',
-        mic: 'میکروفون', download: 'دانلود', calendar: 'تقویم',
-        pin: 'سنجاق', none: 'بدون آیکون' };
       function paintEditor() {
         var b = sel(); if (!b) return;
         var iconOpts = Object.keys(ICON_MAP).map(function (k) {
           return '<option value="' + esc(ICON_MAP[k]) + '"' +
             (iconEmoji(b) === ICON_MAP[k] ? ' selected' : '') + '>' +
-            esc(ICON_MAP[k] || 'بدون آیکون') + ' ' +
-            esc(ICON_NAMES_FA[k] || 'آیکون') + '</option>';
+            esc(ICON_MAP[k] || 'بدون آیکون') + ' ' + esc(k) + '</option>';
         }).join('');
         $('btEditor').innerHTML =
           '<div class="card bt-editor"><b>ویرایش دکمه: ' + esc(b.text) + '</b>' +
-           '<small class="muted" style="display:block">' +
-           esc((b.def && b.def.section_title) || '') + '</small>' +
+           '<small class="muted" dir="ltr" style="display:block">' + esc(b.id) + '</small>' +
           (b.def.dynamic ? '<p class="muted">متن این دکمه عدد/نام زنده دارد؛ اگر متنش را عوض کنی ثابت می‌شود.</p>' : '') +
           '<div class="field"><label>متن دکمه</label><input class="input" id="btText" value="' +
           esc(b.text) + '"></div>' +
@@ -6256,136 +6067,120 @@
     });
   };
 
-  /* ایموجی پرمیوم هر دکمه ربات: همه دکمه‌ها با اسم فارسی و بخش فارسی،
-     برای هرکدام آیدی عددی ایموجی پرمیوم تلگرام ذخیره/حذف می‌شود و
-     همان نگاشت روی دکمه واقعی ربات و مینی‌اپ مشترک است. شناسه
-     انگلیسی دکمه هیچ‌جا به ادمین نشان داده نمی‌شود. */
+  /* ایموجی پرمیوم: اسم فارسی هر دکمه، بزن رویش تا همان‌جا ویرایش شود */
+  var PE_LABELS = {
+    buy_self: 'دکمه خرید سلف', renew: 'دکمه تمدید اشتراک',
+    account: 'دکمه حساب کاربری', wallet: 'دکمه کیف پول',
+    my_orders: 'دکمه سفارش‌های من', support: 'دکمه پشتیبانی',
+    support_button: 'دکمه ارتباط با پشتیبانی',
+    miniapp: 'مینی‌اپ', miniapp_roles: 'نقش‌های مینی‌اپ',
+    miniapp_profile_header: 'هدر پروفایل مینی‌اپ',
+    miniapp_nav: 'ناوبری مینی‌اپ', miniapp_clock: 'ساعت مینی‌اپ',
+    miniapp_parity: 'برابری مینی‌اپ و ربات',
+    theme_studio: 'استودیو تم و دکمه‌ها', ready_themes: 'تم‌های آماده',
+    dot_commands: 'دستورهای نقطه‌ای', panel_in_group: 'پنل در گروه',
+    tg_profiles_db: 'دیتابیس پروفایل‌ها', profile_card: 'کارت اطلاعات کاربر',
+    crypto_chart: 'نمودار قیمت کریپتو', market_tools: 'ابزار بازار و مبدل ارز',
+    premium_emoji: 'ایموجی پرمیوم', enemy_manage: 'مدیریت دشمن',
+    antispam: 'ضداسپم گروه', tabchi: 'تبچی',
+    auto_translate: 'ترجمه خودکار', voice_to_text: 'ویس به متن',
+    downloader: 'دانلودر', font_maker: 'فونت ساعت',
+    afk: 'حالت غایب', auto_reply: 'پاسخ خودکار',
+    group_manage: 'مدیریت گروه', auto_forward: 'فوروارد خودکار',
+    reminder: 'یادآور', lottery: 'قرعه‌کشی', wheel: 'چرخ شانس',
+    discount_code: 'کد تخفیف', reseller: 'نمایندگی',
+    weekly_report: 'گزارش هفتگی', auto_backup: 'بکاپ خودکار',
+    two_fa: 'رمز دو مرحله‌ای', sessions_list: 'سشن‌های فعال',
+    miniapp_login: 'فعال‌سازی سلف', numeric_keypad: 'کیبورد عددی کد',
+    miniapp_quote: 'نقل‌قول پیام ربات', msg_format: 'قالب پیام',
+    auto_secretary: 'منشی خودکار', xp_leaderboard: 'امتیاز و جدول رتبه',
+    miniapp_charge: 'شارژ کیف پول', self_profile_page: 'صفحه پروفایل سلف',
+    unofficial_warning: 'هشدار اتصال غیررسمی',
+    connection_mode: 'نوع اتصال رسمی و غیررسمی',
+    nav_buttons: 'دکمه بازگشت', convert_circle: 'تبدیل عکس به دایره',
+    convert_sticker: 'تبدیل عکس به استیکر', convert_gif: 'تبدیل عکس به گیف',
+    keyword_alert: 'هشدار کلمه کلیدی', panel_greeting: 'خوش‌آمد پنل',
+    welcome_card: 'کارت خوش‌آمد', friend_list: 'لیست دوست',
+    stats_tag: 'آمار و تگ', delete_own: 'حذف پیام‌هام',
+    complete_help: 'راهنمای کامل'
+  };
   PAGES.adminPremiumEmoji = function () {
     if (!adminGuard()) return;
     loading();
-    apiSoft('/api/miniapp/p2/premium-emoji/buttons',
-      { sections: [], buttons: [] }).then(function (j) {
-      var sections = Array.isArray(j.sections) ? j.sections : [];
-      var btns = Array.isArray(j.buttons) ? j.buttons : [];
-      view.innerHTML = head('ایموجی پرمیوم دکمه‌ها') +
-        '<p class="muted">برای هر دکمه، آیدی عددی ' +
-        'ایموجی پرمیوم را وارد و ذخیره کن؛ ' +
-        'همان ایموجی کنار متن دکمه می‌نشیند. ' +
-        'حذف، دکمه را به ایموجی معمولی برمی‌گرداند.</p>' +
-        '<p class="muted" id="peCount"></p>' +
-        '<div class="field search"><input class="input" id="peQ" ' +
-        'placeholder="جستجوی دکمه… مثلا کیف پول یا پنل"></div>' +
-        '<div id="peList"></div>';
-      wireBack();
-      function paintCount() {
-        var have = btns.filter(function (b) {
-          return b.custom_emoji_id;
-        }).length;
-        $('peCount').textContent = enNum(btns.length, 0) + ' دکمه • ' +
-          enNum(have, 0) + ' دکمه ایموجی پرمیوم دارد';
-      }
-      function rowHtml(b) {
-        var has = !!b.custom_emoji_id;
-        return '<div class="card" style="padding:9px 11px;margin:0 0 7px">' +
-          '<div class="flex" style="gap:6px;align-items:center">' +
-          '<b style="flex:1;min-width:0">' + esc(b.icon || '💎') + ' ' +
-          esc(b.label || b.text || 'دکمه') + '</b>' +
-          (has ? '<span class="pill green">پرمیوم دارد</span>' : '') +
-          '</div>' +
-          '<small class="muted">' + esc(b.section_title || '') + '</small>' +
-          '<div class="flex" style="gap:6px;margin-top:6px">' +
-          '<input class="input" data-pe-input="' + esc(b.id) + '" dir="ltr" ' +
-          'inputmode="numeric" autocomplete="off" ' +
-          'placeholder="آیدی عددی پرمیوم" ' + 'value="' +
-          esc(b.custom_emoji_id || '') + '" style="flex:1;min-width:0">' +
-          '<button class="btn primary small" type="button" ' +
-          'data-pe-save="' + esc(b.id) + '">ذخیره</button>' +
-          (has
-            ? '<button class="btn danger small" type="button" ' +
-              'data-pe-remove="' + esc(b.id) + '">حذف</button>'
-            : '') +
-          '</div></div>';
-      }
-      function paintList() {
-        var q = (($('peQ') || {}).value || '').trim();
-        var html = '';
-        var order = sections.length ? sections
-          : [{ id: '', title: 'همه دکمه‌ها' }];
-        order.forEach(function (sec) {
-          var items = btns.filter(function (b) {
-            if (sec.id && b.section !== sec.id) return false;
-            if (!q) return true;
-            return ((b.label || b.text || '') + ' ' +
-              (b.section_title || '')).indexOf(q) >= 0;
-          });
-          if (!items.length) return;
-          html += '<h2 class="sec admin-sec">' + esc(sec.title) +
-            ' <small class="muted">(' + enNum(items.length, 0) +
-            ' دکمه)</small></h2>' + items.map(rowHtml).join('');
-        });
-        $('peList').innerHTML = html ||
-          '<div class="empty">دکمه‌ای با این اسم پیدا نشد.</div>';
-        paintCount();
-      }
-      function findBtn(id) {
-        return btns.filter(function (b) { return b.id === id; })[0];
-      }
-      function repaintKeepScroll() {
-        var y = window.scrollY || 0;
-        paintList();
-        window.scrollTo(0, y);
-      }
-      function saveOne(id) {
-        var b = findBtn(id); if (!b) return;
-        var input = null;
-        Array.prototype.forEach.call(
-          $('peList').querySelectorAll('[data-pe-input]'), function (el) {
-            if (el.dataset.peInput === id) input = el;
-          });
-        var cid = enDigits((input && input.value) || '')
-          .replace(/\s/g, '');
-        if (!/^[0-9]{5,20}$/.test(cid)) {
-          toast('آیدی فقط عدد باشد (۵ تا ۲۰ رقم)');
-          if (input) input.focus();
-          return;
-        }
-        api('/api/miniapp/p2/premium-emoji/buttons/set', {
-          method: 'POST',
-          body: { button_id: id, custom_emoji_id: cid }
-        }).then(function () {
-          b.custom_emoji_id = cid;
-          b.premium_emoji_id = cid;
-          toast('ایموجی پرمیوم «' + (b.label || b.text) + '» ذخیره شد');
-          repaintKeepScroll();
-        }).catch(function (e) { toast(e.message); });
-      }
-      function removeOne(id) {
-        var b = findBtn(id); if (!b) return;
-        askConfirm('حذف ایموجی پرمیوم',
-          'ایموجی پرمیوم دکمه «' + (b.label || b.text) + '» حذف شود؟',
-          function () {
-            api('/api/miniapp/p2/premium-emoji/buttons/remove', {
-              method: 'POST', body: { button_id: id }
-            }).then(function () {
-              b.custom_emoji_id = null;
-              b.premium_emoji_id = null;
-              toast('ایموجی پرمیوم «' + (b.label || b.text) + '» حذف شد');
-              repaintKeepScroll();
-            }).catch(function (e) { toast(e.message); });
-          }, 'حذف', 'لغو');
-      }
-      paintList();
-      $('peQ').addEventListener('input', paintList);
-      $('peList').addEventListener('click', function (ev) {
-        var save = ev.target.closest('[data-pe-save]');
-        if (save) { saveOne(save.dataset.peSave); return; }
-        var rem = ev.target.closest('[data-pe-remove]');
-        if (rem) removeOne(rem.dataset.peRemove);
+    apiSoft('/api/miniapp/p2/premium-emoji', { map: {} }).then(function (j) {
+      var map = j.map || {};
+      var keys = Object.keys(map).sort(function (a, b) {
+        var order = ['buy_self', 'renew', 'account', 'wallet', 'my_orders', 'support'];
+        var ia = order.indexOf(a), ib = order.indexOf(b);
+        if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+        return (PE_LABELS[a] || a).localeCompare(PE_LABELS[b] || b, 'fa');
       });
-      $('peList').addEventListener('keydown', function (ev) {
-        if (ev.key !== 'Enter') return;
-        var input = ev.target.closest('[data-pe-input]');
-        if (input) saveOne(input.dataset.peInput);
+      var selected = keys[0] || '';
+      function labelOf(k, i) { return PE_LABELS[k] || ('بخش سفارشی ' + enNum(i + 1, 0)); }
+      view.innerHTML = head('ایموجی پرمیوم') +
+        '<p class="muted">روی هر دکمه بزن تا ایموجی همان دکمه را همین‌جا عوض کنی؛ ' +
+        'پیش‌نمایش زنده دکمه را قبل از ذخیره می‌بینی. فقط ادمین می‌تواند عوض کند.</p>' +
+        '<div class="field search"><input class="input" id="peQ" placeholder="جستجوی دکمه… مثلا کیف پول"></div>' +
+        '<div class="pe-grid" id="peGrid"></div>' +
+        '<h2 class="sec" id="peEditTitle">ویرایش ایموجی</h2>' +
+        '<div class="card center"><div class="muted">پیش‌نمایش دکمه</div>' +
+        '<button class="bot-btn pe-preview" type="button" id="pePreview"></button></div>' +
+        '<div class="field"><label>ایموجی</label><input class="input" id="peEmoji" maxlength="20"></div>' +
+        '<div class="field"><label>آیدی ایموجی متحرک پرمیوم (اختیاری)</label>' +
+        '<input class="input" id="peCustom" dir="ltr" inputmode="numeric" placeholder="1234567890123456789"></div>' +
+        '<p class="muted">آیدی ایموجی متحرک را از تلگرام پرمیوم بگیر؛ اگر خالی بماند، ایموجی معمولی بالا روی دکمه می‌نشیند.</p>' +
+        '<button class="btn primary block" type="button" id="peSave">ذخیره ایموجی این دکمه</button>';
+      wireBack();
+      function paintPreview() {
+        var i = keys.indexOf(selected);
+        $('pePreview').textContent =
+          (($('peEmoji').value.trim() || '✨') + ' ' + labelOf(selected, i)).trim();
+        $('peEditTitle').textContent = 'ویرایش ایموجی: ' + labelOf(selected, i);
+      }
+      function select(k) {
+        selected = k;
+        var v = map[k] || {};
+        $('peEmoji').value = v.emoji || '';
+        $('peCustom').value = v.custom_emoji_id || '';
+        Array.prototype.forEach.call($('peGrid').querySelectorAll('[data-pe]'), function (b) {
+          b.classList.toggle('bt-selected', b.dataset.pe === k);
+        });
+        paintPreview();
+      }
+      function paintGrid(q) {
+        q = (q || '').trim();
+        var list = keys.filter(function (k, i) {
+          return !q || labelOf(k, i).indexOf(q) >= 0;
+        });
+        $('peGrid').innerHTML = list.length ? list.map(function (k) {
+          var v = map[k] || {}, i = keys.indexOf(k);
+          return '<button class="bot-btn' + (k === selected ? ' bt-selected' : '') +
+            '" type="button" data-pe="' + esc(k) + '">' +
+            '<span class="pe-emoji">' + esc(v.emoji || '✨') + '</span>' +
+            '<span>' + esc(labelOf(k, i)) + '</span>' +
+            (v.custom_emoji_id ? '<small>پرمیوم متحرک</small>' : '') + '</button>';
+        }).join('') : '<div class="empty">دکمه‌ای با این اسم نیست.</div>';
+        Array.prototype.forEach.call($('peGrid').querySelectorAll('[data-pe]'), function (b) {
+          b.addEventListener('click', function () {
+            select(b.dataset.pe);
+            $('peEmoji').focus();
+          });
+        });
+      }
+      paintGrid('');
+      if (selected) select(selected);
+      $('peQ').addEventListener('input', function () { paintGrid($('peQ').value); });
+      $('peEmoji').addEventListener('input', paintPreview);
+      $('peSave').addEventListener('click', function () {
+        if (!selected) { toast('اول یک دکمه را انتخاب کن'); return; }
+        if (!$('peEmoji').value.trim() && !$('peCustom').value.trim()) {
+          toast('ایموجی یا آیدی ایموجی پرمیوم را وارد کن'); return;
+        }
+        admPost('/api/miniapp/p2/premium-emoji', {
+          key: selected, emoji: $('peEmoji').value.trim(),
+          custom_emoji_id: $('peCustom').value.trim()
+        }, 'ایموجی «' + labelOf(selected, keys.indexOf(selected)) + '» ذخیره شد',
+        function () { PAGES.adminPremiumEmoji(); });
       });
     });
   };
@@ -7151,15 +6946,9 @@
       state.me = me;
       state.authError = false;
       paintHeader();
-      api('/api/miniapp/p2/notifications/cleanup',
-        { method: 'POST', body: {} }).catch(function () {})
-        .then(function () { return api('/api/miniapp/notifications'); })
-        .then(function (j) {
-          var fresh = arr(j, ['items']).filter(function (n) {
-            return n.read !== true;
-          });
-          paintBell(fresh.length);
-        }).catch(function () {});
+      api('/api/miniapp/notifications')
+        .then(function (j) { paintBell(j.unread || arr(j, ['items']).length || 0); })
+        .catch(function () {});
       go(needsActivation() ? 'login' : 'home');
     }).catch(function (e) {
       /* خطای احراز هویت/سرور: پروفایل واقعی تلگرام + سلف غیرفعال +

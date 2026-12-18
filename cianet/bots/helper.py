@@ -536,12 +536,32 @@ class HelperBot:
         card_path, caption, buttons = await self._build_panel_card(
             event, lang)
         try:
-            return await event.builder.photo(
+            result = await event.builder.photo(
                 card_path,
                 text=self._caption_html(caption),
                 parse_mode="html",
                 buttons=buttons,
             )
+            # دکمه‌ها باید واقعاً روی نتیجه‌ی عکس چسبیده باشند
+            # (زنده 2026-12-18 پنل عکس‌دار بدون دکمه آمد). اگر
+            # markup خالی بود، همین‌جا از دکمه‌ها ساخته و روی
+            # send_message گذاشته می‌شود؛ نتیجه‌ی بدون دکمه هرگز
+            # به‌اسم پنل برگردانده نمی‌شود.
+            markup = getattr(
+                getattr(result, "send_message", None),
+                "reply_markup", None)
+            rows = getattr(markup, "rows", None) or []
+            if not rows and buttons:
+                built = self.client.build_reply_markup(buttons)
+                if built is not None and getattr(built, "rows", None):
+                    result.send_message.reply_markup = built
+                    rows = built.rows
+            count = sum(len(getattr(r, "buttons", []) or [])
+                        for r in rows)
+            print(f"ℹ️ [helper] inline panel buttons={count}")
+            if not count:
+                raise RuntimeError("inline panel result has no buttons")
+            return result
         finally:
             self._remove_panel_card(card_path)
 
@@ -3223,4 +3243,35 @@ class HelperBot:
                 await event.answer(
                     [result], cache_time=0, private=True)
             except Exception as e:
-                print(f"⚠️ [helper] inline: {type(e).__name__}")
+                # نتیجه‌ی عکس نیامد/بدون دکمه بود: پنل متنیِ دکمه‌دار
+                # برگردان تا سلف همان چت پنل با دکمه بفرستد، نه
+                # کارت بدون دکمه (زنده 2026-12-18).
+                print(f"⚠️ [helper] inline: {type(e).__name__}: {e}")
+                try:
+                    sender = None
+                    try:
+                        sender = await event.get_sender()
+                    except Exception:
+                        sender = getattr(event, "sender", None)
+                    name, user_id = self._sender_identity(
+                        sender, getattr(event, "sender_id", None))
+                    if self._panel_unlocked(user_id):
+                        caption = self.home_text_html(
+                            lang, name, user_id)
+                        buttons = self.home_buttons(lang)
+                    else:
+                        caption = self.locked_text(
+                            lang, name, user_id)
+                        buttons = self.locked_buttons(lang)
+                    result = await event.builder.article(
+                        title="پنل مدیریت CiaNet Self",
+                        description="پنل سلف با دکمه‌ها",
+                        text=self._caption_html(caption),
+                        parse_mode="html",
+                        buttons=self._own_buttons(buttons, user_id),
+                    )
+                    await event.answer(
+                        [result], cache_time=0, private=True)
+                except Exception as e2:
+                    print(f"⚠️ [helper] inline fallback: "
+                          f"{type(e2).__name__}: {e2}")

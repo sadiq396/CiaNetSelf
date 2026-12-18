@@ -4422,24 +4422,45 @@ class SelfBot:
         # کارت پروفایل دیگر جدا فرستاده نمی‌شود: ربات راهنما آن را
         # به‌صورت نتیجه‌ی عکسِ اینلاین برمی‌گرداند تا عکس، کپشن
         # نام/آیدی و دکمه‌ها همه در یک پیام چسبیده باشند.
-        try:
-            # .پنل = فقط پنل (کارت + دکمه‌ها)، بدون هیچ متن راهنما؛
-            # .راهنما = فهرست بخش‌های راهنما. راهنما فقط با دکمه‌ی
-            # «راهنما» یا دستور .راهنما می‌آید، هرگز همراه پنل.
-            results = await asyncio.wait_for(
-                self.client.inline_query(
-                    self.HELPER_USERNAME,
-                    "راهنما" if help_only else "پنل"), timeout=20
-            )
-            if results:
-                # hide_via: نوارِ «via @bot» بالای پیام نیاید — تمیزتر است
+        # .پنل = فقط پنل (کارت + دکمه‌ها)، بدون هیچ متن راهنما؛
+        # .راهنما = فهرست بخش‌های راهنما. راهنما فقط با دکمه‌ی
+        # «راهنما» یا دستور .راهنما می‌آید، هرگز همراه پنل.
+        # نتیجه‌ی بدون دکمه کلیک نمی‌شود (زنده 2026-12-18 کارت
+        # بدون دکمه آمد): دکمه‌ها روی result.message.reply_markup
+        # هستند؛ اگر نبود یک بار دیگر کوئری زده می‌شود.
+        reason = "رباتِ راهنما نتیجه‌ای برنگرداند"
+        for _attempt in range(2):
+            try:
+                results = await asyncio.wait_for(
+                    self.client.inline_query(
+                        self.HELPER_USERNAME,
+                        "راهنما" if help_only else "پنل"), timeout=25
+                )
+            except asyncio.TimeoutError:
+                reason = "رباتِ راهنما جواب نداد (تایم‌اوت)"
+                continue
+            except Exception as e:
+                reason = f"{type(e).__name__}: {e}"
+                continue
+            if not results:
+                continue
+            _markup = getattr(
+                getattr(results[0], "message", None),
+                "reply_markup", None)
+            _rows = getattr(_markup, "rows", None) or []
+            _count = sum(len(getattr(r, "buttons", []) or [])
+                         for r in _rows)
+            print(f"ℹ️ [{self.tag}] inline panel buttons={_count}")
+            if not _count:
+                reason = "نتیجه‌ی اینلاین دکمه نداشت"
+                continue
+            try:
+                # hide_via: نوارِ «via @bot» بالای پیام نیاید
                 await results[0].click(target, hide_via=True)
                 return
-            reason = "رباتِ راهنما نتیجه‌ای برنگرداند"
-        except asyncio.TimeoutError:
-            reason = "رباتِ راهنما جواب نداد (تایم‌اوت)"
-        except Exception as e:
-            reason = f"{type(e).__name__}"
+            except Exception as e:
+                reason = f"{type(e).__name__}: {e}"
+                continue
 
         print(f"⚠️ [{self.tag}] پنل راهنما نیامد: {reason}")
         if help_only:
@@ -4459,38 +4480,19 @@ class SelfBot:
                     pass
             return
 
-        # fallback پنل هم یک پیام واحد است: کارت عکس با همان کپشن
-        # دقیق. دکمه اینلاین فقط از ربات راهنما ممکن است و در نبودش
-        # پیام دوم/متن پشتیبانی اضافه نمی‌شود.
-        from cianet.welcome import (
-            build_panel_caption_html as _panel_caption,
-            build_panel_card as _bpc,
-        )
-        _caption = _panel_caption(_sname, _sid)
-        _card_path = None
+        # کارت بدون دکمه به‌اسم پنل فرستاده نمی‌شود (زنده
+        # 2026-12-18 همین fallback پنلِ بدون دکمه نشان داد).
+        # دکمه‌ی اینلاین فقط از ربات راهنما می‌آید؛ اگر نیامد،
+        # صادقانه در همان چت گفته می‌شود دوباره بزند.
         try:
-            _photo = None
-            try:
-                _photo = await self.client.download_profile_photo(_sid)
-            except Exception:
-                _photo = None
-            _card_path = _bpc(
-                None, _photo, _sname, _suser, _sid,
-                f"/tmp/cianet_panel_{_sid}_{secrets.token_hex(4)}.png")
-            await self.client.send_file(
-                target, _card_path, caption=_caption, parse_mode="html")
+            await self.client.send_message(
+                target,
+                "⚠️ پنل این لحظه باز نشد. چند ثانیه دیگر دوباره "
+                "`.پنل` بزن.\n"
+                f"یا مستقیم به ربات کمکی برو: @{self.HELPER_USERNAME}",
+            )
         except Exception:
-            try:
-                await self.client.send_message(
-                    target, _caption, parse_mode="html")
-            except Exception:
-                pass
-        finally:
-            if _card_path:
-                try:
-                    os.remove(_card_path)
-                except Exception:
-                    pass
+            pass
 
     # ─── حذف پیام‌های خودم + تبدیل عکس (UPGRADE_PLAN §16، §20) ────
     _DELETE_MY_MAX = 1000  # سقف «حذف پیام هام N» (جدا از MAX_BULK_DELETE=500ِ «حذف N»)

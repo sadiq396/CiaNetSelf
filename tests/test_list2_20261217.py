@@ -264,7 +264,7 @@ check("archive groups in cache handler",
 
 # version/cache/env untouched markers
 check("miniapp cache v95",
-      "?v=96" in (ROOT / "web_static/miniapp/index.html").read_text())
+      "?v=98" in (ROOT / "web_static/miniapp/index.html").read_text())
 import hashlib
 env_hash = hashlib.sha256(
     (ROOT / ".env.example").read_bytes()).hexdigest()

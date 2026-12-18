@@ -240,7 +240,7 @@ class MiniAppUiTest(unittest.TestCase):
         self.assertNotIn("miniapp_roles", js)
         with open(os.path.join(root, "web_static/miniapp/index.html"),
                   encoding="utf-8") as fh:
-            self.assertIn("app.js?v=97", fh.read())
+            self.assertIn("app.js?v=98", fh.read())
 
 
 if __name__ == "__main__":
