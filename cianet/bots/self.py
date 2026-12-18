@@ -4371,11 +4371,20 @@ class SelfBot:
         است؛ بعضی نسخه‌ها markup را مستقیم روی خود نتیجه می‌گذارند.
         هر دو جا چک می‌شود تا «بدون دکمه» اشتباه تشخیص داده نشود و
         برعکس، نتیجه‌ی واقعاً بدون دکمه هرگز کلیک نشود."""
-        candidates = [result, getattr(result, "result", None)]
+        # Telethon InlineResult (دریافتی سلف): دکمه‌ها روی
+        # result.message.reply_markup هستند (BotInlineMessage)، نه
+        # result.result.send_message — آن شکلِ نتیجه‌ی ساخته‌شده در
+        # ربات کمکی است. چک‌نکردن .message باعث می‌شد شمارش همیشه
+        # صفر شود، نتیجه هرگز کلیک نشود و پنل به پیوی کمکی برود
+        # (باگ زنده 2026-12-18).
+        candidates = [result, getattr(result, "message", None),
+                      getattr(result, "result", None),
+                      getattr(result, "_result", None)]
         for cand in candidates:
             if cand is None:
                 continue
-            for holder in (getattr(cand, "send_message", None), cand):
+            for holder in (getattr(cand, "message", None),
+                           getattr(cand, "send_message", None), cand):
                 markup = getattr(holder, "reply_markup", None)
                 rows = getattr(markup, "rows", None) or []
                 count = sum(len(getattr(r, "buttons", None) or [])
@@ -4421,6 +4430,16 @@ class SelfBot:
                 return
         # مقصد: خصوصی یعنی Saved Messages؛ وگرنه همان چتِ دستور.
         target = (self.my_id or "me") if private else event.chat_id
+        # entity واقعی چت دستور برای inline_query/click: chat_id عددی
+        # تنها برای بعضی چت‌ها (سرویس تلگرام/کانال) peer کامل نمی‌سازد.
+        _target_entity = target
+        if not private:
+            _target_entity = getattr(event, "chat", None) or target
+            if _target_entity is target:
+                try:
+                    _target_entity = await event.get_chat() or target
+                except Exception:
+                    _target_entity = target
         _sender = None
         try:
             _sender = event.sender or await event.get_sender()
@@ -4460,7 +4479,8 @@ class SelfBot:
                 results = await asyncio.wait_for(
                     self.client.inline_query(
                         self.HELPER_USERNAME,
-                        "راهنما" if help_only else "پنل"),
+                        "راهنما" if help_only else "پنل",
+                        entity=_target_entity),
                     timeout=15)
             except asyncio.TimeoutError:
                 reason = "رباتِ راهنما جواب نداد (تایم‌اوت)"
@@ -4479,8 +4499,10 @@ class SelfBot:
             try:
                 # hide_via: نوارِ «via @bot» بالای پیام نیاید
                 await asyncio.wait_for(
-                    results[0].click(target, hide_via=True),
+                    results[0].click(_target_entity, hide_via=True),
                     timeout=15)
+                print(f"✅ [{self.tag}] پنل اینلاین در همان چت "
+                      f"buttons={_n_btns} target={target}")
                 return
             except Exception as e:
                 reason = f"click ناموفق: {type(e).__name__}: {e}"
