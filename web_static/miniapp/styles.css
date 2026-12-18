@@ -1,4 +1,4 @@
-/* CiaNet Self Mini App ᵛ¹ˑ³ — بازنویسی کامل فرانت‌اند (2026-12-11)
+/* CiaNet Self Mini App ᵛ¹ˑ⁴ — بازنویسی کامل فرانت‌اند (2026-12-11)
    شیشه دودی خنثی خیلی تاریک، کارت شیشه‌ای تیره، دکمه کوچک،
    آیکون خطی نازک تک‌رنگ، صورتی برای فعال، سبز تایید، طلایی کیف پول.
    بدون وابستگی به فونت/کتابخانه بیرونی برای چیدمان. */
@@ -779,7 +779,7 @@ h2.sec.admin-sec{margin:16px 2px 8px;padding-inline-start:10px;
 .bot-btn.tone-plain{background:var(--surface);color:var(--text)}
 .bot-btn.hidden-btn{opacity:.38;filter:grayscale(.7);border-style:dashed}
 
-/* ── بازار ᵛ¹ˑ³: کارت سیاه + آمار ۲۴ ساعته + ارقام انگلیسی ── */
+/* ── بازار ᵛ¹ˑ⁴: کارت سیاه + آمار ۲۴ ساعته + ارقام انگلیسی ── */
 .hero-coin{background:#000!important;border:1px solid rgba(45,212,191,.35)!important}
 .hero-price{direction:ltr;text-align:left;font-size:clamp(34px,10vw,48px)}
 .hero-price small{color:#2dd4bf}
@@ -915,7 +915,7 @@ html[data-theme="glass"] #view.admin-view .stat{
 .admin-user-ava{width:72px;height:72px;border-radius:50%;display:grid;place-items:center;margin:0 auto 8px;background:var(--surface);border:1px solid var(--line);font-size:28px;font-weight:900}
 .admin-user-card .kv b{overflow-wrap:anywhere}
 
-/* ── اصلاحات نهایی فرانت ᵛ¹ˑ³ (2026-12-14) ── */
+/* ── اصلاحات نهایی فرانت ᵛ¹ˑ⁴ (2026-12-14) ── */
 .conv-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 40px minmax(0,1fr)}
 .conv-swap{min-height:44px;padding:6px;display:grid;place-items:center}
 .conv-swap svg{width:18px;height:18px}
@@ -954,7 +954,7 @@ html[data-theme="glass"] #view.admin-view .stat{
 .help-do{font-weight:900;color:var(--pink2,#ff7ab8)}
 .help-ex-label{font-size:11px;color:var(--muted);align-self:center}
 
-/* ══ نهایی ᵛ¹ˑ³ (2026-12-14): بازار نمونه‌ای، سرعت+توقف، ماشین‌حساب،
+/* ══ نهایی ᵛ¹ˑ⁴ (2026-12-14): بازار نمونه‌ای، سرعت+توقف، ماشین‌حساب،
    موقعیت آب‌وهوا، آیدی ساده/کپی، سلف کوچک+تأیید، فال ══ */
 /* کپی با ضربه */
 .copy-val{cursor:pointer;-webkit-tap-highlight-color:transparent;border-radius:6px}
@@ -1433,3 +1433,41 @@ html[data-theme="light"] .speed-seg{background:rgba(20,20,30,.08)}
 .speed-prog-meta{display:flex;justify-content:space-between;align-items:center;
   margin-top:5px;font-size:11.5px;font-weight:800;color:var(--muted)}
 .speed-prog-meta b{color:var(--text);font-size:13px;font-variant-numeric:tabular-nums}
+
+/* ── ᵛ¹ˑ⁴: چرخ شانس چرخان + خرید کیف پول + اعلان پرمیوم ── */
+.wheel-card{overflow:hidden}
+.wheel-wrap{position:relative;width:248px;height:248px;margin:14px auto 16px}
+.wheel{position:absolute;inset:0;border-radius:50%;
+  border:3px solid rgba(255,255,255,.22);
+  box-shadow:0 18px 44px rgba(0,0,0,.6),inset 0 0 0 8px rgba(0,0,0,.28),
+    inset 0 1px 0 rgba(255,255,255,.25);
+  transition:transform 3.8s cubic-bezier(.12,.72,.08,1)}
+.wheel-spinning{animation:wheelSpin .55s linear infinite;transition:none}
+@keyframes wheelSpin{to{transform:rotate(360deg)}}
+.wheel-pointer{position:absolute;top:-7px;left:50%;z-index:3;
+  transform:translateX(-50%);width:0;height:0;
+  border-left:11px solid transparent;border-right:11px solid transparent;
+  border-top:18px solid var(--pink,#ff2e88);
+  filter:drop-shadow(0 3px 6px rgba(0,0,0,.55))}
+.wheel-label{position:absolute;top:50%;left:50%;width:54px;margin:-9px 0 0 -27px;
+  text-align:center;font-size:12px;font-weight:900;color:#fff;
+  text-shadow:0 1px 5px rgba(0,0,0,.85);pointer-events:none}
+.wheel-hub{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  width:58px;height:58px;border-radius:50%;display:grid;place-items:center;
+  font-size:27px;background:rgba(10,10,12,.88);
+  border:2px solid rgba(255,255,255,.28);
+  box-shadow:0 8px 22px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.22)}
+.wallet-buy-card .tile{width:38px;height:38px}
+.wallet-done .cmd{font-size:17px;padding:8px 14px}
+#view .notif-card{background:linear-gradient(160deg,rgba(255,255,255,.075),rgba(255,255,255,.03));
+  border:1px solid rgba(255,255,255,.16);border-radius:20px;
+  backdrop-filter:blur(14px);box-shadow:0 12px 30px rgba(0,0,0,.42),
+    inset 0 1px 0 rgba(255,255,255,.10)}
+#view .notif-card .notif-top{justify-content:flex-start;align-items:center}
+.notif-ico{width:36px;height:36px;flex:none;border-radius:12px;display:grid;
+  place-items:center;background:rgba(255,255,255,.07);
+  border:1px solid rgba(255,255,255,.15);color:var(--pink2,#ff5ca8)}
+.notif-ico svg{width:20px;height:20px}
+.notif-expiry{font-size:11px;margin:4px 0 0;color:var(--gold,#ffc94d)}
+@media (prefers-reduced-motion:reduce){
+  .wheel{transition-duration:.4s}.wheel-spinning{animation-duration:1.4s}}
