@@ -1528,7 +1528,7 @@ def init_db() -> None:
         except Exception:
             pass  # ستون از قبل وجود داره
 
-        # عکس تیکت (ᵛ¹ˑ³): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
+        # عکس تیکت (ᵛ¹ˑ⁴): کاربر/ادمین در تیکت عکس می‌فرستد؛ فایل روی
         # دیسکِ داده می‌ماند و مسیر نسبی‌اش این‌جا ثبت می‌شود.
         for _col in ("photo_path", "photo_name", "photo_mime"):
             try:
@@ -1610,7 +1610,7 @@ def init_db() -> None:
                       f"{type(_e).__name__}: {_e}")
             else:
                 time.sleep(1.0)
-    # پرداخت کریپتویی (ᵛ¹ˑ³): جدول‌های کیف پول/فاکتور کریپتو + ستون
+    # پرداخت کریپتویی (ᵛ¹ˑ⁴): جدول‌های کیف پول/فاکتور کریپتو + ستون
     # pricing.price_usdt + مهاجرت کیف پول TRC20 قدیمی. best-effort مثل
     # بقیه‌ی ensureها؛ خود ماژول هم در هر استفاده ensure می‌کند.
     try:
@@ -1618,7 +1618,7 @@ def init_db() -> None:
         ensure_crypto_tables(DB_PATH)
     except Exception as _e:
         print(f"⚠️ [init_db] ensure_crypto_tables failed: {type(_e).__name__}: {_e}")
-    # کدهای ردیم اشتراک (ᵛ¹ˑ³)
+    # کدهای ردیم اشتراک (ᵛ¹ˑ⁴)
     try:
         from cianet.redeem import ensure_redeem_tables
         ensure_redeem_tables(DB_PATH)
@@ -3350,6 +3350,719 @@ def pay_order_wallet_atomic(user_id: int, order_id: int) -> dict:
     # v2.17.0: اگر این فاکتور دسته‌جمعی بود، لایسنس‌های اعضا را بساز/بفرست
     maybe_fulfill_group_order(order_id=order_id)
     return {"ok": True, "balance": new_balance, "plan": plan_name, "days": days, "amount": amount, "order_no": order["order_no"]}
+
+# ══════════════════════════════════════════════════════════════════════
+#  ᵛ¹ˑ⁴ (2026-12-18): خرید با موجودی کیف پول + چرخ شانس اشتراکی +
+#  انقضا/دیده‌شدن اعلان‌ها — منطق مشترک مینی‌اپ، پنل ربات و سلف.
+#  همه‌ی عملیات پولی/جایزه‌ای در یک تراکنش BEGIN IMMEDIATE انجام
+#  می‌شوند: کسر موجودی و فعال‌سازی/ساخت نمایندگی یا اشتراک یا هر دو
+#  با هم commit می‌شوند یا هیچ‌کدام. db_path اختیاری است تا تست‌ها و
+#  مینی‌اپ (که مسیر DB را خودش می‌دهد) همان منطق را صدا بزنند؛
+#  پیش‌فرض DB اصلی (DB_PATH) است.
+# ══════════════════════════════════════════════════════════════════════
+
+# چرخ شانس: جایزه فقط روز اشتراک است (۱ تا ۳۰ روز). وزن‌ها از ۹۹۰۵:
+# ۱روز ۴۰٫۴٪، ۲روز ۲۵٫۲٪، ۳روز ۱۵٫۱٪ (جمع ۱–۳ روز ≈ ۸۰٫۸٪)،
+# ۵روز ۹٫۱٪، ۷روز ۵٫۶٪، ۱۰روز ۳٫۰٪، ۱۵روز ۱٫۵٪، ۳۰روز ۰٫۰۵٪
+# (پنج در ده‌هزار — «خیلی خیلی نادر» به دستور کاربر).
+WHEEL_SUBSCRIPTION_PRIZES = [
+    (1, 4000), (2, 2500), (3, 1500), (5, 900),
+    (7, 550), (10, 300), (15, 150), (30, 5),
+]
+WHEEL_PRIZE_TOTAL_WEIGHT = sum(w for _d, w in WHEEL_SUBSCRIPTION_PRIZES)
+
+# اعلان‌ها: پیش‌فرض ۲ روز می‌مانند؛ ادمین هنگام ارسال همگانی می‌تواند
+# ۱ تا ۳۰ روز تعیین کند (جدول notification_expiry).
+NOTIFICATION_DEFAULT_EXPIRY_DAYS = 2
+NOTIFICATION_MIN_EXPIRY_DAYS = 1
+NOTIFICATION_MAX_EXPIRY_DAYS = 30
+
+# سقف مشتری نماینده‌ی تازه‌خریده‌شده — همان پیش‌فرض تأیید دستی
+# درخواست نمایندگی در پنل مالک (۵۰ مشتری).
+AGENCY_DEFAULT_MAX_USERS = 50
+
+
+@contextmanager
+def _wallet_conn(db_path=None, immediate=True):
+    """کانکشن روی db_path داده‌شده یا DB اصلی، با قفل نوشتن فوری."""
+    path = str(db_path) if db_path else DB_PATH
+    c = sqlite3.connect(path, timeout=10, isolation_level=None)
+    c.row_factory = sqlite3.Row
+    try:
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+        yield c
+        c.execute("COMMIT")
+    except Exception:
+        try:
+            c.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        c.close()
+
+
+def _table_exists_conn(c, name) -> bool:
+    return c.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (name,)).fetchone() is not None
+
+
+def _ensure_wallet_columns(c) -> None:
+    """ستون wallet_balance اگر روی DB قدیمی نیست، همان‌جا ساخته شود."""
+    if _table_exists_conn(c, "users"):
+        cols = [r[1] for r in c.execute("PRAGMA table_info(users)")]
+        if "wallet_balance" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN wallet_balance "
+                      "INTEGER NOT NULL DEFAULT 0")
+
+
+def _ensure_agency_tables(c) -> None:
+    # همان تعریف miniapp_phase2 برای p2_resellers (کد نمایندگی).
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS p2_resellers ("
+        "  user_id INTEGER PRIMARY KEY, referrer_id INTEGER,"
+        "  code TEXT, created_at TEXT)")
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS reseller_applications ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  user_id INTEGER NOT NULL,"
+        "  status TEXT NOT NULL DEFAULT 'pending'"
+        "    CHECK(status IN ('pending', 'approved', 'rejected')),"
+        "  created_at TEXT NOT NULL, reviewed_at TEXT,"
+        "  reviewed_by INTEGER)")
+
+
+def _ensure_wheel_tables(c) -> None:
+    # هر دو جدول تاریخی چرخ (phase2 و miniapp) آینه می‌شوند تا وضعیت
+    # «امروز چرخانده» از هر سطحی یکی دیده شود.
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS wheel_spins ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  user_id INTEGER NOT NULL, prize TEXT NOT NULL,"
+        "  kind TEXT NOT NULL, value INTEGER NOT NULL DEFAULT 0,"
+        "  spin_date TEXT NOT NULL, created_at TEXT)")
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS p2_wheel_spins ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  user_id INTEGER NOT NULL, prize TEXT NOT NULL,"
+        "  xp INTEGER DEFAULT 0, spin_date TEXT, created_at TEXT)")
+
+
+def _ensure_notification_tables(c) -> None:
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS miniapp_notification_read "
+        "(user_id INTEGER, notif_key TEXT, read_at TEXT, "
+        "PRIMARY KEY(user_id, notif_key))")
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS miniapp_notification_dismissed "
+        "(user_id INTEGER, notif_key TEXT, dismissed_at TEXT, "
+        "PRIMARY KEY(user_id, notif_key))")
+    # انقضای اختصاصی هر پیام همگانی (ادمین ۱–۳۰ روز؛ نبود ردیف = ۲ روز).
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS notification_expiry ("
+        "  broadcast_id INTEGER PRIMARY KEY,"
+        "  expiry_days INTEGER NOT NULL,"
+        "  expires_at TEXT NOT NULL,"
+        "  set_by INTEGER, created_at TEXT NOT NULL)")
+
+
+def _extend_subscription_conn(c, user_id, plan, days, now_utc):
+    """اشتراک فعال را تمدید یا اشتراک تازه بساز (داخل تراکنش جاری).
+
+    روزهای باقی‌مانده دور ریخته نمی‌شود: مبنا max(الان، انقضای فعلی).
+    برمی‌گرداند: (subscription_id, expire_date_str)."""
+    existing = c.execute(
+        "SELECT * FROM subscriptions WHERE user_id = ? "
+        "AND status = 'active' ORDER BY expire_date DESC LIMIT 1",
+        (user_id,)).fetchone()
+    base = now_utc
+    if existing:
+        try:
+            exp = _parse_date(str(existing["expire_date"])[:10])
+        except Exception:
+            exp = now_utc
+        if exp > now_utc:
+            base = exp
+        c.execute("UPDATE subscriptions SET status = 'superseded' "
+                  "WHERE id = ? AND status = 'active'",
+                  (existing["id"],))
+    expire_str = _format_date(base + timedelta(days=int(days)))
+    cur = c.execute(
+        "INSERT INTO subscriptions (user_id, plan, start_date, "
+        "expire_date, status, license_id, selfbot_tag, created_at) "
+        "VALUES (?, ?, ?, ?, 'active', NULL, NULL, ?)",
+        (user_id, plan, _format_date(now_utc), expire_str, _now()))
+    return cur.lastrowid, expire_str
+
+
+def _agency_code_conn(c, user_id):
+    """کد نمایندگی موجود کاربر یا ساخت کد تازه (داخل تراکنش جاری)."""
+    _ensure_agency_tables(c)
+    row = c.execute("SELECT code FROM p2_resellers WHERE user_id = ?",
+                    (user_id,)).fetchone()
+    if row and row["code"]:
+        return str(row["code"]), False
+    chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    for _ in range(20):
+        code = "CIA-" + "".join(secrets.choice(chars) for _ in range(8))
+        clash = c.execute("SELECT 1 FROM p2_resellers WHERE code = ?",
+                          (code,)).fetchone()
+        if not clash:
+            break
+    if row:
+        c.execute("UPDATE p2_resellers SET code = ? WHERE user_id = ?",
+                  (code, user_id))
+    else:
+        c.execute(
+            "INSERT INTO p2_resellers (user_id, referrer_id, code, "
+            "created_at) VALUES (?, NULL, ?, ?)",
+            (user_id, code, _now()))
+    return code, True
+
+
+def wallet_purchasable_items(user_id=None, db_path=None) -> list:
+    """هرچه با موجودی کیف پول قابل خرید است: همه‌ی پلن‌های pricing
+    (از جمله دسته‌جمعی) + نمایندگی (قیمت dedicated_bot_price).
+
+    قیمت‌ها تومان‌اند — همان واحد موجودی کیف پول. قیمت USDT فاکتور
+    کریپتویی جدا می‌ماند و این خرید را عوض نمی‌کند."""
+    items = []
+    balance = None
+    with _wallet_conn(db_path, immediate=False) as c:
+        _ensure_wallet_columns(c)
+        if _table_exists_conn(c, "pricing"):
+            for r in c.execute(
+                    "SELECT * FROM pricing ORDER BY duration_days, plan"):
+                d = dict(r)
+                items.append({
+                    "key": "plan:" + str(d["plan"]),
+                    "kind": "plan",
+                    "plan": d["plan"],
+                    "label_fa": d["plan"],
+                    "price_toman": int(d["price_toman"]),
+                    "duration_days": int(d["duration_days"] or 0),
+                })
+        price = DEDICATED_BOT_PRICE_DEFAULT
+        if _table_exists_conn(c, "settings"):
+            row = c.execute(
+                "SELECT value FROM settings "
+                "WHERE key = 'dedicated_bot_price'").fetchone()
+            try:
+                if row and int(row["value"]) > 0:
+                    price = int(row["value"])
+            except (TypeError, ValueError):
+                pass
+        items.append({
+            "key": "agency",
+            "kind": "agency",
+            "plan": DEDICATED_BOT_PLAN,
+            "label_fa": "نمایندگی",
+            "price_toman": int(price),
+            "duration_days": 0,
+        })
+        if user_id:
+            row = c.execute(
+                "SELECT wallet_balance FROM users WHERE user_id = ?",
+                (int(user_id),)).fetchone()
+            balance = int(row["wallet_balance"] or 0) if row else 0
+    for it in items:
+        it["balance"] = balance
+        it["can_afford"] = (balance is not None
+                            and balance >= it["price_toman"])
+    return items
+
+
+def wallet_purchase(user_id: int, item_key: str, db_path=None) -> dict:
+    """خرید با موجودی کیف پول — اشتراک، نمایندگی و هر پلن قابل خرید.
+
+    اتمیک (BEGIN IMMEDIATE): چک موجودی + کسر + ثبت تراکنش + فعال‌سازی
+    اشتراک / ساخت نمایندگی در یک تراکنش. موجودی ناکافی = هیچ تغییری.
+    گزارش مبلغ + موجودی جدید + دلیل در صف ربات (crypto_notifications)
+    گذاشته می‌شود و در نتیجه هم برمی‌گردد.
+
+    item_key: «plan:<نام پلن>» یا «agency» (alias: dedicated_bot).
+    نمایندگی: نقش RESELLER (سقف ۵۰ مشتری، اگر نقش بالاتر ندارد) +
+    درخواست approved + کد نمایندگی ساخته و برای کاربر فرستاده می‌شود.
+    اگر از قبل نماینده/ادمین/مالک باشد، پولی کسر نمی‌شود و کد فعلی
+    برگردانده می‌شود (already_agency).
+    """
+    user_id = int(user_id)
+    key = str(item_key or "").strip()
+    if key in ("dedicated_bot", "reseller", DEDICATED_BOT_PLAN):
+        key = "agency"
+    is_agency = key == "agency"
+    plan_name = key[5:] if key.startswith("plan:") else None
+    if not is_agency and not plan_name:
+        return {"ok": False, "error": "invalid_item",
+                "message": "آیتم خرید نامعتبر است."}
+    order_id = None
+    result = None
+    with _wallet_conn(db_path) as c:
+        _ensure_wallet_columns(c)
+        urow = c.execute(
+            "SELECT wallet_balance FROM users WHERE user_id = ?",
+            (user_id,)).fetchone()
+        if urow is None:
+            return {"ok": False, "error": "user_not_found",
+                    "message": "کاربر پیدا نشد."}
+        balance = int(urow["wallet_balance"] or 0)
+        if is_agency:
+            price = DEDICATED_BOT_PRICE_DEFAULT
+            if _table_exists_conn(c, "settings"):
+                srow = c.execute(
+                    "SELECT value FROM settings "
+                    "WHERE key = 'dedicated_bot_price'").fetchone()
+                try:
+                    if srow and int(srow["value"]) > 0:
+                        price = int(srow["value"])
+                except (TypeError, ValueError):
+                    pass
+            days = 0
+            label = "نمایندگی"
+            # از قبل نماینده/ادمین است؟ پول دوباره گرفته نمی‌شود.
+            role = None
+            if _table_exists_conn(c, "admins"):
+                arow = c.execute(
+                    "SELECT role FROM admins WHERE user_id = ?",
+                    (user_id,)).fetchone()
+                role = arow["role"] if arow else None
+            if role in (ROLE_OWNER, ROLE_ADMIN, ROLE_RESELLER):
+                code, _new = _agency_code_conn(c, user_id)
+                return {"ok": True, "already_agency": True,
+                        "kind": "agency", "agency_code": code,
+                        "amount": 0, "balance": balance,
+                        "message": "از قبل نمایندگی داری؛ پولی کسر نشد. "
+                                   f"کد نمایندگی‌ات: {code}"}
+        else:
+            prow = c.execute(
+                "SELECT * FROM pricing WHERE plan = ?",
+                (plan_name,)).fetchone() \
+                if _table_exists_conn(c, "pricing") else None
+            if prow is None:
+                return {"ok": False, "error": "plan_not_found",
+                        "message": "این پلن پیدا نشد."}
+            price = int(prow["price_toman"])
+            days = int(prow["duration_days"] or 0)
+            label = f"اشتراک {plan_name}"
+            if price <= 0 or days <= 0:
+                return {"ok": False, "error": "invalid_plan",
+                        "message": "قیمت یا مدت این پلن معتبر نیست."}
+        if balance < price:
+            return {"ok": False, "error": "insufficient_balance",
+                    "balance": balance, "price_toman": price,
+                    "needed": price - balance,
+                    "message": f"موجودی کیف پولت کافی نیست: "
+                               f"{balance:,} تومان داری و این خرید "
+                               f"{price:,} تومان است "
+                               f"({price - balance:,} تومان کم داری)."}
+        new_balance = balance - price
+        cur = c.execute(
+            "UPDATE users SET wallet_balance = ? WHERE user_id = ? "
+            "AND wallet_balance >= ?",
+            (new_balance, user_id, price))
+        if cur.rowcount == 0:  # race — موجودی وسط کار عوض شده
+            return {"ok": False, "error": "insufficient_balance",
+                    "balance": balance, "price_toman": price,
+                    "message": "موجودی کیف پولت کافی نیست."}
+        reason = f"خرید {label} با موجودی کیف پول"
+        wcur = c.execute(
+            "INSERT INTO wallet_transactions (user_id, amount, "
+            "balance_after, type, ref, reason, created_by, created_at) "
+            "VALUES (?, ?, ?, 'payment', ?, ?, ?, ?)",
+            (user_id, -price, new_balance, f"wallet_purchase:{key}",
+             reason, user_id, _now()))
+        tx_id = wcur.lastrowid
+        _queue_wallet_report(c, user_id, -price, new_balance, reason, tx_id)
+        now_utc = datetime.now(timezone.utc)
+        result = {"ok": True, "kind": "agency" if is_agency else "plan",
+                  "item": key, "label_fa": label, "amount": price,
+                  "price_toman": price, "balance": new_balance,
+                  "tx_id": tx_id,
+                  "report": wallet_report_text(-price, new_balance,
+                                               reason, tx_id)}
+        if is_agency:
+            _ensure_agency_tables(c)
+            if _table_exists_conn(c, "admins"):
+                c.execute(
+                    "INSERT INTO admins (user_id, role, added_by, "
+                    "reseller_max_users, created_at) "
+                    "VALUES (?, 'RESELLER', ?, ?, ?) "
+                    "ON CONFLICT(user_id) DO NOTHING",
+                    (user_id, user_id, AGENCY_DEFAULT_MAX_USERS, _now()))
+            c.execute(
+                "INSERT INTO reseller_applications (user_id, status, "
+                "created_at, reviewed_at, reviewed_by) "
+                "VALUES (?, 'approved', ?, ?, ?)",
+                (user_id, _now(), _now(), user_id))
+            code, _new = _agency_code_conn(c, user_id)
+            result["agency_code"] = code
+            result["message"] = (
+                "🤝 **نمایندگی‌ات ساخته و فعال شد!**\n\n"
+                f"◈ کد نمایندگی تو: `{code}`\n"
+                f"◈ مبلغ پرداختی از کیف پول: {price:,} تومان\n"
+                f"◈ موجودی جدید: {new_balance:,} تومان\n\n"
+                "از پنل نمایندگی می‌توانی مشتری و لایسنس مدیریت کنی.")
+            # کد نمایندگی جدا هم در صف ربات می‌رود تا در پیوی کاربر برسد.
+            try:
+                c.execute(
+                    "INSERT INTO crypto_notifications (invoice_id, "
+                    "recipient_role, recipient_id, text, status, "
+                    "created_at) VALUES (NULL, 'user', ?, ?, 'queued', ?)",
+                    (user_id, result["message"], _now()))
+            except Exception:
+                pass
+        else:
+            sub_id, expire_str = _extend_subscription_conn(
+                c, user_id, plan_name, days, now_utc)
+            result.update({"plan": plan_name, "days": days,
+                           "subscription_id": sub_id,
+                           "expire_date": expire_str,
+                           "message": f"✅ اشتراک {plan_name} فعال شد "
+                                      f"({days} روز، تا {expire_str}). "
+                                      f"موجودی جدید: "
+                                      f"{new_balance:,} تومان."})
+        # سفارش paid برای سابقه مالی (اگر جدول orders هست).
+        if _table_exists_conn(c, "orders"):
+            order_no = "W-" + secrets.token_hex(5).upper()
+            ocur = c.execute(
+                "INSERT INTO orders (order_no, user_id, plan, "
+                "amount_toman, amount_usdt, status, pay_method, "
+                "created_at, expires_at, paid_at) "
+                "VALUES (?, ?, ?, ?, 0, 'paid', 'wallet', ?, ?, ?)",
+                (order_no, user_id,
+                 DEDICATED_BOT_PLAN if is_agency else plan_name,
+                 price, _now(), _now(), _now()))
+            order_id = ocur.lastrowid
+            result["order_id"] = order_id
+            result["order_no"] = order_no
+        if _table_exists_conn(c, "logs"):
+            c.execute(
+                "INSERT INTO logs (actor_id, action, details, created_at) "
+                "VALUES (?, 'wallet_purchase', ?, ?)",
+                (user_id, f"item={key}, amount={price}, "
+                          f"new_balance={new_balance}", _now()))
+    # پلن دسته‌جمعی: صندلی‌های بقیه اعضا مثل پرداخت کریپتویی ساخته شود
+    # (فقط روی DB اصلی؛ maybe_fulfill خودش idempotent است).
+    if order_id and not is_agency and plan_name \
+            and is_group_plan(plan_name) and (
+                not db_path
+                or os.path.abspath(str(db_path)) == os.path.abspath(DB_PATH)):
+        try:
+            maybe_fulfill_group_order(order_id=order_id)
+        except Exception:
+            pass
+    return result
+
+
+def _wheel_today(now=None) -> str:
+    """روز چرخ به وقت کابل (UTC+4:30 ثابت؛ افغانستان ساعت تابستانی ندارد)."""
+    dt = now or datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return (dt + timedelta(hours=4, minutes=30)).strftime(_DATE_FMT)
+
+
+def wheel_status_for(user_id: int, db_path=None, now=None) -> dict:
+    """وضعیت چرخ امروز + جوایز ممکن (روز اشتراک و شانس هرکدام)."""
+    today = _wheel_today(now)
+    row = None
+    with _wallet_conn(db_path, immediate=False) as c:
+        _ensure_wheel_tables(c)
+        row = c.execute(
+            "SELECT prize, value FROM wheel_spins "
+            "WHERE user_id = ? AND spin_date = ? ORDER BY id DESC LIMIT 1",
+            (int(user_id), today)).fetchone()
+        if row is None:
+            row = c.execute(
+                "SELECT prize, xp AS value FROM p2_wheel_spins "
+                "WHERE user_id = ? AND spin_date = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (int(user_id), today)).fetchone()
+    return {
+        "ok": True,
+        "spun_today": row is not None,
+        "today_prize": row["prize"] if row else None,
+        "today_days": int(row["value"] or 0) if row else None,
+        "prizes": [
+            {"days": d, "kind": "subscription_days", "value": d,
+             "prize": f"📅 {d} روز اشتراک",
+             "chance_percent": round(100.0 * w / WHEEL_PRIZE_TOTAL_WEIGHT, 3)}
+            for d, w in WHEEL_SUBSCRIPTION_PRIZES],
+    }
+
+
+def spin_wheel_subscription(user_id: int, db_path=None, now=None,
+                            _rng=None) -> dict:
+    """چرخ شانس روزانه: جایزه روز اشتراک (۱–۳۰) و همان لحظه فعال/تمدید.
+
+    روزی یک بار (روز کابل)؛ هر دو جدول wheel_spins و p2_wheel_spins
+    آینه می‌شوند. اگر امروز قبلاً چرخانده باشد already=True و جایزه
+    امروز برمی‌گردد — اشتراک دوباره داده نمی‌شود. اتمیک: ثبت چرخش و
+    تمدید اشتراک در یک تراکنش.
+    """
+    user_id = int(user_id)
+    now_utc = now or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+    today = _wheel_today(now_utc)
+    with _wallet_conn(db_path) as c:
+        _ensure_wheel_tables(c)
+        row = c.execute(
+            "SELECT prize, value FROM wheel_spins "
+            "WHERE user_id = ? AND spin_date = ? ORDER BY id DESC LIMIT 1",
+            (user_id, today)).fetchone()
+        if row is None:
+            row = c.execute(
+                "SELECT prize, xp AS value FROM p2_wheel_spins "
+                "WHERE user_id = ? AND spin_date = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (user_id, today)).fetchone()
+        if row is not None:
+            return {"ok": False, "already": True, "spun_today": True,
+                    "prize": row["prize"],
+                    "days": int(row["value"] or 0),
+                    "message": "امروز قبلاً چرخ را چرخانده‌ای — "
+                               "فردا دوباره بیا."}
+        rng = _rng or secrets.SystemRandom()
+        days = rng.choices(
+            [d for d, _w in WHEEL_SUBSCRIPTION_PRIZES],
+            weights=[w for _d, w in WHEEL_SUBSCRIPTION_PRIZES], k=1)[0]
+        prize = f"📅 {days} روز اشتراک"
+        c.execute(
+            "INSERT INTO wheel_spins (user_id, prize, kind, value, "
+            "spin_date, created_at) VALUES (?, ?, 'subscription_days', "
+            "?, ?, ?)",
+            (user_id, prize, int(days), today, _now()))
+        c.execute(
+            "INSERT INTO p2_wheel_spins (user_id, prize, xp, spin_date, "
+            "created_at) VALUES (?, ?, ?, ?, ?)",
+            (user_id, prize, int(days), today, _now()))
+        # اشتراک جایزه: پلن جاری کاربر حفظ می‌شود، وگرنه «چرخ شانس».
+        plan = "🎡 چرخ شانس"
+        existing = c.execute(
+            "SELECT plan FROM subscriptions WHERE user_id = ? "
+            "AND status = 'active' ORDER BY expire_date DESC LIMIT 1",
+            (user_id,)).fetchone()
+        if existing and existing["plan"]:
+            plan = str(existing["plan"])
+        sub_id, expire_str = _extend_subscription_conn(
+            c, user_id, plan, int(days), now_utc)
+        if _table_exists_conn(c, "logs"):
+            c.execute(
+                "INSERT INTO logs (actor_id, action, details, created_at) "
+                "VALUES (?, 'wheel_spin', ?, ?)",
+                (user_id, f"days={days}, expire={expire_str}", _now()))
+    return {"ok": True, "already": False, "spun_today": True,
+            "prize": prize, "kind": "subscription_days",
+            "days": int(days), "value": int(days),
+            "subscription_id": sub_id, "expire_date": expire_str,
+            "message": f"🎉 {days} روز اشتراک بردی! "
+                       f"اشتراکت تا {expire_str} فعال است."}
+
+
+def set_broadcast_expiry(broadcast_id: int, expiry_days: int,
+                         set_by=None, db_path=None, now=None) -> dict:
+    """انقضای پیام همگانی را ادمین تعیین می‌کند: ۱ تا ۳۰ روز از ساخت پیام."""
+    try:
+        days = int(expiry_days)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "invalid_expiry_days",
+                "message": "مدت ماندن اعلان باید عددی بین ۱ تا ۳۰ روز باشد."}
+    if not (NOTIFICATION_MIN_EXPIRY_DAYS <= days
+            <= NOTIFICATION_MAX_EXPIRY_DAYS):
+        return {"ok": False, "error": "invalid_expiry_days",
+                "message": "مدت ماندن اعلان باید بین ۱ تا ۳۰ روز باشد."}
+    now_utc = now or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+    with _wallet_conn(db_path) as c:
+        _ensure_notification_tables(c)
+        created = now_utc
+        if _table_exists_conn(c, "crypto_notifications"):
+            row = c.execute(
+                "SELECT created_at FROM crypto_notifications "
+                "WHERE id = ? AND recipient_role = 'broadcast'",
+                (int(broadcast_id),)).fetchone()
+            if row is None:
+                return {"ok": False, "error": "broadcast_not_found",
+                        "message": "پیام همگانی پیدا نشد."}
+            parsed = _parse_notif_dt(row["created_at"])
+            if parsed:
+                created = parsed
+        expires = created + timedelta(days=days)
+        c.execute(
+            "INSERT INTO notification_expiry (broadcast_id, expiry_days, "
+            "expires_at, set_by, created_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(broadcast_id) DO UPDATE SET "
+            "expiry_days = excluded.expiry_days, "
+            "expires_at = excluded.expires_at, "
+            "set_by = excluded.set_by",
+            (int(broadcast_id), days,
+             expires.strftime(_DATETIME_FMT), set_by, _now()))
+    return {"ok": True, "broadcast_id": int(broadcast_id),
+            "expiry_days": days,
+            "expires_at": expires.strftime(_DATETIME_FMT)}
+
+
+def _parse_notif_dt(value):
+    """رشته تاریخ اعلان (فرمت‌های ذخیره‌شده) → datetime آگاه از UTC."""
+    if not value:
+        return None
+    text = str(value).strip().replace("T", " ").replace("Z", "")[:19]
+    for fmt in (_DATETIME_FMT, _DATE_FMT):
+        try:
+            return datetime.strptime(text[:len("2026-01-01 00:00:00")
+                                          if fmt == _DATETIME_FMT else 10],
+                                     fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def notification_expiry_map(db_path=None, now=None) -> dict:
+    """{broadcast_id: expires_at} برای همگانی‌های زنده؛ پیش‌فرض ۲ روز."""
+    out = {}
+    with _wallet_conn(db_path, immediate=False) as c:
+        _ensure_notification_tables(c)
+        if not _table_exists_conn(c, "crypto_notifications"):
+            return out
+        custom = {int(r["broadcast_id"]): r["expires_at"] for r in c.execute(
+            "SELECT broadcast_id, expires_at FROM notification_expiry")}
+        for r in c.execute(
+                "SELECT id, created_at FROM crypto_notifications "
+                "WHERE recipient_role = 'broadcast'"):
+            if int(r["id"]) in custom:
+                out[int(r["id"])] = custom[int(r["id"])]
+            else:
+                created = _parse_notif_dt(r["created_at"])
+                if created:
+                    out[int(r["id"])] = (
+                        created + timedelta(
+                            days=NOTIFICATION_DEFAULT_EXPIRY_DAYS)
+                    ).strftime(_DATETIME_FMT)
+    return out
+
+
+def cleanup_expired_notifications(user_id=None, db_path=None,
+                                  now=None) -> dict:
+    """اعلان‌های منقضی را خودکار حذف می‌کند (هنگام خواندن لیست/زنگوله).
+
+    - پیام همگانی منقضی (پیش‌فرض ۲ روز، یا مدت ادمین ۱–۳۰ روز):
+      ردیفش برای همه حذف می‌شود + نشانه‌های خوانده/حذف‌شده‌اش.
+    - اعلان‌های شخصی قدیمی‌تر از ۲ روز (گزارش کیف پول، پاسخ تیکت،
+      کد هدیه): فقط از زنگوله‌ی همین کاربر dismiss می‌شوند؛ خود
+      تراکنش/تیکت/کد سر جایش می‌ماند.
+    برمی‌گرداند شمار حذف‌ها + نقشه انقضای همگانی‌های زنده برای UI.
+    """
+    now_utc = now or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+    deleted_broadcasts = 0
+    dismissed = 0
+    with _wallet_conn(db_path) as c:
+        _ensure_notification_tables(c)
+        if _table_exists_conn(c, "crypto_notifications"):
+            custom = {int(r["broadcast_id"]): r["expires_at"]
+                      for r in c.execute(
+                          "SELECT broadcast_id, expires_at "
+                          "FROM notification_expiry")}
+            expired_ids = []
+            for r in c.execute(
+                    "SELECT id, created_at FROM crypto_notifications "
+                    "WHERE recipient_role = 'broadcast'"):
+                exp_text = custom.get(int(r["id"]))
+                expires = _parse_notif_dt(exp_text) if exp_text else None
+                if expires is None:
+                    created = _parse_notif_dt(r["created_at"])
+                    if created:
+                        expires = created + timedelta(
+                            days=NOTIFICATION_DEFAULT_EXPIRY_DAYS)
+                if expires is not None and expires <= now_utc:
+                    expired_ids.append(int(r["id"]))
+            if expired_ids:
+                marks = ",".join("?" * len(expired_ids))
+                cur = c.execute(
+                    f"DELETE FROM crypto_notifications "
+                    f"WHERE id IN ({marks})", expired_ids)
+                deleted_broadcasts = cur.rowcount
+                c.execute(
+                    f"DELETE FROM notification_expiry "
+                    f"WHERE broadcast_id IN ({marks})", expired_ids)
+                keys = [f"broadcast:{i}" for i in expired_ids]
+                kmarks = ",".join("?" * len(keys))
+                for table in ("miniapp_notification_read",
+                              "miniapp_notification_dismissed"):
+                    c.execute(
+                        f"DELETE FROM {table} "
+                        f"WHERE notif_key IN ({kmarks})", keys)
+        if user_id:
+            cutoff = (now_utc - timedelta(
+                days=NOTIFICATION_DEFAULT_EXPIRY_DAYS)
+            ).strftime(_DATETIME_FMT)
+            old_keys = []
+            if _table_exists_conn(c, "wallet_transactions"):
+                old_keys += [f"wallet:{r[0]}" for r in c.execute(
+                    "SELECT id FROM wallet_transactions "
+                    "WHERE user_id = ? AND created_at <= ?",
+                    (int(user_id), cutoff))]
+            if _table_exists_conn(c, "ticket_messages") \
+                    and _table_exists_conn(c, "tickets"):
+                old_keys += [f"ticket:{r[0]}" for r in c.execute(
+                    "SELECT m.id FROM ticket_messages m "
+                    "JOIN tickets t ON t.id = m.ticket_id "
+                    "WHERE t.user_id = ? AND m.sender_role = 'admin' "
+                    "AND m.created_at <= ?",
+                    (int(user_id), cutoff))]
+            # کد هدیه: جدول redeem_codes اگر هست (نام ستون‌ها دفاعی).
+            if _table_exists_conn(c, "redeem_codes"):
+                cols = [r[1] for r in c.execute(
+                    "PRAGMA table_info(redeem_codes)")]
+                if "created_at" in cols:
+                    old_keys += [f"redeem:{r[0]}" for r in c.execute(
+                        "SELECT id FROM redeem_codes "
+                        "WHERE created_at <= ?", (cutoff,))]
+            if old_keys:
+                cur = c.executemany(
+                    "INSERT OR IGNORE INTO "
+                    "miniapp_notification_dismissed "
+                    "(user_id, notif_key, dismissed_at) VALUES (?, ?, ?)",
+                    [(int(user_id), k, _now()) for k in old_keys])
+                dismissed = cur.rowcount if cur.rowcount > 0 else 0
+    return {"ok": True, "deleted_broadcasts": deleted_broadcasts,
+            "dismissed": dismissed,
+            "broadcast_expires_at": {
+                str(k): v for k, v in
+                notification_expiry_map(db_path=db_path).items()},
+            "default_expiry_days": NOTIFICATION_DEFAULT_EXPIRY_DAYS}
+
+
+def mark_notifications_seen(user_id: int, keys, db_path=None) -> dict:
+    """دیده‌شدن اعلان = خوانده + حذف از لیست (دیگر نشان داده نمی‌شود).
+
+    هر دو جدول read و dismissed نوشته می‌شوند تا لیست فعلی مینی‌اپ
+    (که dismissed را فیلتر می‌کند) و شمارش زنگوله هر دو پاک شوند."""
+    clean = []
+    for k in keys or []:
+        k = str(k or "").strip()[:80]
+        if k and k not in clean:
+            clean.append(k)
+    if not clean:
+        return {"ok": True, "marked": 0}
+    with _wallet_conn(db_path) as c:
+        _ensure_notification_tables(c)
+        c.executemany(
+            "INSERT OR REPLACE INTO miniapp_notification_read "
+            "(user_id, notif_key, read_at) VALUES (?, ?, ?)",
+            [(int(user_id), k, _now()) for k in clean])
+        c.executemany(
+            "INSERT OR REPLACE INTO miniapp_notification_dismissed "
+            "(user_id, notif_key, dismissed_at) VALUES (?, ?, ?)",
+            [(int(user_id), k, _now()) for k in clean])
+    return {"ok": True, "marked": len(clean)}
+
+
 
 def list_wallet_transactions(user_id: int, limit: int = 20) -> list:
     """آخرین N تراکنشِ کیف پول کاربر — جدیدترین اول."""
@@ -8389,11 +9102,11 @@ HELPER_TRIGGERS = {".پنل", ".راهنما"}  # فقط با نقطه — بد�
 # متن زیر کپشن کارت پنل است؛ نام و آیدی عددی کاربر بالای آن می‌آید و
 # هیچ پاراگراف راهنما/پشتیبانی دیگری به پیام پنل اضافه نمی‌شود.
 HELPER_HOME_FA = (
-    "پنل مدیریت CiaNet Self ᵛ¹ˑ³\n"
+    "پنل مدیریت CiaNet Self ᵛ¹ˑ⁴\n"
     "گزینه‌های زیر را انتخاب بکن"
 )
 HELPER_HOME_EN = (
-    "CiaNet Self ᵛ¹ˑ³ Management Panel\n"
+    "CiaNet Self ᵛ¹ˑ⁴ Management Panel\n"
     "Choose an option below"
 )
 
@@ -8647,7 +9360,7 @@ DEBUG = os.environ.get("DEBUG", "").strip() == "1"
 # اجراست (مثلاً هنگام گزارش باگ، می‌توان از کاربر خواست این عدد را در
 # ابتدای لاگ اجرا چک کند تا مطمئن شد فایل صحیح deploy شده و __pycache__
 # قدیمی اجرا نمی‌شود).
-BUILD_VERSION = "CiaNet Self ᵛ¹ˑ³"
+BUILD_VERSION = "CiaNet Self ᵛ¹ˑ⁴"
 
 # ══════════════════════════════════════════════════════════════════
 #  PATCH (v2.4.0): سیستم چندزبانه (i18n)
@@ -10856,7 +11569,7 @@ async def _price_http_get_bytes(url: str, timeout: int = 8):
 
     def _fetch():
         req = _ur.Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.3)",
+            "User-Agent": "Mozilla/5.0 (compatible; CiaNet Self/1.4)",
             "Accept": "image/png,image/jpeg,*/*",
         })
         with _ur.urlopen(req, timeout=timeout) as r:
@@ -11440,7 +12153,7 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
         # ── پایین: یوزرنیم + برند/ساعت ──
         draw.text((72, 646), "@CiaNet_Self_bot", font=_font(27),
                   fill=tuple(accent) + (255,), anchor="la")
-        # نسخه ᵛ¹ˑ³ دستی رسم می‌شود چون فونت وزیرمتن گلیف ᵥ₁₂ ندارد
+        # نسخه ᵛ¹ˑ⁴ دستی رسم می‌شود چون فونت وزیرمتن گلیف ᵥ₁₂ ندارد
         # و خالی چاپ می‌شد؛ v و ارقام کوچک و پایین‌تر کشیده می‌شوند.
         _bf, _vf = _font(25, bold=False), _font(17, bold=False)
         try:
@@ -11452,13 +12165,13 @@ def render_price_card_bytes(title, rows, logo_bytes=None, accent=(255, 45, 120),
         _tw = draw.textlength(_time_part, font=_bf) if _time_part else 0
         _brand = "CiaNet Self "
         _bw2 = draw.textlength(_brand, font=_bf)
-        _vw = draw.textlength("v1.3", font=_vf)
+        _vw = draw.textlength("v1.4", font=_vf)
         _rx = W - 72
         if _time_part:
             draw.text((_rx, 646), _time_part, font=_bf, fill=muted,
                       anchor="ra")
             _rx -= _tw
-        draw.text((_rx - _vw, 660), "v1.3", font=_vf, fill=muted,
+        draw.text((_rx - _vw, 660), "v1.4", font=_vf, fill=muted,
                   anchor="la")
         draw.text((_rx - _vw - _bw2, 646), _brand, font=_bf, fill=muted,
                   anchor="la")
