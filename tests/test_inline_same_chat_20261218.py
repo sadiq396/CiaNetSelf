@@ -1,34 +1,36 @@
-"""Inline panel = exact sadiq path (user order 2026-12-18).
+"""Inline panel = byte-identical sadiq functions (user order 2026-12-18).
 
-sadiq worked everywhere: one plain inline_query(helper, "پنل") and
-results[0].click(target, hide_via=True) in the same chat. Later layers
-(entity=, button counting, retries, direct helper-PV send, photo cache,
-manual markup install) broke it live repeatedly. Keep them out.
+«نسخه sadiq بزار همون اپدیت بده»: sadiq is the base; v1.4 features are
+reapplied around it, but the inline handler/query/click and the panel
+card builder are not touched at all. Hashes below are the exact sadiq
+function sources; any edit to them fails this test. Telethon stays
+<1.45 (the sadiq generation): 1.45 builds style= buttons and breaks
+the inline photo result live; colour/premium-icon wiring fail-softs.
 """
-import pathlib
+import ast, hashlib, pathlib
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-self_src = (ROOT / "cianet/bots/self.py").read_text(encoding="utf-8")
-helper_src = (ROOT / "cianet/bots/helper.py").read_text(encoding="utf-8")
 
-panel_fn = self_src[self_src.index("async def _send_help_panel"):]
-panel_fn = panel_fn[:panel_fn.index("# ─── حذف پیام‌های خودم")]
-assert 'self.client.inline_query(\n                    self.HELPER_USERNAME,' in panel_fn
-assert '"راهنما" if help_only else "پنل"), timeout=20' in panel_fn
-assert "await results[0].click(target, hide_via=True)" in panel_fn
-for banned in ("entity=", "_inline_result_button_count(results",
-               "send_panel_direct", "پیوی ربات کمکی فرستادم"):
-    assert banned not in panel_fn, banned
+def fn_hash(path, name):
+    lines = (ROOT / path).read_text(encoding="utf-8").splitlines(True)
+    tree = ast.parse("".join(lines))
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name:
+            s = min([d.lineno for d in n.decorator_list] + [n.lineno])
+            return hashlib.sha256("".join(lines[s-1:n.end_lineno]).encode()).hexdigest()[:16]
+    raise AssertionError(name)
 
-inline_h = helper_src[helper_src.index("@self.client.on(events.InlineQuery)"):]
-assert "result = await self._panel_photo_result(event, lang)" in inline_h
-assert "await event.answer(\n                    [result], cache_time=0, private=True)" in inline_h
-for banned in ("wait_for", "_ensure_result_buttons", "_result_button_count",
-               "builder.article(\n                        title=\"CiaNet Self\""):
-    assert banned not in inline_h, banned
+EXPECTED = {
+    ("cianet/bots/helper.py", "_h_inline"): "2796d8de7d31d004",
+    ("cianet/bots/helper.py", "_panel_photo_result"): "fe4b93479689b588",
+    ("cianet/bots/helper.py", "_build_panel_card"): "f9317c568f066776",
+    ("cianet/bots/helper.py", "home_buttons"): "8a1b3a5641a88a14",
+    ("cianet/bots/helper.py", "_own_buttons"): "e2c0fc162939d317",
+    ("cianet/bots/self.py", "_send_help_panel"): "627b7b2ec727a389",
+}
+for (path, name), want in EXPECTED.items():
+    got = fn_hash(path, name)
+    assert got == want, f"{name} changed from sadiq: {got} != {want}"
 
-photo_fn = helper_src[helper_src.index("async def _panel_photo_result"):]
-photo_fn = photo_fn[:photo_fn.index("async def _send_panel_message")]
-assert "event.builder.photo(" in photo_fn
-for banned in ("_panel_photo_cache", "_ensure_result_buttons"):
-    assert banned not in photo_fn, banned
-print("OK inline sadiq path")
+req = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+assert "telethon>=1.36.0,<1.45.0" in req
+print("OK inline byte-identical to sadiq")
