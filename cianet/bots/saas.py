@@ -1717,16 +1717,22 @@ class SaaSBot:
                 body.append(f"{sign}{fa_digits(amt)} · {t_short} · {reason}")
         text = UI.screen(
             "💰 کیف پول", body=body,
-            hint="با موجودی کیف پول می‌توانی اشتراک و نمایندگی بخری؛ "
+            hint="با موجودی کیف پول می‌توانی اشتراک، کد لایسنس و نمایندگی بخری؛ "
+                 "کد لایسنس همان لحظه ساخته و در پیوی فرستاده می‌شود. "
                  "برای شارژ با پشتیبانی تماس بگیر.")
         buttons = []
-        # ᵛ¹ˑ⁴: خرید اشتراک/نمایندگی با موجودی کیف پول از پنل ربات.
+        # ᵛ¹ˑ⁴: خرید اشتراک/کد لایسنس/نمایندگی با موجودی کیف پول از پنل ربات.
         for _i, _it in enumerate(wallet_purchasable_items(uid)):
             if _it["kind"] == "agency":
                 buttons.append([UI.go(
                     f"🤝 خرید نمایندگی با کیف پول "
                     f"({fa_digits(_it['price_toman'])} تومان)",
                     "wallet_buy_agency", tone="success")])
+            elif _it["kind"] == "license":
+                buttons.append([UI.go(
+                    f"🎫 خرید کد لایسنس {_it['plan']} با کیف پول "
+                    f"({fa_digits(_it['price_toman'])} تومان)",
+                    f"wallet_buy:{_i}", tone="success")])
             elif not is_group_plan(_it["plan"]):
                 buttons.append([UI.go(
                     f"👛 خرید {_it['plan']} با کیف پول "
@@ -8530,7 +8536,11 @@ class SaaSBot:
         )
 
     async def _wallet_buy(self, event, item_key: str):
-        """ᵛ¹ˑ⁴: خرید مستقیم اشتراک/نمایندگی با موجودی کیف پول."""
+        """ᵛ¹ˑ⁴: خرید مستقیم اشتراک/کد لایسنس/نمایندگی با موجودی کیف پول.
+
+        کد لایسنس در متن نتیجه (message) با کد و موجودی جدید می‌آید و
+        گزارش مبلغ/موجودی/دلیل هم زیرش اضافه می‌شود؛ نسخه‌ی پیوی هم
+        از صف crypto_notifications می‌رسد."""
         res = wallet_purchase(event.sender_id, item_key)
         if not res.get("ok"):
             await event.answer(res.get("message") or "خرید انجام نشد.",

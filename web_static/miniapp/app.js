@@ -3989,27 +3989,37 @@
     ]).then(function (res) {
       var w = res[0] || {}, p = res[1] || {};
       var plans = arr(p, ['plans', 'items']);
-      var wItems = arr(res[3] || {}, ['items']);
+      var allWItems = arr(res[3] || {}, ['items']);
+      var wItems = allWItems.filter(function (it) { return it.kind !== 'license'; });
+      var licItems = allWItems.filter(function (it) { return it.kind === 'license'; });
+      var wBuyCard = function (it) {
+        var afford = it.can_afford !== false;
+        return '<div class="card flex wallet-buy-card" style="align-items:center">' +
+          '<span class="tile ' + (it.kind === 'agency' ? 'gold' : 'green') + '">' +
+          (it.kind === 'agency' ? ICON.users : it.kind === 'license' ? ICON.lock : ICON.wallet) + '</span>' +
+          '<span style="flex:1"><b>' + esc(it.label_fa || it.plan || 'خرید') +
+          '</b><br><small class="muted">' + faNum(it.price_toman, 0) + ' تومان' +
+          (it.duration_days ? ' • ' + faNum(it.duration_days, 0) + ' روز' : '') +
+          (it.kind === 'license' ? ' • یک‌بارمصرف' : '') +
+          (afford ? '' : ' • موجودی کافی نیست') + '</small></span>' +
+          '<button class="btn ' + (afford ? 'green' : 'ghost') +
+          ' small" type="button" data-wbuy="' + esc(it.key) +
+          '" data-wlabel="' + esc(it.label_fa || it.plan || '') +
+          '" data-wprice="' + esc(it.price_toman) + '">خرید با کیف پول</button></div>';
+      };
       var txs = arr(w, ['transactions', 'items']);
       view.innerHTML = head('موجودی من') +
         '<div class="card center"><div class="muted">موجودی کیف پول</div>' +
         '<div style="font-size:30px;font-weight:900;color:var(--gold)">' +
         faNum(w.balance != null ? w.balance : (state.me || {}).wallet_balance, 0) + '</div></div>' +
         '<h2 class="sec">خرید با موجودی کیف پول</h2>' +
-        (wItems.length ? wItems.map(function (it) {
-          var afford = it.can_afford !== false;
-          return '<div class="card flex wallet-buy-card" style="align-items:center">' +
-            '<span class="tile ' + (it.kind === 'agency' ? 'gold' : 'green') + '">' +
-            (it.kind === 'agency' ? ICON.users : ICON.wallet) + '</span>' +
-            '<span style="flex:1"><b>' + esc(it.label_fa || it.plan || 'خرید') +
-            '</b><br><small class="muted">' + faNum(it.price_toman, 0) + ' تومان' +
-            (it.duration_days ? ' • ' + faNum(it.duration_days, 0) + ' روز' : '') +
-            (afford ? '' : ' • موجودی کافی نیست') + '</small></span>' +
-            '<button class="btn ' + (afford ? 'green' : 'ghost') +
-            ' small" type="button" data-wbuy="' + esc(it.key) +
-            '" data-wlabel="' + esc(it.label_fa || it.plan || '') +
-            '" data-wprice="' + esc(it.price_toman) + '">خرید با کیف پول</button></div>';
-        }).join('') : '<div class="empty">آیتمی برای خرید با کیف پول نیست.</div>') +
+        (wItems.length ? wItems.map(wBuyCard).join('')
+          : '<div class="empty">آیتمی برای خرید با کیف پول نیست.</div>') +
+        '<h2 class="sec">خرید کد لایسنس</h2>' +
+        '<p class="muted">کد لایسنس همان لحظه‌ی پرداخت خودکار ساخته می‌شود؛ ' +
+        'یک‌بارمصرف است و با «فعال‌سازی با لایسنس» فعال می‌شود — برای خودت یا هر کس دیگری.</p>' +
+        (licItems.length ? licItems.map(wBuyCard).join('')
+          : '<div class="empty">پلنی برای خرید کد لایسنس نیست.</div>') +
         '<h2 class="sec">خرید اشتراک با تتر</h2>' +
         (plans.length ? plans.map(function (pl) {
           return '<div class="card flex" style="align-items:center"><span style="flex:1"><b>' +
@@ -4078,6 +4088,11 @@
                         esc(j.agency_code) + '" dir="ltr">' + esc(j.agency_code) +
                         '</span></p><p class="muted">برای کپی روی کد بزن؛ ' +
                         'کد در پیوی ربات هم فرستاده شد.</p>' : '') +
+                    (j.license_code
+                      ? '<p>کد لایسنس تو:</p><p><span class="cmd" data-copy="' +
+                        esc(j.license_code) + '" dir="ltr">' + esc(j.license_code) +
+                        '</span></p><p class="muted">برای کپی روی کد بزن؛ ' +
+                        'کد در پیوی ربات هم فرستاده شد و با «فعال‌سازی با لایسنس» فعال می‌شود.</p>' : '') +
                     '<p class="muted">مبلغ: ' + faNum(j.amount, 0) +
                     ' تومان • موجودی جدید: ' + faNum(j.balance, 0) + ' تومان</p>' +
                     '<button class="btn primary block" type="button" id="wbBack">' +

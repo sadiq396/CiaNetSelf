@@ -49,8 +49,14 @@ import time
 from datetime import datetime, timezone
 
 # ─── سقف‌ها (دیسک سرور کوچک است؛ همه قابل تنظیم از همین‌جا) ──────
-# حداکثر پیام نگه‌داشته‌شده برای هر چت پیوی (قدیمی‌ترها هرس می‌شوند).
-MAX_MESSAGES_PER_CHAT = 1000
+# حداکثر پیام نگه‌داشته‌شده برای هر چت (قدیمی‌ترها هرس می‌شوند).
+# خروجی پیوی = همه‌ی پیام‌ها (متن ارزان است؛ سقف رسانه‌ی مالک
+# پایین‌تر دیسک را نگه می‌دارد)، پس سقف متن بالا است تا پیوی
+# بلند وسط خروجی بریده نشود. خروجی گروه جدا سقف خودش را دارد.
+MAX_MESSAGES_PER_CHAT = 20000
+# خروجی گروه/کانال فقط تازه‌ترین ۵۰ پیام است (خواسته‌ی مالک)؛
+# پیوی سقف تعداد ندارد و همه‌ی پیام‌هایش می‌آید.
+GROUP_EXPORT_MESSAGE_LIMIT = 50
 # حداکثر اندازه‌ی یک رسانه برای ذخیره روی دیسک (هم‌سقف کش ردیاب).
 MAX_MEDIA_BYTES = 8 * 1024 * 1024
 # سقف مجموع رسانه‌ی آرشیو هر مالک؛ رد شدن از آن یعنی رسانه‌ی
@@ -64,6 +70,30 @@ MAX_EMBED_TOTAL_BYTES = 40 * 1024 * 1024
 MAX_AVATAR_BYTES = 512 * 1024
 
 TELEGRAM_SERVICE_ID = 777000
+
+
+def is_group_chat_id(chat_id) -> bool:
+    """chat_id علامت‌دار تلتون: منفی = گروه/کانال، مثبت = پیوی آدم."""
+    try:
+        return int(chat_id) < 0
+    except (TypeError, ValueError):
+        return False
+
+
+def export_message_limit(chat_id, is_group=None):
+    """سقف تعداد پیام خروجی: گروه ۵۰ تای تازه، پیوی None (همه)."""
+    group = is_group_chat_id(chat_id) if is_group is None else bool(is_group)
+    return GROUP_EXPORT_MESSAGE_LIMIT if group else None
+
+
+def trim_export_messages(messages, chat_id, is_group=None):
+    """پیام‌های خروجی (ترتیب زمانی) با سقف گروه؛ پیوی دست‌نخورده."""
+    msgs = list(messages or [])
+    limit = export_message_limit(chat_id, is_group=is_group)
+    if limit is not None and len(msgs) > limit:
+        return msgs[-limit:]
+    return msgs
+
 
 _EXPORT_COMMANDS = {
     "خروجی چت", "خروجی", "export chat", "chat export", "export",
@@ -602,17 +632,29 @@ class ChatArchiveStore:
                 (int(owner_id), int(chat_id))).fetchone()
         return dict(row) if row else None
 
-    def list_messages(self, owner_id, chat_id, limit=None):
+    def list_messages(self, owner_id, chat_id, limit=None,
+                      latest_limit=None):
         self.ensure_tables()
-        sql = ("SELECT * FROM chat_archive_messages"
-               " WHERE owner_id = ? AND chat_id = ?"
-               " ORDER BY date_ts ASC, msg_id ASC")
-        params = [int(owner_id), int(chat_id)]
-        if limit:
-            sql += " LIMIT ?"
-            params.append(int(limit))
+        # latest_limit یعنی تازه‌ترین N پیام (خروجی گروه) ولی با
+        # همان ترتیب زمانی صعودی برگردانده می‌شوند؛ limit قدیمی
+        # (اولین N پیام) برای سازگاری صدا‌زننده‌های قبلی مانده است.
+        if latest_limit:
+            sql = ("SELECT * FROM chat_archive_messages"
+                   " WHERE owner_id = ? AND chat_id = ?"
+                   " ORDER BY date_ts DESC, msg_id DESC LIMIT ?")
+            params = [int(owner_id), int(chat_id), int(latest_limit)]
+        else:
+            sql = ("SELECT * FROM chat_archive_messages"
+                   " WHERE owner_id = ? AND chat_id = ?"
+                   " ORDER BY date_ts ASC, msg_id ASC")
+            params = [int(owner_id), int(chat_id)]
+            if limit:
+                sql += " LIMIT ?"
+                params.append(int(limit))
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
+        if latest_limit:
+            rows = list(reversed(rows))
         out = []
         for r in rows:
             row = dict(r)
@@ -1842,7 +1884,8 @@ def build_chat_html(profile, messages, *, tz=None, reason="",
 
 def write_export_file(store, owner_id, chat_id, *, profile=None,
                       reason="", tz=None, out_dir=None,
-                      media_base=None, allow_empty=False):
+                      media_base=None, allow_empty=False,
+                      is_group=None):
     """از آرشیو یک چت فایل HTML می‌سازد؛ (مسیر, تعداد پیام) یا (None, 0).
 
     allow_empty=True یعنی حتی چت بدون پیام ذخیره‌شده هم صفحه‌اش
@@ -1851,7 +1894,12 @@ def write_export_file(store, owner_id, chat_id, *, profile=None,
     """
     if int(chat_id) == TELEGRAM_SERVICE_ID:
         return None, 0
-    messages = store.list_messages(owner_id, chat_id)
+    # گروه: فقط تازه‌ترین ۵۰ پیام از آرشیو خوانده می‌شود (نه همه‌ی
+    # آرشیو و بعد برش) تا ساخت صفحه روی سرور ضعیف سریع بماند؛
+    # پیوی: همه‌ی پیام‌ها.
+    messages = store.list_messages(
+        owner_id, chat_id,
+        latest_limit=export_message_limit(chat_id, is_group=is_group))
     if not messages and not allow_empty:
         return None, 0
     chat = store.get_chat(owner_id, chat_id) or {}
@@ -1922,7 +1970,7 @@ def is_short_code(value) -> bool:
 def create_export_link(store, owner_id, chat_id, *, profile=None,
                        reason="", tz=None,
                        ttl_seconds=EXPORT_LINK_TTL_SECONDS,
-                       allow_empty=False):
+                       allow_empty=False, is_group=None):
     """اسنپ‌شات HTML + کد کوتاه لینک می‌سازد؛ (code, تعداد پیام).
 
     صفحه رسانه‌اش را از ‎/e/<code>/media/<msg_id>‎ می‌گیرد، پس
@@ -1946,7 +1994,7 @@ def create_export_link(store, owner_id, chat_id, *, profile=None,
     path, count = write_export_file(
         store, owner_id, chat_id, profile=profile, reason=reason,
         tz=tz, media_base=f"/e/{code}/media",
-        allow_empty=allow_empty)
+        allow_empty=allow_empty, is_group=is_group)
     if not path:
         return None, 0
     long_token = secrets.token_urlsafe(32)

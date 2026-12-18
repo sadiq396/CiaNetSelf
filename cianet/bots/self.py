@@ -92,6 +92,127 @@ _FFMPEG_MISSING_FA = (
     "اینستالر ویندوز (install-windows.ps1) را دوباره اجرا کن تا خودش "
     "ffmpeg را نصب کند، بعد دوباره امتحان کن.")
 
+# ─── سقف زمانی سخت خروجی چت + تبدیل به دایره (گیر ۹۰٪) ─────────
+# نوار AnimatedProgress عمداً تا ۹۰ بالا می‌رود و ۱۰۰ فقط با پایان
+# واقعی کار می‌آید؛ پس هر مرحله‌ای که timeout نداشته باشد روی
+# سرور ضعیف (ویندوز ۱ گیگ) برای همیشه «۹۰٪» دیده می‌شود. قانون:
+# هر دانلود/خواندن تاریخچه/ffmpeg/ارسال سقف زمانی خودش را دارد و
+# پایان همیشه یا ۱۰۰٪ است یا خطای فارسی واضح — هرگز گیر روی ۹۰.
+_EXPORT_GROUP_LIMIT = 50          # خروجی گروه: تازه‌ترین ۵۰ پیام
+_EXPORT_RESOLVE_TIMEOUT = 20      # get_entity + اسکن دیالوگ‌ها
+_EXPORT_PROFILE_TIMEOUT = 8       # بیو/عکس پروفایل/مشخصات خودی
+_EXPORT_HISTORY_TIMEOUT_PV = 45   # پیوی: همه‌ی پیام‌ها، با مهلت
+_EXPORT_HISTORY_TIMEOUT_GROUP = 20
+_EXPORT_MEDIA_TOTAL_TIMEOUT = 45  # مجموع دانلود رسانه‌ی خروجی
+_EXPORT_MEDIA_FILE_TIMEOUT = 10   # هر رسانه جدا
+_EXPORT_MEDIA_MAX_DOWNLOADS = 25
+_EXPORT_MEDIA_BUDGET_BYTES = 24 * 1024 * 1024
+_EXPORT_MEDIA_MAX_FILE_BYTES = 8 * 1024 * 1024
+_EXPORT_BULK_TIMEOUT = 45         # ذخیره‌ی تاریخچه در آرشیو
+_EXPORT_LINK_TIMEOUT = 45         # ساخت HTML + لینک
+_EXPORT_DELIVER_TIMEOUT = 25      # تحویل لینک به پیوی ربات کمکی
+_CONVERT_DOWNLOAD_TIMEOUT = 45
+_CONVERT_FFMPEG_TIMEOUT = 45      # فیلم → دایره
+_CONVERT_FFMPEG_PHOTO_TIMEOUT = 20
+_CONVERT_SEND_TIMEOUT = 45
+_CONVERT_MAX_VIDEO_BYTES = 100 * 1024 * 1024
+
+
+def _export_is_group(chat_id, entity=None) -> bool:
+    """گروه/کانال؟ chat_id منفی یا entity دارای عنوان (نه آدم)."""
+    try:
+        if int(chat_id) < 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    if entity is not None and getattr(entity, "title", None) \
+            and not getattr(entity, "first_name", None):
+        return True
+    return False
+
+
+async def _collect_with_deadline(aiter, timeout):
+    """جمع‌کردن async iterator با مهلت سخت؛ (آیتم‌ها, کامل‌شد؟).
+
+    مهلت که تمام شود همان‌چه تا آن لحظه آمده برمی‌گردد (تاریخچه‌ی
+    ناقص ولی خروجی ساخته می‌شود) به‌جای گیرکردن نامحدود روی ۹۰٪.
+    """
+    items = []
+    deadline = time.monotonic() + float(timeout)
+    iterator = aiter.__aiter__()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return items, False
+        try:
+            item = await asyncio.wait_for(
+                iterator.__anext__(), timeout=remaining)
+        except StopAsyncIteration:
+            return items, True
+        except (asyncio.TimeoutError, TimeoutError):
+            return items, False
+        except Exception:
+            # قطع اتصال/فlood وسط خواندن: همان‌چه آمده نگه داشته
+            # می‌شود تا خروجی از آن ساخته شود، نه از صفر.
+            return items, False
+        items.append(item)
+
+
+async def _run_ffmpeg(argv, timeout):
+    """اجرای ffmpeg با کشتن واقعی پروسه هنگام timeout.
+
+    asyncio subprocess است تا با تمام‌شدن مهلت خودِ ffmpeg کشته
+    شود (نه اینکه ترد/پروسه در پس‌زمینه روی سرور ۱ گیگ بماند و
+    تبدیل بعدی را هم خفه کند). برمی‌گرداند: (returncode, stderr).
+    timeout یعنی TimeoutError.
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE)
+    except NotImplementedError:
+        # لوپ سلکتور ویندوز subprocess ناهمگام ندارد؛ subprocess.run
+        # با timeout خودش پروسه را می‌کشد و ترد تمام می‌شود.
+        try:
+            done = await asyncio.to_thread(
+                subprocess.run, argv, capture_output=True,
+                timeout=float(timeout))
+        except subprocess.TimeoutExpired:
+            raise TimeoutError("ffmpeg timeout") from None
+        return done.returncode, done.stderr or b""
+    try:
+        _out, err = await asyncio.wait_for(
+            proc.communicate(), timeout=float(timeout))
+    except BaseException:
+        # timeout یا کنسل: ffmpeg نباید زنده بماند.
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except Exception:
+            pass
+        raise
+    return proc.returncode, err or b""
+
+
+def _circle_film_argv(ffmpeg, src, out):
+    """آرگومان ffmpeg فیلم→دایره، سبک برای سرور ۱ گیگ/۱ هسته.
+
+    ۴۸۰×۴۸۰ (نه ۶۴۰)، ultrafast، crf 28، ۲۴ فریم، یک ترد و سقف
+    ۶۰ ثانیه: روی EPYC تک‌هسته چند برابر سریع‌تر از تنظیم قبلی.
+    """
+    return [ffmpeg, "-nostdin", "-loglevel", "error", "-y",
+            "-i", src, "-t", "60",
+            "-vf", "crop=min(iw\\,ih):min(iw\\,ih),scale=480:480,setsar=1",
+            "-r", "24", "-threads", "1",
+            "-c:v", "libx264", "-preset", "ultrafast",
+            "-crf", "28", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "64k",
+            "-movflags", "+faststart", out]
+
 # پیشوند دستورهای سلف‌بات (UPGRADE_PLAN §3): همه‌ی دستورها با «.» هم کار
 # می‌کنند (مثل `.پنل`)؛ شکل بدون نقطه دستور نیست و کار نمی‌کند. پیشوند از
 # همین‌جا قابل تغییر است؛ فقط یک کاراکترِ اولِ پیام برداشته می‌شود.
@@ -2767,7 +2888,7 @@ class SelfBot:
         """نوار پیشرفت 0 تا 100 برای انتظارهای شبکه‌ای (قیمت و…):
         کم‌کم تا 90 پر می‌شود، با رسیدن نتیجه 100 و با خطا ❌."""
         async def _edit(text):
-            await event.edit(text)
+            await asyncio.wait_for(event.edit(text), timeout=10)
         return AnimatedProgress(
             _edit, title, cap=90, interval=0.9, tau=2.5).start()
 
@@ -2781,12 +2902,14 @@ class SelfBot:
         """پیام پیشرفت در پیوی ربات کمکی؛ (msg, edit) یا (None, None)."""
         try:
             from cianet.bots.helper import HelperBot as _HB
-            msg = await _HB.send_via_helper(
-                owner_id, progress_text(title, 0))
+            msg = await asyncio.wait_for(
+                _HB.send_via_helper(owner_id, progress_text(title, 0)),
+                timeout=15)
             if msg is None:
                 return None, None
             async def _edit(text, _m=msg):
-                await _HB.edit_via_helper(_m, text)
+                await asyncio.wait_for(
+                    _HB.edit_via_helper(_m, text), timeout=10)
             return msg, _edit
         except Exception:
             return None, None
@@ -5332,55 +5455,89 @@ class SelfBot:
         await _say(result)
 
     async def _handle_photo_convert(self, event, kind: str) -> None:
-        """تبدیل عکسِ ریپلای‌شده (UPGRADE_PLAN §16).
+        """تبدیل عکس/فیلمِ ریپلای‌شده (دایره/استیکر/گیف).
 
-        kind: "circle" (ویدیوی دایره‌ای ۳ ثانیه‌ای)، "sticker" (استیکر
-            WEBP ۵۱۲)، "gif" (گیف با زومِ آرام).
-        فقط Pillow (در صورت نصب) و ffmpeg (در صورت نصب) استفاده می‌شود؛
-        وابستگیِ سختِ جدید اضافه نمی‌شود — اگر چیزی نباشد، به‌جای خطای
-        خاموش، پیامِ فارسیِ راهنما می‌آید. فایل‌های موقت همیشه پاک می‌شوند.
+        هر مرحله (دانلود، ffmpeg، ارسال) مهلت سخت دارد و عنوان
+        نوار با هر مرحله عوض می‌شود؛ پایان همیشه یا حذف پیام دستور
+        بعد از ارسال موفق است یا خطای فارسی واضح — هرگز گیر روی ۹۰٪
+        (علت قبلی: دانلود/ارسال بدون timeout و ffmpeg سنگین ۶۴۰ با
+        مهلت ۱۸۰ ثانیه روی سرور ۱ گیگ).
         """
         if not event.is_reply:
             await event.edit("ℹ️ روی یک عکس ریپلای کن و بعد دستور را بزن")
             return
-        r = await event.get_reply_message()
+        try:
+            r = await asyncio.wait_for(
+                event.get_reply_message(), timeout=15)
+        except Exception:
+            r = None
         _is_video = bool(r is not None and (getattr(r, "video", None)
                          or getattr(r, "video_note", None)
                          or getattr(r, "gif", None)))
         if r is None or not (getattr(r, "photo", None) or _is_video):
             await event.edit("ℹ️ روی یک عکس یا ویدیو ریپلای کن و بعد دستور را بزن")
             return
-        _prog = self._wait_progress(event, "⏳ در حال تبدیل…")
+        _size = getattr(getattr(r, "file", None), "size", None)
+        if _is_video and _size and _size > _CONVERT_MAX_VIDEO_BYTES:
+            await event.edit(
+                "❌ فیلم خیلی بزرگ است؛ فیلم کوتاه‌تر/کم‌حجم‌تری "
+                "را ریپلای کن تا دایره‌اش ساخته شود")
+            return
+        _prog_box = [self._wait_progress(
+            event, "⏳ در حال دانلود عکس/فیلم…")]
+
+        async def _stage(title):
+            # عنوان تازه = نوار از صفرِ همان مرحله؛ کاربر می‌بیند
+            # کار کجاست و روی ۹۰٪ مرحله‌ی قبلی گیر نمی‌کند.
+            old = _prog_box[0]
+            if old is not None:
+                try:
+                    await old.stop()
+                except Exception:
+                    pass
+            _prog_box[0] = self._wait_progress(event, title)
+
         _base = os.path.join(DOWNLOADS_DIR, f"conv_{random.randint(100000, 9999999)}")
         src = _base + (".mp4" if _is_video else ".jpg")
         _tmp_files = [src]
+        _ok, _err = False, None
         try:
-            dl = await r.download_media(file=src)
-            if not dl or not os.path.exists(src):
-                await event.edit("❌ دانلود عکس/ویدیو ناموفق بود")
-                return
-            _chmod_private(src, 0o600)
-            if kind == "sticker":
-                await self._convert_to_sticker(event, src, _base, _tmp_files)
-            elif kind == "circle":
-                await self._convert_to_circle(event, src, _base, _tmp_files)
-            else:
-                await self._convert_to_gif(event, src, _base, _tmp_files)
+            try:
+                dl = await asyncio.wait_for(
+                    r.download_media(file=src),
+                    timeout=_CONVERT_DOWNLOAD_TIMEOUT)
+            except (asyncio.TimeoutError, TimeoutError):
+                _err = ("❌ دانلود عکس/فیلم طول کشید و متوقف شد؛ "
+                        "دوباره امتحان کن")
+                dl = None
+            if _err is None and (not dl or not os.path.exists(src)):
+                _err = "❌ دانلود عکس/فیلم ناموفق بود"
+            if _err is None:
+                _chmod_private(src, 0o600)
+                if kind == "sticker":
+                    _ok, _err = await self._convert_to_sticker(
+                        event, src, _base, _tmp_files, stage=_stage)
+                elif kind == "circle":
+                    _ok, _err = await self._convert_to_circle(
+                        event, src, _base, _tmp_files, stage=_stage)
+                else:
+                    _ok, _err = await self._convert_to_gif(
+                        event, src, _base, _tmp_files, stage=_stage)
         except errors.FloodWaitError as _fwe:
             _wait = int(_fwe.seconds or 30)
             self._flood_until = time.time() + _wait + 2
-            try:
-                await event.edit(f"⏳ تلگرام محدود کرد؛ {_wait} ثانیه دیگر دوباره تلاش کن")
-            except Exception:
-                pass
+            _err = f"⏳ تلگرام محدود کرد؛ {_wait} ثانیه دیگر دوباره تلاش کن"
+        except (asyncio.TimeoutError, TimeoutError):
+            _err = ("❌ تبدیل طول کشید و متوقف شد؛ "
+                    "فیلم کوتاه‌تری امتحان کن")
         except Exception as e:
-            try:
-                await event.edit(_friendly_error(e, "selfbot_cmd"))
-            except Exception:
-                pass
+            _err = _friendly_error(e, "selfbot_cmd")
         finally:
+            # اول نوار متوقف می‌شود تا ادیتِ پایانی (خطا/حذف) را
+            # ادیت دیررس نوار روی ۹۰٪ برنگرداند.
             try:
-                await _prog.stop()
+                if _prog_box[0] is not None:
+                    await _prog_box[0].stop()
             except Exception:
                 pass
             for _p in _tmp_files:
@@ -5389,167 +5546,210 @@ class SelfBot:
                         os.remove(_p)
                 except Exception:
                     pass
+        if _ok:
+            try:
+                await asyncio.wait_for(event.delete(), timeout=10)
+            except Exception:
+                pass
+        elif _err:
+            try:
+                await asyncio.wait_for(event.edit(_err), timeout=10)
+            except Exception:
+                pass
 
-    async def _convert_to_sticker(self, event, src, base, tmp_files) -> None:
-        """عکس → استیکر WEBP با ضلعِ بزرگ ۵۱۲ (استاندارد تلگرام)."""
+    async def _convert_to_sticker(self, event, src, base, tmp_files,
+                                  stage=None):
+        """عکس → استیکر WEBP با ضلعِ بزرگ ۵۱۲. (موفق؟, خطای فارسی)"""
         try:
             from PIL import Image
         except ImportError:
-            await event.edit("❌ برای ساخت استیکر Pillow لازم است و نصب نیست")
-            return
+            return False, "❌ برای ساخت استیکر Pillow لازم است و نصب نیست"
         if src.endswith(".mp4"):
             _ffmpeg = find_ffmpeg()
             if _ffmpeg is None:
-                await event.edit(_FFMPEG_MISSING_FA)
-                return
+                return False, _FFMPEG_MISSING_FA
+            if stage is not None:
+                await stage("⏳ در حال ساخت استیکر…")
             _frame = base + "_frame.jpg"
             tmp_files.append(_frame)
-            _proc = await asyncio.to_thread(
-                subprocess.run,
-                [_ffmpeg, "-y", "-i", src, "-frames:v", "1", _frame],
-                capture_output=True, timeout=60)
-            if _proc.returncode != 0 or not os.path.exists(_frame):
-                await event.edit("❌ ساخت استیکر از ویدیو ناموفق بود")
-                return
+            try:
+                _rc, _e = await _run_ffmpeg(
+                    [_ffmpeg, "-nostdin", "-loglevel", "error", "-y",
+                     "-i", src, "-frames:v", "1", _frame],
+                    timeout=_CONVERT_FFMPEG_PHOTO_TIMEOUT)
+            except (asyncio.TimeoutError, TimeoutError):
+                return False, ("❌ ساخت استیکر از فیلم طول کشید و "
+                               "متوقف شد؛ فیلم کوتاه‌تری امتحان کن")
+            if _rc != 0 or not os.path.exists(_frame):
+                return False, "❌ ساخت استیکر از ویدیو ناموفق بود"
             src = _frame
         out = base + ".webp"
         tmp_files.append(out)
-        img = Image.open(src).convert("RGBA")
-        img.thumbnail((512, 512), Image.LANCZOS)
-        img.save(out, "WEBP")
+
+        def _make():
+            img = Image.open(src).convert("RGBA")
+            img.thumbnail((512, 512), Image.LANCZOS)
+            img.save(out, "WEBP")
+
+        await asyncio.wait_for(asyncio.to_thread(_make), timeout=30)
+        if stage is not None:
+            await stage("⏳ در حال ارسال استیکر…")
         # send_file فایلِ ‎.webp را به‌عنوان استیکر می‌فرستد.
-        await self.client.send_file(event.chat_id, out, force_document=False)
-        try:
-            await event.delete()
-        except Exception:
-            pass
+        await asyncio.wait_for(
+            self.client.send_file(event.chat_id, out,
+                                  force_document=False),
+            timeout=_CONVERT_SEND_TIMEOUT)
+        return True, None
 
-    async def _convert_to_circle(self, event, src, base, tmp_files) -> None:
-        """عکس → ویدیوی دایره‌ای (video note) حدود ۳ ثانیه.
+    async def _convert_to_circle(self, event, src, base, tmp_files,
+                                 stage=None):
+        """عکس/فیلم → ویدیوی دایره‌ای (video note).
 
-        مربع‌برش با Pillow (اگر باشد) + حلقه‌ی ۳ ثانیه‌ای با ffmpeg؛
-        تلگرام ویدیوی video_note را خودش دایره‌ای نشان می‌دهد. بدون
-        ffmpeg نمی‌شود از یک عکسِ ثابت ویدیو ساخت — در آن صورت پیامِ
-        راهنما می‌آید (به‌جای ارسالِ عکسِ معمولی به‌جای video note).
+        فیلم: ۴۸۰×۴۸۰ ultrafast/crf28 با مهلت سخت و کشتن ffmpeg
+        هنگام timeout؛ عکس: حلقه‌ی ۳ ثانیه‌ای. (موفق؟, خطای فارسی)
         """
         _ffmpeg = find_ffmpeg()
         if _ffmpeg is None:
-            await event.edit(_FFMPEG_MISSING_FA)
-            return
+            return False, _FFMPEG_MISSING_FA
         if src.endswith(".mp4"):
             out = base + "_note.mp4"
             tmp_files.append(out)
+            if stage is not None:
+                await stage("⏳ در حال تبدیل فیلم به دایره…")
             try:
-                _proc = await asyncio.to_thread(
-                    subprocess.run,
-                    [_ffmpeg, "-y", "-i", src, "-t", "60",
-                     "-vf", "crop=min(iw\\,ih):min(iw\\,ih),scale=640:640,setsar=1",
-                     "-r", "30", "-c:v", "libx264", "-preset", "veryfast",
-                     "-crf", "23", "-pix_fmt", "yuv420p",
-                     "-c:a", "aac", "-b:a", "96k",
-                     "-movflags", "+faststart", out],
-                    capture_output=True, timeout=180)
-            except subprocess.TimeoutExpired:
-                await event.edit("❌ تبدیل فیلم به دایره طول کشید و متوقف شد؛ فیلم کوتاه‌تری امتحان کن")
-                return
-            if _proc.returncode != 0 or not os.path.exists(out):
-                await event.edit("❌ ساخت ویدیوی دایره‌ای ناموفق بود")
-                return
-            await self.client.send_file(event.chat_id, out, video_note=True)
+                _rc, _e = await _run_ffmpeg(
+                    _circle_film_argv(_ffmpeg, src, out),
+                    timeout=_CONVERT_FFMPEG_TIMEOUT)
+            except (asyncio.TimeoutError, TimeoutError):
+                return False, ("❌ تبدیل فیلم به دایره طول کشید و "
+                               "متوقف شد؛ فیلم کوتاه‌تری امتحان کن")
+            if _rc != 0 or not os.path.exists(out) \
+                    or os.path.getsize(out) == 0:
+                return False, "❌ ساخت ویدیوی دایره‌ای ناموفق بود"
+            if stage is not None:
+                await stage("⏳ در حال ارسال ویدیوی دایره‌ای…")
             try:
-                await event.delete()
-            except Exception:
-                pass
-            return
+                await asyncio.wait_for(
+                    self.client.send_file(event.chat_id, out,
+                                          video_note=True),
+                    timeout=_CONVERT_SEND_TIMEOUT)
+            except (asyncio.TimeoutError, TimeoutError):
+                return False, ("❌ ارسال ویدیوی دایره‌ای طول کشید؛ "
+                               "دوباره امتحان کن")
+            return True, None
         square = base + "_sq.jpg"
         tmp_files.append(square)
         try:
             from PIL import Image
-            img = Image.open(src).convert("RGB")
-            w, h = img.size
-            side = min(w, h)
-            img = img.crop(((w - side) // 2, (h - side) // 2,
-                            (w + side) // 2, (h + side) // 2))
-            img = img.resize((640, 640), Image.LANCZOS)
-            img.save(square, "JPEG", quality=92)
+
+            def _square():
+                img = Image.open(src).convert("RGB")
+                w, h = img.size
+                side = min(w, h)
+                img = img.crop(((w - side) // 2, (h - side) // 2,
+                                (w + side) // 2, (h + side) // 2))
+                img = img.resize((480, 480), Image.LANCZOS)
+                img.save(square, "JPEG", quality=90)
+
+            await asyncio.wait_for(
+                asyncio.to_thread(_square), timeout=30)
             _in = square
         except ImportError:
             _in = src  # بدون Pillow: برش/تغییراندازه را خودِ ffmpeg انجام می‌دهد
         out = base + ".mp4"
         tmp_files.append(out)
-        # -loop 1 روی عکسِ ثابت + ‎-t 3 یعنی ویدیوی ۳ ثانیه‌ای؛ crop/scale
-        # مربع ۶۴۰×۶۴۰؛ بدون صدا؛ yuv420p برای سازگاری با تلگرام.
-        _proc = await asyncio.to_thread(
-            subprocess.run,
-            [_ffmpeg, "-y", "-loop", "1", "-i", _in,
-             "-vf", "crop=min(iw\\,ih):min(iw\\,ih),scale=640:640",
-             "-c:v", "libx264", "-preset", "veryfast",
-             "-pix_fmt", "yuv420p", "-t", "3", "-an", out],
-            capture_output=True, timeout=120,
-        )
-        if _proc.returncode != 0 or not os.path.exists(out):
-            await event.edit("❌ ساخت ویدیوی دایره‌ای ناموفق بود")
-            return
-        await self.client.send_file(event.chat_id, out, video_note=True)
+        if stage is not None:
+            await stage("⏳ در حال تبدیل عکس به دایره…")
+        # -loop 1 روی عکسِ ثابت + ‎-t 3 یعنی ویدیوی ۳ ثانیه‌ای؛
+        # مربع ۴۸۰×۴۸۰؛ بدون صدا؛ yuv420p برای سازگاری با تلگرام.
         try:
-            await event.delete()
-        except Exception:
-            pass
+            _rc, _e = await _run_ffmpeg(
+                [_ffmpeg, "-nostdin", "-loglevel", "error", "-y",
+                 "-loop", "1", "-i", _in,
+                 "-vf", "crop=min(iw\\,ih):min(iw\\,ih),scale=480:480",
+                 "-threads", "1",
+                 "-c:v", "libx264", "-preset", "veryfast",
+                 "-crf", "28", "-pix_fmt", "yuv420p",
+                 "-t", "3", "-an", out],
+                timeout=_CONVERT_FFMPEG_PHOTO_TIMEOUT)
+        except (asyncio.TimeoutError, TimeoutError):
+            return False, ("❌ تبدیل عکس به دایره طول کشید و "
+                           "متوقف شد؛ دوباره امتحان کن")
+        if _rc != 0 or not os.path.exists(out) \
+                or os.path.getsize(out) == 0:
+            return False, "❌ ساخت ویدیوی دایره‌ای ناموفق بود"
+        if stage is not None:
+            await stage("⏳ در حال ارسال ویدیوی دایره‌ای…")
+        try:
+            await asyncio.wait_for(
+                self.client.send_file(event.chat_id, out,
+                                      video_note=True),
+                timeout=_CONVERT_SEND_TIMEOUT)
+        except (asyncio.TimeoutError, TimeoutError):
+            return False, ("❌ ارسال ویدیوی دایره‌ای طول کشید؛ "
+                           "دوباره امتحان کن")
+        return True, None
 
-    async def _convert_to_gif(self, event, src, base, tmp_files) -> None:
-        """عکس → گیفِ متحرک با زومِ آرام (۱۲ فریم، کراپِ مرکزیِ کوچک‌شونده).
-
-        اگر Pillow نباشد، گیف ساخته نمی‌شود و پیامِ راهنما می‌آید — گیفِ
-        استاتیک هم به Pillow نیاز دارد، پس fallbackِ بدونِ Pillow ندارد.
-        """
+    async def _convert_to_gif(self, event, src, base, tmp_files,
+                              stage=None):
+        """عکس/فیلم → گیف. (موفق؟, خطای فارسی)"""
         if src.endswith(".mp4"):
             _ffmpeg = find_ffmpeg()
             if _ffmpeg is None:
-                await event.edit(_FFMPEG_MISSING_FA)
-                return
+                return False, _FFMPEG_MISSING_FA
             out = base + ".gif"
             tmp_files.append(out)
-            _proc = await asyncio.to_thread(
-                subprocess.run,
-                [_ffmpeg, "-y", "-i", src, "-t", "10",
-                 "-vf", "fps=12,scale=480:-1:flags=lanczos", out],
-                capture_output=True, timeout=120)
-            if _proc.returncode != 0 or not os.path.exists(out):
-                await event.edit("❌ ساخت گیف ناموفق بود")
-                return
-            await self.client.send_file(event.chat_id, out,
-                                        force_document=False)
+            if stage is not None:
+                await stage("⏳ در حال ساخت گیف…")
             try:
-                await event.delete()
-            except Exception:
-                pass
-            return
+                _rc, _e = await _run_ffmpeg(
+                    [_ffmpeg, "-nostdin", "-loglevel", "error", "-y",
+                     "-i", src, "-t", "10",
+                     "-vf", "fps=12,scale=480:-1:flags=lanczos", out],
+                    timeout=_CONVERT_FFMPEG_TIMEOUT)
+            except (asyncio.TimeoutError, TimeoutError):
+                return False, ("❌ ساخت گیف طول کشید و متوقف شد؛ "
+                               "فیلم کوتاه‌تری امتحان کن")
+            if _rc != 0 or not os.path.exists(out):
+                return False, "❌ ساخت گیف ناموفق بود"
+            if stage is not None:
+                await stage("⏳ در حال ارسال گیف…")
+            await asyncio.wait_for(
+                self.client.send_file(event.chat_id, out,
+                                      force_document=False),
+                timeout=_CONVERT_SEND_TIMEOUT)
+            return True, None
         try:
             from PIL import Image
         except ImportError:
-            await event.edit("❌ برای ساخت گیف Pillow لازم است و نصب نیست")
-            return
+            return False, "❌ برای ساخت گیف Pillow لازم است و نصب نیست"
         out = base + ".gif"
         tmp_files.append(out)
-        img = Image.open(src).convert("RGB")
-        w, h = img.size
-        frames = []
-        _n = 12
-        for i in range(_n):
-            # زومِ آرام: از کلِ عکس تا کراپِ ۷۰٪ مرکزی
-            frac = 1.0 - 0.30 * (i / max(_n - 1, 1))
-            cw, ch = int(w * frac), int(h * frac)
-            left, top = (w - cw) // 2, (h - ch) // 2
-            frame = img.crop((left, top, left + cw, top + ch))
-            frame.thumbnail((480, 480), Image.LANCZOS)
-            frames.append(frame)
-        frames[0].save(out, save_all=True, append_images=frames[1:],
-                       duration=120, loop=0, optimize=True)
-        await self.client.send_file(event.chat_id, out, force_document=False)
-        try:
-            await event.delete()
-        except Exception:
-            pass
+
+        def _make():
+            img = Image.open(src).convert("RGB")
+            w, h = img.size
+            frames = []
+            _n = 12
+            for i in range(_n):
+                # زومِ آرام: از کلِ عکس تا کراپِ ۷۰٪ مرکزی
+                frac = 1.0 - 0.30 * (i / max(_n - 1, 1))
+                cw, ch = int(w * frac), int(h * frac)
+                left, top = (w - cw) // 2, (h - ch) // 2
+                frame = img.crop((left, top, left + cw, top + ch))
+                frame.thumbnail((480, 480), Image.LANCZOS)
+                frames.append(frame)
+            frames[0].save(out, save_all=True, append_images=frames[1:],
+                           duration=120, loop=0, optimize=True)
+
+        await asyncio.wait_for(asyncio.to_thread(_make), timeout=30)
+        if stage is not None:
+            await stage("⏳ در حال ارسال گیف…")
+        await asyncio.wait_for(
+            self.client.send_file(event.chat_id, out,
+                                  force_document=False),
+            timeout=_CONVERT_SEND_TIMEOUT)
+        return True, None
 
     async def _on_incoming(self, event):
         """
@@ -6645,8 +6845,13 @@ class SelfBot:
         if not owner:
             return
         store = self._chat_archive_store()
-        count = await asyncio.to_thread(
-            store.count_messages, owner, chat_id)
+        try:
+            count = await asyncio.wait_for(
+                asyncio.to_thread(
+                    store.count_messages, owner, chat_id),
+                timeout=15)
+        except Exception:
+            return
         if not count:
             return  # چیزی ذخیره نشده بود؛ خبر/اسپم هم نیست
         last = getattr(self, "_chat_export_last", None)
@@ -6655,10 +6860,20 @@ class SelfBot:
         if time.time() - last.get(chat_id, 0) < 600:
             return
         last[chat_id] = time.time()
-        await asyncio.to_thread(store.mark_chat_deleted, owner, chat_id)
-        ok, _n, _dest = await self._send_chat_export(
-            chat_id, reason="🗑 این چت حذف شد — خروجی چت قبلی:",
-            merge_live=False)
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(
+                    store.mark_chat_deleted, owner, chat_id),
+                timeout=15)
+        except Exception:
+            pass
+        try:
+            async with asyncio.timeout(180):
+                ok, _n, _dest = await self._send_chat_export(
+                    chat_id, reason="🗑 این چت حذف شد — خروجی چت قبلی:",
+                    merge_live=False)
+        except (asyncio.TimeoutError, TimeoutError):
+            ok = False
         if not ok:
             last.pop(chat_id, None)  # تلاش دستی/بعدی ممکن بماند
 
@@ -6675,13 +6890,19 @@ class SelfBot:
         """
         if peer_entity is not None:
             return peer_entity
+        deadline = time.monotonic() + _EXPORT_RESOLVE_TIMEOUT
         try:
             return await asyncio.wait_for(
-                self.client.get_entity(chat_id), timeout=15)
+                self.client.get_entity(chat_id), timeout=10)
         except Exception:
             pass
+        # اسکن دیالوگ‌ها قبلاً هیچ مهلتی نداشت و روی اتصال ضعیف
+        # می‌توانست خروجی را برای همیشه روی ۹۰٪ نگه دارد.
         try:
-            async for dialog in self.client.iter_dialogs(limit=300):
+            dialogs, _complete = await _collect_with_deadline(
+                self.client.iter_dialogs(limit=300),
+                max(1.0, deadline - time.monotonic()))
+            for dialog in dialogs:
                 if getattr(dialog, "id", None) == chat_id:
                     return dialog.entity
                 ent = getattr(dialog, "entity", None)
@@ -6693,36 +6914,48 @@ class SelfBot:
         return None
 
     async def _merge_live_history(self, store, owner, chat_id, entity,
-                                  profile):
+                                  profile, is_group=None):
         """تاریخچه‌ی زنده‌ی چت را با آرشیو ادغام می‌کند.
 
-        همیشه (نه فقط آرشیو خالی): پیام/رسانه‌ای که ردیاب ندیده
-        (ردیاب خاموش/تازه، قبل از نصب) هم داخل خروجی بیاید و
-        ردیف ناقص آرشیو کامل شود. رسانه‌ی تازه‌ترین پیام‌ها با
-        سقف تعداد/حجم دانلود و ذخیره می‌شود تا در صفحه باز شود؛
-        رسانه‌ی تایم‌دار (ttl) دانلود نمی‌شود. خطای هر بخش بقیه
-        را نمی‌شکند و خروجی از آرشیو موجود ساخته می‌شود.
+        گروه فقط تازه‌ترین ۵۰ پیام، پیوی همه‌ی پیام‌ها (متن همه؛
+        رسانه با بودجه‌ی زمانی/حجمی تا خروجی حتماً تمام شود).
+        هر مرحله مهلت سخت دارد و با تمام‌شدن مهلت همان‌چه خوانده
+        شده ذخیره می‌شود — خروجی هرگز روی ۹۰٪ گیر نمی‌کند.
+        برمی‌گرداند: (تعداد ذخیره‌شده, تاریخچه کامل خوانده شد؟)
         """
+        group = _export_is_group(chat_id, entity) \
+            if is_group is None else bool(is_group)
         target = entity if entity is not None else chat_id
-        msgs = []
-        async for _m in self.client.iter_messages(target, limit=500):
-            msgs.append(_m)
+        # قبلاً limit=500 بدون مهلت بود: خواندن تاریخچه روی اتصال
+        # ضعیف نامحدود طول می‌کشید و نوار روی ۹۰٪ می‌ماند.
+        msgs, complete = await _collect_with_deadline(
+            self.client.iter_messages(
+                target,
+                limit=_EXPORT_GROUP_LIMIT if group else None),
+            _EXPORT_HISTORY_TIMEOUT_GROUP if group
+            else _EXPORT_HISTORY_TIMEOUT_PV)
         if not msgs:
-            return 0
+            return 0, complete
         try:
-            existing = await asyncio.to_thread(
-                store.list_messages, owner, chat_id)
+            existing = await asyncio.wait_for(
+                asyncio.to_thread(store.list_messages, owner, chat_id),
+                timeout=20)
         except Exception:
             existing = []
         have_media = {r["msg_id"] for r in existing
                       if r.get("media_path")}
-        # دانلود رسانه: تازه‌ترین‌ها اول، سقف‌دار تا سرور ضعیف
-        # زیر بار نرود؛ هر دانلود timeout جدا دارد.
+        # دانلود رسانه: تازه‌ترین‌ها اول؛ سقف تعداد + حجم + مهلت
+        # کلی و هر فایل جدا (قبلاً ۶۰ فایل × ۲۵ ثانیه = تا ۲۵ دقیقه
+        # گیر روی ۹۰٪). رسانه‌ای که نرسد جای‌نگهدار می‌گیرد و
+        # متن همه‌ی پیام‌ها سر جایش است.
         media_bytes_by_id = {}
-        budget = 64 * 1024 * 1024
+        budget = _EXPORT_MEDIA_BUDGET_BYTES
         downloads = 0
+        media_deadline = time.monotonic() + _EXPORT_MEDIA_TOTAL_TIMEOUT
         for _m in msgs:  # iter_messages از تازه به قدیمی است
-            if downloads >= 60 or budget <= 0:
+            if downloads >= _EXPORT_MEDIA_MAX_DOWNLOADS or budget <= 0:
+                break
+            if time.monotonic() >= media_deadline:
                 break
             if getattr(_m, "action", None) is not None \
                     or _m.id in have_media:
@@ -6734,15 +6967,21 @@ class SelfBot:
                        "ttl_seconds", None):
                 continue
             size = getattr(getattr(_m, "file", None), "size", None)
-            if size and size > 8 * 1024 * 1024:
+            if size and size > _EXPORT_MEDIA_MAX_FILE_BYTES:
                 continue
+            if size and size > budget:
+                continue
+            _left = media_deadline - time.monotonic()
+            if _left <= 0:
+                break
             try:
                 data = await asyncio.wait_for(
-                    _m.download_media(file=bytes), timeout=25)
+                    _m.download_media(file=bytes),
+                    timeout=min(_EXPORT_MEDIA_FILE_TIMEOUT, _left))
             except Exception:
                 data = None
             downloads += 1
-            if data and len(data) <= 8 * 1024 * 1024:
+            if data and len(data) <= _EXPORT_MEDIA_MAX_FILE_BYTES:
                 media_bytes_by_id[_m.id] = data
                 budget -= len(data)
         rows = []
@@ -6809,151 +7048,242 @@ class SelfBot:
                 "peer_bio": profile.get("peer_bio", ""),
             })
         if not rows:
-            return 0
-        return await asyncio.to_thread(
-            store.add_messages_bulk, owner, chat_id, rows)
+            return 0, complete
+        try:
+            stored = await asyncio.wait_for(
+                asyncio.to_thread(
+                    store.add_messages_bulk, owner, chat_id, rows),
+                timeout=_EXPORT_BULK_TIMEOUT)
+        except (asyncio.TimeoutError, TimeoutError):
+            # ترد ذخیره در پس‌زمینه تمام می‌شود؛ خروجی از همان‌چه
+            # تا حالا در آرشیو نشسته ساخته می‌شود، نه گیر روی ۹۰٪.
+            stored = 0
+        return stored, complete
 
     async def _send_chat_export(self, chat_id, reason="",
                                 peer_entity=None, merge_live=True):
         """لینک کوتاه خروجی چت را به پیوی ربات کمکی می‌فرستد.
 
-        روی لینک بزنی پروفایل/یوزرنیم/آیدی عددی/عکس و چت قبلی
-        شبیه تلگرام می‌آید و رسانه‌ها باز می‌شوند. خروجی دستی
-        همیشه ساخته می‌شود: تاریخچه‌ی زنده با آرشیو ادغام
-        می‌شود و حتی چت بدون پیام ذخیره‌شده صفحه‌ی پروفایل
-        می‌گیرد. برمی‌گرداند: (موفق؟, تعداد پیام, مقصد)
+        گروه فقط تازه‌ترین ۵۰ پیام، پیوی همه‌ی پیام‌ها. هر مرحله
+        (خواندن تاریخچه، دانلود رسانه، ساخت لینک، تحویل) مهلت سخت
+        و عنوان نوار خودش را دارد و پایان همیشه ۱۰۰٪ یا خطای
+        فارسی است — هرگز گیر روی ۹۰٪. برمی‌گرداند:
+        (موفق؟, تعداد پیام, مقصد)
         """
         from cianet.chat_export import create_export_link
-        owner = self._owner_uid()
-        if not owner:
-            return False, 0, None
-        store = self._chat_archive_store()
-        _pmsg, _pedit = await self._helper_progress(
-            owner, "📄 در حال ساخت لینک خروجی چت…")
-        _prog = (AnimatedProgress(
-            _pedit, "📄 در حال ساخت لینک خروجی چت…",
-            cap=90, interval=0.9, tau=2.5).start()
-            if _pedit else None)
-        # پروفایل تازه (اسم/یوزرنیم/بیو/عکس کوچک) اگر هنوز در
-        # دسترس باشد؛ وگرنه همان پروفایل آرشیوشده‌ی قبل از حذف.
-        profile = {}
-        ent = await self._resolve_export_entity(chat_id, peer_entity)
-        if ent is not None:
-            _name = (getattr(ent, "first_name", None)
-                     or getattr(ent, "title", None)
-                     or getattr(ent, "username", None) or "")
-            _last = getattr(ent, "last_name", None)
-            if _last and _last not in str(_name):
-                _name = f"{_name} {_last}".strip()
-            profile["peer_name"] = _name
-            profile["peer_username"] = getattr(ent, "username", None) or ""
-            profile["peer_id"] = getattr(ent, "id", None)
-            # بیو فقط از FullUser می‌آید؛ نبودنش خطا نیست.
-            try:
-                from telethon.tl.functions.users import (
-                    GetFullUserRequest)
-                _full = await asyncio.wait_for(
-                    self.client(GetFullUserRequest(ent)), timeout=15)
-                _about = getattr(
-                    getattr(_full, "full_user", None), "about", None)
-                if _about:
-                    profile["peer_bio"] = _about
-            except Exception:
-                pass
-            try:
-                avatar = await asyncio.wait_for(
-                    self.client.download_profile_photo(
-                        ent, file=bytes, download_big=False), timeout=15)
-                if avatar:
-                    profile["avatar_bytes"] = avatar
-            except Exception:
-                pass
-        # پروفایل مالک برای مشخصات پیام‌های خودی (کش روی خود سلف)
+        _pmsg = _pedit = None
+        _prog_box = [None]
+        count = 0
+
+        async def _stop_prog():
+            if _prog_box[0] is not None:
+                try:
+                    await _prog_box[0].stop()
+                except Exception:
+                    pass
+                _prog_box[0] = None
+
+        async def _stage(title):
+            # نوار هر مرحله از صفر شروع می‌شود تا معلوم باشد کار
+            # کجاست؛ سقفش ۹۰ است و ۱۰۰ فقط با تحویل واقعی می‌آید.
+            await _stop_prog()
+            if _pedit is not None:
+                _prog_box[0] = AnimatedProgress(
+                    _pedit, title, cap=90, interval=0.9,
+                    tau=2.5).start()
+
+        async def _fail_edit(text):
+            await _stop_prog()
+            if _pedit is not None:
+                try:
+                    await _pedit(progress_text(text, 0))
+                except Exception:
+                    pass
+
         try:
-            _me = getattr(self, "_export_me_cache", None)
-            if _me is None:
-                _me = await asyncio.wait_for(
-                    self.client.get_me(), timeout=15)
-                self._export_me_cache = _me
-            if _me is not None:
-                _mname = (getattr(_me, "first_name", None) or "")
-                _mlast = getattr(_me, "last_name", None)
-                if _mlast and _mlast not in str(_mname):
-                    _mname = f"{_mname} {_mlast}".strip()
-                profile["owner_name"] = _mname
-                profile["owner_username"] = \
-                    getattr(_me, "username", None) or ""
-                profile["owner_id"] = getattr(_me, "id", None) or owner
-        except Exception:
-            profile.setdefault("owner_id", owner)
-        if merge_live:
+            owner = self._owner_uid()
+            if not owner:
+                return False, 0, None
+            store = self._chat_archive_store()
+            _pmsg, _pedit = await self._helper_progress(
+                owner, "📄 در حال خواندن پیام‌های چت…")
+            await _stage("📄 در حال خواندن پیام‌های چت…")
+            profile = {}
+            ent = await self._resolve_export_entity(chat_id, peer_entity)
+            is_group = _export_is_group(chat_id, ent)
+            if ent is not None:
+                _name = (getattr(ent, "first_name", None)
+                         or getattr(ent, "title", None)
+                         or getattr(ent, "username", None) or "")
+                _last = getattr(ent, "last_name", None)
+                if _last and _last not in str(_name):
+                    _name = f"{_name} {_last}".strip()
+                profile["peer_name"] = _name
+                profile["peer_username"] = \
+                    getattr(ent, "username", None) or ""
+                profile["peer_id"] = getattr(ent, "id", None)
+                # بیو فقط از FullUser می‌آید و فقط برای پیوی آدم؛
+                # برای گروه این درخواست بی‌خود مهلت می‌سوزاند.
+                if not is_group:
+                    try:
+                        from telethon.tl.functions.users import (
+                            GetFullUserRequest)
+                        _full = await asyncio.wait_for(
+                            self.client(GetFullUserRequest(ent)),
+                            timeout=_EXPORT_PROFILE_TIMEOUT)
+                        _about = getattr(
+                            getattr(_full, "full_user", None),
+                            "about", None)
+                        if _about:
+                            profile["peer_bio"] = _about
+                    except Exception:
+                        pass
+                try:
+                    avatar = await asyncio.wait_for(
+                        self.client.download_profile_photo(
+                            ent, file=bytes, download_big=False),
+                        timeout=_EXPORT_PROFILE_TIMEOUT)
+                    if avatar:
+                        profile["avatar_bytes"] = avatar
+                except Exception:
+                    pass
+            # پروفایل مالک برای مشخصات پیام‌های خودی (کش روی سلف)
             try:
-                await self._merge_live_history(
-                    store, owner, chat_id, ent, profile)
+                _me = getattr(self, "_export_me_cache", None)
+                if _me is None:
+                    _me = await asyncio.wait_for(
+                        self.client.get_me(),
+                        timeout=_EXPORT_PROFILE_TIMEOUT)
+                    self._export_me_cache = _me
+                if _me is not None:
+                    _mname = (getattr(_me, "first_name", None) or "")
+                    _mlast = getattr(_me, "last_name", None)
+                    if _mlast and _mlast not in str(_mname):
+                        _mname = f"{_mname} {_mlast}".strip()
+                    profile["owner_name"] = _mname
+                    profile["owner_username"] = \
+                        getattr(_me, "username", None) or ""
+                    profile["owner_id"] = \
+                        getattr(_me, "id", None) or owner
+            except Exception:
+                profile.setdefault("owner_id", owner)
+            history_complete = True
+            if merge_live:
+                await _stage(
+                    "📄 در حال خواندن پیام‌ها و دانلود رسانه‌ها…")
+                try:
+                    _stored, history_complete = \
+                        await self._merge_live_history(
+                            store, owner, chat_id, ent, profile,
+                            is_group=is_group)
+                except Exception as _e:
+                    # تاریخچه‌ی زنده نشد (چت حذف‌شده/دسترسی نیست):
+                    # خروجی از آرشیو موجود ساخته می‌شود.
+                    history_complete = False
+                    print(f"⚠️ [{self.tag}] خواندن تاریخچه خروجی چت: {_e}")
+            await _stage("📄 در حال ساخت لینک خروجی چت…")
+            try:
+                token, count = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        create_export_link, store, owner, chat_id,
+                        profile=profile, reason=reason, tz=_IRAN_TZ,
+                        allow_empty=True, is_group=is_group),
+                    timeout=_EXPORT_LINK_TIMEOUT)
             except Exception as _e:
-                # تاریخچه‌ی زنده نشد (چت حذف‌شده/دسترسی نیست):
-                # خروجی از آرشیو موجود ساخته می‌شود.
-                print(f"⚠️ [{self.tag}] خواندن تاریخچه خروجی چت: {_e}")
-        try:
-            token, count = await asyncio.to_thread(
-                create_export_link, store, owner, chat_id,
-                profile=profile, reason=reason, tz=_IRAN_TZ,
-                allow_empty=True)
-        except Exception as _e:
-            print(f"⚠️ [{self.tag}] ساخت لینک خروجی چت: {_e}")
-            token, count = None, 0
-        if _prog is not None:
+                print(f"⚠️ [{self.tag}] ساخت لینک خروجی چت: {_e}")
+                token, count = None, 0
+            if not token:
+                await _fail_edit("❌ خروجی چت ساخته نشد")
+                return False, 0, None
             try:
-                await _prog.stop()
+                chat = await asyncio.wait_for(
+                    asyncio.to_thread(store.get_chat, owner, chat_id),
+                    timeout=10) or {}
             except Exception:
-                pass
-        if not token:
+                chat = {}
+            peer_name = profile.get("peer_name") \
+                or chat.get("peer_name") or str(chat_id)
+            peer_username = profile.get("peer_username") \
+                or chat.get("peer_username") or ""
+            base = (os.environ.get("PANEL_URL", "").strip().rstrip("/")
+                    or "https://cianet-self.duckdns.org")
+            link = f"{base}/e/{token}"
+            lines = [f"📄 **خروجی چت با «{peer_name}»**"]
+            if reason:
+                lines.append(reason)
+            if peer_username:
+                lines.append(f"◈ یوزرنیم: @{peer_username}")
+            lines.append(f"◈ آیدی عددی: `{int(chat_id)}`")
+            if is_group:
+                lines.append(
+                    f"💬 تازه‌ترین {count} پیام گروه")
+            else:
+                lines.append(f"💬 {count} پیام")
+            if merge_live and not history_complete:
+                lines.append(
+                    "⚠️ خواندن همه‌ی تاریخچه در مهلت تمام نشد؛ "
+                    "پیام‌هایی که خوانده شد داخل خروجی است. برای "
+                    "بقیه یک بار دیگر `.خروجی چت` بزن.")
+            lines.append("")
+            lines.append("🔗 روی لینک بزن تا پروفایل و چت قبلی بیاید:")
+            lines.append(link)
+            lines.append("")
+            lines.append(
+                "⚠️ لینک ۳۰ روز کار می‌کند و فقط تا وقتی پنل/سرور "
+                "بالاست؛ هرکس لینک را داشته باشد چت را می‌بیند، "
+                "برای کسی نفرستش.")
+            text = "\n".join(lines)
+            await _stop_prog()
             if _pedit is not None:
                 try:
                     await _pedit(progress_text(
-                        "❌ خروجی چت ساخته نشد", 0))
+                        "📄 در حال ارسال لینک به پیوی ربات…", 90))
                 except Exception:
                     pass
-            return False, 0, None
-        chat = await asyncio.to_thread(store.get_chat, owner, chat_id) \
-            or {}
-        peer_name = profile.get("peer_name") \
-            or chat.get("peer_name") or str(chat_id)
-        peer_username = profile.get("peer_username") \
-            or chat.get("peer_username") or ""
-        base = (os.environ.get("PANEL_URL", "").strip().rstrip("/")
-                or "https://cianet-self.duckdns.org")
-        link = f"{base}/e/{token}"
-        lines = [f"📄 **خروجی چت با «{peer_name}»**"]
-        if reason:
-            lines.append(reason)
-        if peer_username:
-            lines.append(f"◈ یوزرنیم: @{peer_username}")
-        lines.append(f"◈ آیدی عددی: `{int(chat_id)}`")
-        lines.append(f"💬 {count} پیام ذخیره‌شده")
-        lines.append("")
-        lines.append("🔗 روی لینک بزن تا پروفایل و چت قبلی بیاید:")
-        lines.append(link)
-        lines.append("")
-        lines.append(
-            "⚠️ فقط پیام‌هایی که قبل از حذف ذخیره شده بودند داخلش "
-            "است. لینک ۳۰ روز کار می‌کند و فقط تا وقتی پنل/سرور "
-            "بالاست؛ هرکس لینک را داشته باشد چت را می‌بیند، برای "
-            "کسی نفرستش.")
-        text = "\n".join(lines)
-        try:
+            # تحویل دو راه جدا دارد: اول ادیت همان پیام پیشرفت در
+            # پیوی ربات کمکی (۱۰۰٪ + لینک)، اگر نشد/طول کشید پیام
+            # تازه به پیوی ربات کمکی — خطای راه اول نباید راه دوم
+            # را ببندد و لینک گم شود.
+            dest = None
             if _pmsg is not None:
-                from cianet.bots.helper import HelperBot as _HB
-                _head = progress_text("✅ خروجی چت آماده شد", 100)
-                if await _HB.edit_via_helper(
-                        _pmsg, _head + "\n\n" + text):
-                    return True, count, "پیوی ربات"
-            dest = await self._deliver_to_bot_pv(
+                try:
+                    from cianet.bots.helper import HelperBot as _HB
+                    _head = progress_text("✅ خروجی چت آماده شد", 100)
+                    if await asyncio.wait_for(
+                            _HB.edit_via_helper(
+                                _pmsg, _head + "\n\n" + text),
+                            timeout=_EXPORT_DELIVER_TIMEOUT):
+                        return True, count, "پیوی ربات کمکی"
+                except Exception as e:
+                    print(f"⚠️ [{self.tag}] ادیت پیام خروجی چت: {e}")
+            try:
+                _deliver = self._deliver_to_bot_pv(
                 text=text, via_helper=True)
-        except Exception as e:
-            print(f"⚠️ [{self.tag}] ارسال لینک خروجی چت ناموفق بود: {e}")
+                dest = await asyncio.wait_for(
+                    _deliver, timeout=_EXPORT_DELIVER_TIMEOUT)
+            except Exception as e:
+                print(f"⚠️ [{self.tag}] ارسال لینک خروجی چت ناموفق بود: {e}")
+                dest = None
+            if dest:
+                # لینک با پیام جدا رفت؛ پیام پیشرفت هم ۱۰۰٪ شود تا
+                # روی ۹۰٪ نماند.
+                if _pedit is not None:
+                    try:
+                        await _pedit(progress_text(
+                            "✅ خروجی چت آماده شد", 100))
+                    except Exception:
+                        pass
+                return True, count, dest
+            await _fail_edit(
+                "❌ لینک خروجی ساخته شد ولی ارسالش به پیوی ربات "
+                "ناموفق بود؛ دوباره `.خروجی چت` بزن")
             return False, count, None
-        return True, count, dest
+        except Exception as _e:
+            print(f"⚠️ [{self.tag}] خروجی چت ناموفق بود: {_e}")
+            await _fail_edit("❌ خروجی چت ساخته نشد")
+            return False, count, None
+        finally:
+            await _stop_prog()
 
     async def _handle_music_cmd(self, event, text):
         """`.جستجو آهنگ <نام>` یوتیوب صوتی و `.پیشنهاد آهنگ` رندوم
@@ -7049,7 +7379,8 @@ class SelfBot:
         peer_entity = None
         if getattr(event, "is_reply", False):
             try:
-                reply = await event.get_reply_message()
+                async with asyncio.timeout(15):
+                    reply = await event.get_reply_message()
             except Exception:
                 reply = None
             if reply is not None and reply.sender_id \
@@ -7059,7 +7390,8 @@ class SelfBot:
                 # دارد و تاریخچه‌ی پیوی‌اش بدون کش سشن خوانده
                 # می‌شود (علت اصلی ساخته‌نشدن خروجی پیوی همین بود).
                 try:
-                    peer_entity = await reply.get_sender()
+                    async with asyncio.timeout(15):
+                        peer_entity = await reply.get_sender()
                 except Exception:
                     peer_entity = getattr(reply, "sender", None)
         if target is None:
@@ -7076,7 +7408,8 @@ class SelfBot:
                     or getattr(getattr(event, "message", None),
                                "peer_id", None))
             try:
-                peer_entity = await event.get_chat()
+                async with asyncio.timeout(15):
+                    peer_entity = await event.get_chat()
             except Exception:
                 peer_entity = getattr(event, "chat", None)
         if target is None or not target \
@@ -7098,8 +7431,13 @@ class SelfBot:
         owner = self._owner_uid()
         store = self._chat_archive_store()
         if delete_archive:
-            removed = await asyncio.to_thread(
-                store.delete_archive, owner, target) if owner else 0
+            try:
+                removed = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        store.delete_archive, owner, target),
+                    timeout=30) if owner else 0
+            except Exception:
+                removed = 0
             msg = (f"🗑 آرشیو چت پاک شد ({removed} پیام). از این به بعد "
                    "پیام‌های تازه دوباره ذخیره می‌شوند؛ برای توقف کامل "
                    "`.ردیاب خاموش` بزن.")
@@ -7121,14 +7459,28 @@ class SelfBot:
         else:
             _prog = self._wait_progress(
                 event, "📄 در حال ساخت لینک خروجی چت…")
-        ok, count, dest = await self._send_chat_export(
-            target, reason="📄 خروجی چت (دستی):",
-            peer_entity=peer_entity)
-        if _prog is not None:
-            try:
-                await _prog.stop()
-            except Exception:
-                pass
+        # گارد کلی آخرین مرحله: حتی اگر مرحله‌ای از مهلت خودش رد
+        # شد، دستور خروجی سرانجام با خطای فارسی تمام می‌شود و
+        # نوار روی ۹۰٪ نمی‌ماند (پیوی همه‌ی پیام‌ها مهلت بیشتری
+        # دارد، گروه فقط ۵۰ پیام).
+        _timeout_msg = None
+        try:
+            async with asyncio.timeout(
+                    180 if target < 0 else 300):
+                ok, count, dest = await self._send_chat_export(
+                    target, reason="📄 خروجی چت (دستی):",
+                    peer_entity=peer_entity)
+        except (asyncio.TimeoutError, TimeoutError):
+            ok, count, dest = False, 0, None
+            _timeout_msg = (
+                "❌ ساخت خروجی چت طول کشید و متوقف شد؛ "
+                "یک بار دیگر `.خروجی چت` بزن.")
+        finally:
+            if _prog is not None:
+                try:
+                    await _prog.stop()
+                except Exception:
+                    pass
         if ok:
             # متن موفقیت در چت/ربات اصلی نمی‌آید؛ فقط لینک در پیوی
             # ربات کمکی است و پیام دستور پاک می‌شود.
@@ -7137,6 +7489,8 @@ class SelfBot:
             except Exception:
                 pass
             return
+        elif _timeout_msg:
+            msg = _timeout_msg
         elif count:
             msg = ("⚠️ لینک خروجی ساخته شد ولی ارسالش ناموفق بود؛ "
                    "دوباره `.خروجی چت` بزن.")
@@ -7144,10 +7498,14 @@ class SelfBot:
             msg = ("❌ خروجی چت ساخته نشد؛ یک بار دیگر `.خروجی چت` "
                    "بزن. اگر باز نشد، سرور/پنل را چک کن.")
         if in_group:
-            await self._deliver_to_bot_pv(text=msg)
+            try:
+                await asyncio.wait_for(
+                    self._deliver_to_bot_pv(text=msg), timeout=25)
+            except Exception:
+                pass
         else:
             try:
-                await event.edit(msg)
+                await asyncio.wait_for(event.edit(msg), timeout=10)
             except Exception:
                 pass
 

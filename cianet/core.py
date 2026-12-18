@@ -3522,9 +3522,58 @@ def _agency_code_conn(c, user_id):
     return code, True
 
 
+def _ensure_licenses_table(c) -> None:
+    """جدول licenses اگر روی DB قدیمی نیست، با همان schema اصلی ساخته شود."""
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS licenses ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  code TEXT UNIQUE NOT NULL,"
+        "  license_type TEXT NOT NULL"
+        "    CHECK(license_type IN ('account','reseller','admin')),"
+        "  duration_days INTEGER, max_uses INTEGER DEFAULT 1,"
+        "  used_count INTEGER DEFAULT 0, reseller_user_limit INTEGER,"
+        "  created_by INTEGER, created_at TEXT NOT NULL,"
+        "  is_active INTEGER DEFAULT 1)")
+
+
+def _create_purchased_license_conn(c, buyer_id, duration_days) -> dict:
+    """ساخت کد لایسنسِ خریداری‌شده داخل تراکنش جاریِ پرداخت.
+
+    نوع account، یک‌بارمصرف (max_uses=1)، مدت = مدت پلن. created_by
+    مالک است (نه خریدار) تا خریدار — حتی اگر نماینده باشد — بتواند
+    کد را خودش با فعال‌سازی معمولی مصرف کند و گیرنده، مشتریِ اجباریِ
+    خریدار نشود؛ ردیابی خرید از سفارش/تراکنش/لاگ همان تراکنش است.
+    شکست ساخت کد = exception و rollback کل پرداخت (پولی کسر نمی‌شود).
+    """
+    _ensure_licenses_table(c)
+    code = None
+    for _ in range(20):
+        cand = _generate_license_code()
+        if not c.execute("SELECT 1 FROM licenses WHERE code = ?",
+                         (cand,)).fetchone():
+            code = cand
+            break
+    if not code:
+        raise RuntimeError("license_code_generation_failed")
+    created_by = OWNER_ID if OWNER_ID else None
+    cur = c.execute(
+        "INSERT INTO licenses (code, license_type, duration_days, "
+        "max_uses, used_count, reseller_user_limit, created_by, "
+        "created_at, is_active) VALUES (?, ?, ?, 1, 0, NULL, ?, ?, 1)",
+        (code, LICENSE_TYPE_ACCOUNT, int(duration_days),
+         created_by, _now()))
+    return {"id": cur.lastrowid, "code": code,
+            "license_type": LICENSE_TYPE_ACCOUNT,
+            "duration_days": int(duration_days), "max_uses": 1,
+            "used_count": 0, "created_by": created_by, "is_active": 1,
+            "buyer_id": int(buyer_id)}
+
+
 def wallet_purchasable_items(user_id=None, db_path=None) -> list:
     """هرچه با موجودی کیف پول قابل خرید است: همه‌ی پلن‌های pricing
-    (از جمله دسته‌جمعی) + نمایندگی (قیمت dedicated_bot_price).
+    (از جمله دسته‌جمعی) + «خرید کد لایسنس» برای هر پلن عادی (همان
+    قیمت و مدت پلن، کد account یک‌بارمصرف) + نمایندگی
+    (قیمت dedicated_bot_price).
 
     قیمت‌ها تومان‌اند — همان واحد موجودی کیف پول. قیمت USDT فاکتور
     کریپتویی جدا می‌ماند و این خرید را عوض نمی‌کند."""
@@ -3533,9 +3582,9 @@ def wallet_purchasable_items(user_id=None, db_path=None) -> list:
     with _wallet_conn(db_path, immediate=False) as c:
         _ensure_wallet_columns(c)
         if _table_exists_conn(c, "pricing"):
-            for r in c.execute(
-                    "SELECT * FROM pricing ORDER BY duration_days, plan"):
-                d = dict(r)
+            _rows = [dict(r) for r in c.execute(
+                "SELECT * FROM pricing ORDER BY duration_days, plan")]
+            for d in _rows:
                 items.append({
                     "key": "plan:" + str(d["plan"]),
                     "kind": "plan",
@@ -3543,6 +3592,22 @@ def wallet_purchasable_items(user_id=None, db_path=None) -> list:
                     "label_fa": d["plan"],
                     "price_toman": int(d["price_toman"]),
                     "duration_days": int(d["duration_days"] or 0),
+                })
+            # کد لایسنس فقط برای پلن عادی: پلن دسته‌جمعی قیمت چند
+            # صندلی است و ربات اختصاصی اصلاً اشتراک مدت‌دار نیست.
+            for d in _rows:
+                if is_group_plan(d["plan"]) \
+                        or d["plan"] == DEDICATED_BOT_PLAN:
+                    continue
+                items.append({
+                    "key": "license:" + str(d["plan"]),
+                    "kind": "license",
+                    "plan": d["plan"],
+                    "label_fa": f"کد لایسنس {d['plan']}",
+                    "price_toman": int(d["price_toman"]),
+                    "duration_days": int(d["duration_days"] or 0),
+                    "license_type": LICENSE_TYPE_ACCOUNT,
+                    "max_uses": 1,
                 })
         price = DEDICATED_BOT_PRICE_DEFAULT
         if _table_exists_conn(c, "settings"):
@@ -3582,18 +3647,25 @@ def wallet_purchase(user_id: int, item_key: str, db_path=None) -> dict:
     گزارش مبلغ + موجودی جدید + دلیل در صف ربات (crypto_notifications)
     گذاشته می‌شود و در نتیجه هم برمی‌گردد.
 
-    item_key: «plan:<نام پلن>» یا «agency» (alias: dedicated_bot).
+    item_key: «plan:<نام پلن>»، «license:<نام پلن>» (خرید کد لایسنس)
+    یا «agency» (alias: dedicated_bot).
     نمایندگی: نقش RESELLER (سقف ۵۰ مشتری، اگر نقش بالاتر ندارد) +
     درخواست approved + کد نمایندگی ساخته و برای کاربر فرستاده می‌شود.
     اگر از قبل نماینده/ادمین/مالک باشد، پولی کسر نمی‌شود و کد فعلی
     برگردانده می‌شود (already_agency).
+    کد لایسنس: همان قیمت/مدت پلن عادی؛ بلافاصله بعد از کسر، داخل
+    همان تراکنش یک لایسنس account یک‌بارمصرف ساخته می‌شود (اشتراک
+    خریدار فعال نمی‌شود)، کد در نتیجه و صف پیوی ربات می‌رود و با
+    «فعال‌سازی با لایسنس» معمولی قابل مصرف است.
     """
     user_id = int(user_id)
     key = str(item_key or "").strip()
     if key in ("dedicated_bot", "reseller", DEDICATED_BOT_PLAN):
         key = "agency"
     is_agency = key == "agency"
-    plan_name = key[5:] if key.startswith("plan:") else None
+    is_license = key.startswith("license:")
+    plan_name = key[5:] if key.startswith("plan:") else (
+        key[8:] if is_license else None)
     if not is_agency and not plan_name:
         return {"ok": False, "error": "invalid_item",
                 "message": "آیتم خرید نامعتبر است."}
@@ -3645,8 +3717,11 @@ def wallet_purchase(user_id: int, item_key: str, db_path=None) -> dict:
                         "message": "این پلن پیدا نشد."}
             price = int(prow["price_toman"])
             days = int(prow["duration_days"] or 0)
-            label = f"اشتراک {plan_name}"
-            if price <= 0 or days <= 0:
+            label = (f"کد لایسنس {plan_name}" if is_license
+                     else f"اشتراک {plan_name}")
+            if price <= 0 or days <= 0 or (
+                    is_license and (is_group_plan(plan_name)
+                                    or plan_name == DEDICATED_BOT_PLAN)):
                 return {"ok": False, "error": "invalid_plan",
                         "message": "قیمت یا مدت این پلن معتبر نیست."}
         if balance < price:
@@ -3676,7 +3751,9 @@ def wallet_purchase(user_id: int, item_key: str, db_path=None) -> dict:
         tx_id = wcur.lastrowid
         _queue_wallet_report(c, user_id, -price, new_balance, reason, tx_id)
         now_utc = datetime.now(timezone.utc)
-        result = {"ok": True, "kind": "agency" if is_agency else "plan",
+        result = {"ok": True,
+                  "kind": ("agency" if is_agency else
+                           "license" if is_license else "plan"),
                   "item": key, "label_fa": label, "amount": price,
                   "price_toman": price, "balance": new_balance,
                   "tx_id": tx_id,
@@ -3713,6 +3790,30 @@ def wallet_purchase(user_id: int, item_key: str, db_path=None) -> dict:
                     (user_id, result["message"], _now()))
             except Exception:
                 pass
+        elif is_license:
+            lic = _create_purchased_license_conn(c, user_id, days)
+            result.update({
+                "plan": plan_name, "days": days,
+                "duration_days": days,
+                "license_code": lic["code"], "license": lic,
+                "message": (
+                    "🎫 **کد لایسنست ساخته شد!**\n\n"
+                    f"◈ کد لایسنس: `{lic['code']}`\n"
+                    f"◈ پلن: {plan_name} ({days} روز، یک‌بارمصرف)\n"
+                    f"◈ مبلغ پرداختی از کیف پول: {price:,} تومان\n"
+                    f"◈ موجودی جدید: {new_balance:,} تومان\n\n"
+                    "با «🔑 فعال‌سازی با لایسنس» در ربات یا مینی‌اپ "
+                    "فعالش کن؛ می‌توانی کد را به کس دیگری هم بدهی.")})
+            # کد جدا هم در صف ربات می‌رود تا در پیوی کاربر برسد
+            # (مثل کد نمایندگی)؛ گزارش مبلغ/موجودی/دلیل جداست.
+            try:
+                c.execute(
+                    "INSERT INTO crypto_notifications (invoice_id, "
+                    "recipient_role, recipient_id, text, status, "
+                    "created_at) VALUES (NULL, 'user', ?, ?, 'queued', ?)",
+                    (user_id, result["message"], _now()))
+            except Exception:
+                pass
         else:
             sub_id, expire_str = _extend_subscription_conn(
                 c, user_id, plan_name, days, now_utc)
@@ -3732,7 +3833,8 @@ def wallet_purchase(user_id: int, item_key: str, db_path=None) -> dict:
                 "created_at, expires_at, paid_at) "
                 "VALUES (?, ?, ?, ?, 0, 'paid', 'wallet', ?, ?, ?)",
                 (order_no, user_id,
-                 DEDICATED_BOT_PLAN if is_agency else plan_name,
+                 DEDICATED_BOT_PLAN if is_agency else label
+                 if is_license else plan_name,
                  price, _now(), _now(), _now()))
             order_id = ocur.lastrowid
             result["order_id"] = order_id
@@ -3742,7 +3844,9 @@ def wallet_purchase(user_id: int, item_key: str, db_path=None) -> dict:
                 "INSERT INTO logs (actor_id, action, details, created_at) "
                 "VALUES (?, 'wallet_purchase', ?, ?)",
                 (user_id, f"item={key}, amount={price}, "
-                          f"new_balance={new_balance}", _now()))
+                          f"new_balance={new_balance}"
+                          + (f", license={result['license_code']}"
+                             if is_license else ""), _now()))
     # پلن دسته‌جمعی: صندلی‌های بقیه اعضا مثل پرداخت کریپتویی ساخته شود
     # (فقط روی DB اصلی؛ maybe_fulfill خودش idempotent است).
     if order_id and not is_agency and plan_name \

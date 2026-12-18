@@ -135,7 +135,7 @@ def test_wallet_buy_agency():
     items = core.wallet_purchasable_items(111, db_path=db)
     agency = [i for i in items if i["kind"] == "agency"][0]
     assert agency["price_toman"] == 500000 and agency["can_afford"]
-    assert {i["kind"] for i in items} == {"plan", "agency"}
+    assert {i["kind"] for i in items} == {"plan", "license", "agency"}
     res = core.wallet_purchase(111, "agency", db_path=db)
     assert res["ok"] and res["balance"] == 100000
     code = res["agency_code"]
@@ -170,7 +170,8 @@ def test_wallet_agency_insufficient():
 def test_wallet_purchase_via_miniapp_handler():
     db = make_db(balance=200000)
     out = p2.wallet_items(db, 111, {})
-    assert out["balance"] == 200000 and len(out["items"]) == 3
+    # 2 plans + 2 license codes (same plans) + agency
+    assert out["balance"] == 200000 and len(out["items"]) == 5
     res = p2.wallet_purchase(db, 111, {"item": "plan:۱ ماهه"})
     assert res["ok"] and res["balance"] == 50000
     try:

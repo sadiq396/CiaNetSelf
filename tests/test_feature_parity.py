@@ -54,6 +54,7 @@ MINIAPP_PAGE = {
     "deleted_cleanup": "deletedCleanup", "inactive_channels": "inactiveChannels",
     "inactive_groups": "inactiveGroups", "hafez_fal": "hafez",
     "ticket_photos": "tickets", "free_sub": "freeSub",
+    "license_purchase": "wallet",
 }
 
 
@@ -67,9 +68,9 @@ def pages_defined():
 
 
 def test_help_count_and_data():
-    assert len(FEATURES) == 75, len(FEATURES)
+    assert len(FEATURES) == 76, len(FEATURES)
     keys = [f["key"] for f in FEATURES]
-    assert len(set(keys)) == 75
+    assert len(set(keys)) == 76
     assert set(keys) == set(MINIAPP_PAGE), set(keys) ^ set(MINIAPP_PAGE)
     data = json.loads(HELP_DATA[
 HELP_DATA.index("{"):HELP_DATA.rindex("}") + 1])

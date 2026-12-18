@@ -142,7 +142,7 @@ check("miniapp progHtml bar", "function progHtml" in app_js
 check("miniapp inactive bar", "busyItem.progress_pct" in app_js)
 check("helper panel inactive bar", "progress_pct" in helper_src)
 check("photo convert progress",
-      '_wait_progress(event, "⏳ در حال تبدیل…")' in self_src)
+      'در حال تبدیل فیلم به دایره' in self_src)
 check("deleted command progress",
       "در حال اسکن حساب‌های حذف‌شده" in self_src
       and "_del_prog" in self_src)
@@ -264,7 +264,7 @@ check("archive groups in cache handler",
 
 # version/cache/env untouched markers
 check("miniapp cache v95",
-      "?v=95" in (ROOT / "web_static/miniapp/index.html").read_text())
+      "?v=96" in (ROOT / "web_static/miniapp/index.html").read_text())
 import hashlib
 env_hash = hashlib.sha256(
     (ROOT / ".env.example").read_bytes()).hexdigest()

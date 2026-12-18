@@ -1299,14 +1299,16 @@ def wallet_items(db_path, user_id, body):
 
 @_with_tables
 def wallet_purchase(db_path, user_id, body):
-    """POST /wallet/purchase — خرید اشتراک/نمایندگی با موجودی کیف پول.
+    """POST /wallet/purchase — خرید اشتراک/کد لایسنس/نمایندگی با کیف پول.
 
-    بدنه: {item: "plan:<نام پلن>" | "agency"}. موجودی ناکافی خطای
-    فارسی واضح می‌دهد و هیچ پولی کسر نمی‌شود."""
+    بدنه: {item: "plan:<نام پلن>" | "license:<نام پلن>" | "agency"}.
+    خرید کد لایسنس همان لحظه کد account یک‌بارمصرف می‌سازد و در
+    پاسخ (license_code) برمی‌گرداند. موجودی ناکافی خطای فارسی واضح
+    می‌دهد و هیچ پولی کسر نمی‌شود."""
     _validate_user(user_id)
     body = _body(body)
     item = _opt_str(body, "item", "", 200) or _opt_str(body, "plan", "", 200)
-    if item and not item.startswith("plan:") and item not in (
+    if item and not item.startswith(("plan:", "license:")) and item not in (
             "agency", "dedicated_bot", "reseller"):
         item = "plan:" + item
     if not item:
