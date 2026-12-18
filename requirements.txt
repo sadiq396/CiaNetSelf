@@ -4,6 +4,8 @@
 # === Core ===
 telethon>=1.36.0,<1.45.0  # نسخه sadiq: اینلاین پنل با همین نسل کار می‌کرد؛ 1.45 دکمه style می‌سازد و نتیجه اینلاین را خراب می‌کند (رنگ/آیکن پرمیوم fail-soft خاموش می‌شود)
 
+tzdata>=2024.1  # ZoneInfo روی ویندوز (ساعت کابل/تهران) — بدون آن دکمه ساعت و زمان خطا می‌داد
+
 # === Security ===
 argon2-cffi>=23.0.0   # argon2id hashing for 2FA passwords — هش argon2id رمز ۲FA (main.py)
 cryptography>=42.0.0  # Fernet encryption for backup ZIP — رمزگذاری Fernet بک‌آپ (main.py)

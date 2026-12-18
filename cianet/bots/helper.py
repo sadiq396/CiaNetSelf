@@ -12,7 +12,7 @@ import copy
 import os
 import re
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 # آدرس مینی‌اپ — همان دامنه‌ی ثابت پروژه؛ اگر PANEL_URL ست شده باشد
@@ -251,7 +251,7 @@ class HelperBot:
     # شامل صفحه‌ها، ابزارها، زبان، راهنما و بستن پنل. کالبک قدیمی
     # بدون مالک هم رد می‌شود تا پنل‌های قبلی قابل سوءاستفاده نباشند
     # (مالک با `.پنل` پنل تازه می‌گیرد).
-    PANEL_NOT_YOURS = "🚫 این پنل مال تو نیست، برو برای خودت فعال بکن"
+    PANEL_NOT_YOURS = "این پنل مخصوص شما نیست و اجازه دسترسی ندارید!"
     _OWNER_CB_RE = re.compile(r"^o(\d+)\|(.*)$", re.DOTALL)
 
     @staticmethod
@@ -298,10 +298,11 @@ class HelperBot:
             sender_id = int(sender_id)
         except (TypeError, ValueError):
             return False, inner
-        if owner is not None and sender_id == owner:
-            return True, inner
-        if HelperBot._is_admin(sender_id):
-            return True, inner
+        if owner is not None:
+            # فقط خود بازکننده‌ی پنل — بدون استثنای ادمین یا آیدی
+            # لینک‌شده (خواسته‌ی زنده 2026-12-19: «فقط همون شخص
+            # پنل باز کرده کار بکنه نه برای بقیه»).
+            return sender_id == owner, inner
         # پیوی ربات: زننده‌ی دکمه همان صاحب پنل است، حتی اگر
         # chat_id با sender_id یکی نباشد (در پیوی ربات chat_id
         # گاهی آیدی خود ربات/peer دیگری است و شرط برابری، مالک را
@@ -312,12 +313,9 @@ class HelperBot:
             _chat = int(chat_id) if chat_id is not None else None
         except (TypeError, ValueError):
             _chat = None
-        if owner is None and (bool(is_private)
-                              or (_chat is not None and _chat > 0)):
-            # کالبک قدیمی بدون مهر مالک در پیوی خود کاربر
-            return True, inner
-        if owner is not None and HelperBot._linked_panel_ids(
-                owner, sender_id):
+        # کالبک قدیمی بدون مهر مالک: فقط پیوی خود همان کاربر
+        # (chat_id == sender_id)؛ در گروه/اینلاین هرگز.
+        if bool(is_private) and _chat is not None and _chat == sender_id:
             return True, inner
         return False, inner
 
@@ -1985,9 +1983,20 @@ class HelperBot:
         return "\n".join(lines), rows
 
     @staticmethod
+    def _tz_now(name, offset_hours):
+        """ساعت منطقه؛ روی ویندوز بدون پکیج tzdata، ZoneInfo خطا
+        می‌دهد و دکمه‌ی «ساعت و زمان» با «خطا در پردازش این دکمه»
+        می‌مرد (زنده 2026-12-19). کابل UTC+4:30 و تهران UTC+3:30
+        آفست ثابت‌اند، پس fallback دقیق است."""
+        try:
+            return datetime.now(ZoneInfo(name))
+        except Exception:
+            return datetime.now(timezone(timedelta(hours=offset_hours)))
+
+    @staticmethod
     def live_clock_text() -> str:
-        now_kabul = datetime.now(ZoneInfo("Asia/Kabul"))
-        now_tehran = datetime.now(ZoneInfo("Asia/Tehran"))
+        now_kabul = HelperBot._tz_now("Asia/Kabul", 4.5)
+        now_tehran = HelperBot._tz_now("Asia/Tehran", 3.5)
         fmt24 = "%H:%M:%S"
         fmt12 = "%I:%M:%S %p"
         return (
@@ -2431,7 +2440,9 @@ class HelperBot:
                 except Exception:
                     pass
                 return
-            self._stamp_event(event, owner_id=_sid)
+            _panel_owner, _inner = self._decode_owner_callback(
+                event.data.decode(errors="ignore"))
+            self._stamp_event(event, owner_id=_panel_owner or _sid)
             try:
                 _allowed_locked = (
                     data in {"hclose", "hnoop", "nav:noop"}

@@ -78,7 +78,7 @@ OTHER = 123456789
 
 # exact alert text requested by the user (with emoji)
 assert HelperBot.PANEL_NOT_YOURS == \
-    "🚫 این پنل مال تو نیست، برو برای خودت فعال بکن"
+    "این پنل مخصوص شما نیست و اجازه دسترسی ندارید!"
 
 # encode/decode/check: owner allowed, other blocked, legacy blocked
 enc = HelperBot._encode_owner_callback("hclose", OWNER)

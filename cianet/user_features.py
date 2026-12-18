@@ -532,7 +532,14 @@ def parse_schedule_when(date_str, time_str=None, tz_value="tehran", now=None):
     if dt is None:
         raise ValueError(
             "تاریخ و ساعت را درست وارد کن، مثل 2026-12-12 و 21:30")
-    local = dt.replace(tzinfo=ZoneInfo(tz))
+    try:
+        _tzinfo = ZoneInfo(tz)
+    except Exception:
+        # ویندوز بدون tzdata: آفست ثابت کابل/تهران
+        from datetime import timedelta, timezone as _tzmod
+        _off = {"Asia/Kabul": 4.5, "Asia/Tehran": 3.5}.get(tz, 0)
+        _tzinfo = _tzmod(timedelta(hours=_off))
+    local = dt.replace(tzinfo=_tzinfo)
     epoch = local.timestamp()
     ts_now = time.time() if now is None else float(now)
     if epoch <= ts_now:
