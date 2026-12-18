@@ -623,15 +623,15 @@ class AdminBot:
         # v2.12.12: pre-warm dialog cache (مشابه SaaSBot.start)
         # v2.12.13: timeout aggregate اضافه شد.
         try:
-            print("🔄 [admin_bot] pre-warming dialog cache (limit=100)...")
+            print("🔄 [admin_bot] pre-warming dialog cache (limit=20, light)...")
             async def _warmup_admin():
                 _warmup_count = 0
-                async for _ in self.client.iter_dialogs(limit=100):
+                async for _ in self.client.iter_dialogs(limit=20):
                     _warmup_count += 1
-                    if _warmup_count >= 100:
+                    if _warmup_count >= 20:
                         break
                 return _warmup_count
-            _n = await asyncio.wait_for(_warmup_admin(), timeout=30)
+            _n = await asyncio.wait_for(_warmup_admin(), timeout=8)
             print(f"✅ [admin_bot] dialog cache warmed ({_n} dialogs)")
         except asyncio.TimeoutError:
             print(f"⚠️ [admin_bot] dialog cache warmup TIMED OUT after 30s (continuing)")

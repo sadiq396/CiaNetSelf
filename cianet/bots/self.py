@@ -418,9 +418,9 @@ class SelfBot:
         self._chat_order: dict = {}
         self._msg_chat_index: dict = {}
         self._chat_last_activity: dict = {}
-        self._MAX_CACHE_PER_CHAT = 300
-        self._MAX_TRACKED_CHATS = 50
-        self._MAX_MEDIA_CACHE_BYTES = 8 * 1024 * 1024
+        self._MAX_CACHE_PER_CHAT = 120  # light: سرور ۱ گیگ
+        self._MAX_TRACKED_CHATS = 25  # light
+        self._MAX_MEDIA_CACHE_BYTES = 4 * 1024 * 1024  # light
         # سقفِ *مجموعِ* مدیای نگه‌داشته‌شده در RAM برای همین اکانت.
         #
         # چرا لازم است: _MAX_MEDIA_CACHE_BYTES فقط اندازه‌ی «یک» مدیا را
@@ -428,7 +428,7 @@ class SelfBot:
         # ۸MB است — یعنی ده‌ها گیگابایت. چون چند SelfBot در یک پروسه اجرا
         # می‌شوند، چند کاربر که پشت‌سرهم عکس/ویدیوی چندمگابایتی بفرستند
         # کافی است تا پروسه OOM شود و همه‌ی اکانت‌ها با هم بیفتند.
-        self._MAX_TOTAL_MEDIA_BYTES = 96 * 1024 * 1024
+        self._MAX_TOTAL_MEDIA_BYTES = 24 * 1024 * 1024  # light: قبلاً ۹۶MB برای هر اکانت
         # محدودیتِ نرخِ پاسخ خودکار به «دشمن»: {(chat_id, sender_id):
         # (آخرین پاسخ، تعداد در پنجره، شروعِ پنجره)}
         self._enemy_rate: dict = {}
@@ -3326,6 +3326,16 @@ class SelfBot:
         _is_priv = bool(getattr(message, "is_private", False))
         if self._is_silenced(chat_id, is_private=_is_priv):
             return
+        # سبک‌سازی (2026-12-18): پیام گروه/کانال فقط وقتی کش می‌شود که
+        # پیام خود کاربر باشد یا ریپلای به او — ردیاب ادیت/حذف فقط
+        # همان‌ها را لازم دارد. کش‌کردن همه پیام‌های گروه‌ها سرور
+        # ۱ گیگی را خفه می‌کرد (پینگ ۲۵۹۰ms) و لاگ را پر می‌کرد.
+        if not _is_priv and not getattr(message, "out", False):
+            _rt = getattr(message, "reply_to_msg_id", None)
+            _known = bool(_rt and (self._msg_cache.get(
+                (chat_id, _rt)) or {}).get("out"))
+            if not _known:
+                return
         try:
             # چتِ ربات اصلاً کش نمی‌شود — نه پیام ربات، نه پیامِ خودِ
             # کاربر در آن چت. چون ایندکسِ msg_id هم پر نمی‌شود،
@@ -3472,7 +3482,7 @@ class SelfBot:
             # همان پیام/رسانه‌ی کش‌شده روی دیسک هم می‌نشیند تا
             # بعد از حذف دوطرفه‌ی چت (یا ری‌استارت) خروجی HTML
             # ساخته شود. خطای آرشیو هرگز ردیاب را نمی‌شکند.
-            if chat_id != TELEGRAM_SERVICE_ID:
+            if _is_priv and chat_id != TELEGRAM_SERVICE_ID:
                 try:
                     await self._archive_message(
                         message, chat_id, media_type=media_type,
@@ -3483,7 +3493,10 @@ class SelfBot:
                 except Exception as _ae:
                     print(f"⚠️ [{self.tag}] خطا در آرشیو چت: {_ae}")
         except Exception as e:
-            print(f"⚠️ [{self.tag}] خطا در کش پیام برای ردیاب: {e}")
+            _now = time.time()
+            if _now - getattr(self, "_cache_err_log_at", 0) >= 300:
+                self._cache_err_log_at = _now
+                print(f"⚠️ [{self.tag}] خطا در کش پیام برای ردیاب: {e}")
 
     def _forget_msg_bytes(self, key) -> None:
         """سهمِ مدیای یک پیامِ کش‌شده را از شمارنده کم می‌کند."""
@@ -3595,7 +3608,15 @@ class SelfBot:
                 # isinstance در helper ها واقعاً کار کنه.
                 await self._on_fatal_auth(str(e), exc=e)
                 return
-            print(f"⚠️ [{self.tag}] خطای کنترل‌نشده در هندلر {name}: {e}")
+            # لاگ تکراری هر پیام صفحه را پر می‌کرد: هر هندلر حداکثر
+            # یک بار در ۵ دقیقه چاپ می‌شود.
+            _now = time.time()
+            _seen = getattr(self, "_err_log_at", None)
+            if _seen is None:
+                _seen = self._err_log_at = {}
+            if _now - _seen.get(name, 0) >= 300:
+                _seen[name] = _now
+                print(f"⚠️ [{self.tag}] خطای کنترل‌نشده در هندلر {name}: {e}")
             if DEBUG:
                 import traceback
                 traceback.print_exc()

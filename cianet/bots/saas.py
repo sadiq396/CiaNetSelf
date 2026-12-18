@@ -540,15 +540,15 @@ class SaaSBot:
         # v2.12.13 (QA5-EXPERT): timeout aggregate اضافه شد تا خودِ startup
         # هم hang نکنه اگه iter_dialogs هم هنگ کنه.
         try:
-            print("🔄 [saas_bot] pre-warming dialog cache (limit=100)...")
+            print("🔄 [saas_bot] pre-warming dialog cache (limit=20, light)...")
             async def _warmup():
                 _warmup_count = 0
-                async for _ in self.client.iter_dialogs(limit=100):
+                async for _ in self.client.iter_dialogs(limit=20):
                     _warmup_count += 1
-                    if _warmup_count >= 100:
+                    if _warmup_count >= 20:
                         break
                 return _warmup_count
-            _n = await asyncio.wait_for(_warmup(), timeout=30)
+            _n = await asyncio.wait_for(_warmup(), timeout=8)
             print(f"✅ [saas_bot] dialog cache warmed ({_n} dialogs)")
         except asyncio.TimeoutError:
             print(f"⚠️ [saas_bot] dialog cache warmup TIMED OUT after 30s (continuing)")
@@ -2902,6 +2902,10 @@ class SaaSBot:
                 a["status"], f"admin_all_acc:{a['tag']}")])
         if not items:
             body.append("اکانتی نیست.")
+        else:
+            buttons.append([UI.danger(
+                "🗑 حذف همه اکانت‌ها و سشن‌ها از سرور",
+                "admin_del_all_acc_ask")])
         if pages > 1:
             buttons.append(self._pager_row(page, pages,
                                            "admin_all_accounts"))
@@ -2946,6 +2950,9 @@ class SaaSBot:
                                       f"disable:allacc:{tag}")])
         buttons.append([UI.go("⚙️ مدیریت کامل سلف",
                               f"admin_all_acc_full:{tag}")])
+        buttons.append([UI.danger(
+            "🗑 حذف این اکانت و همه سشن‌هاش از سرور",
+            f"admin_del_acc_ask:{tag}")])
         if item["orphan"]:
             buttons.append([UI.confirm("👤 تعیین مالک",
                                        f"orphan_own:{tag}")])
@@ -2983,6 +2990,145 @@ class SaaSBot:
             await event.answer(f"❌ {e}", alert=True)
             return
         await self._admin_show_all_account(event, role, tag)
+
+
+    async def _admin_purge_self_account(self, tag, actor):
+        """حذف واقعی یک اکانت سلف از سرور: توقف runtime، حذف فایل‌های
+        سشن از دیسک (sessions/)، حذف از config، پاک‌کردن bot_states و
+        رکورد self_accounts. اشتراک/کیف‌پول/هویت ادمین دست نمی‌خورد."""
+        from cianet.core import _bot_db, _remove_session_files
+        ok = await self.admin_panel._safe_replace_self(tag)
+        try:
+            with _bot_db() as _c:
+                for _sql in ("DELETE FROM self_accounts WHERE tag = ?",
+                             "DELETE FROM bot_states WHERE tag = ?"):
+                    try:
+                        _c.execute(_sql, (tag,))
+                    except Exception:
+                        pass
+                _c.commit()
+        except Exception:
+            pass
+        # هر فایل سشن باقی‌مانده همین تگ هم از دیسک پاک شود
+        _remove_session_files(tag)
+        gone = not os.path.exists(
+            os.path.join(SESSIONS_DIR, tag + ".session"))
+        log_action(actor, "admin_account_purge",
+                   f"tag={tag} ok={ok} session_gone={gone}")
+        return bool(ok and gone)
+
+    async def _admin_delete_all_accounts(self, actor):
+        """حذف همه اکانت‌های سلف (حتی اکانت خود ادمین) + همه فایل‌های
+        سشن یتیم از سرور. سشن ربات اصلی/کمکی پاک نمی‌شود؛ کاربران،
+        اشتراک‌ها، کیف‌پول و تنظیمات می‌مانند تا تازه فعال‌سازی شود."""
+        from cianet.core import _bot_db, _remove_session_files
+        cfg = self.sb.load_config() or {}
+        tags = list(cfg.keys())
+        done, failed = [], []
+        for tag in tags:
+            try:
+                if await self._admin_purge_self_account(tag, actor):
+                    done.append(tag)
+                else:
+                    failed.append(tag)
+            except Exception:
+                failed.append(tag)
+        # فایل‌های سشن یتیم (بدون اکانت در config) هم از دیسک پاک شوند
+        orphans = 0
+        try:
+            for fname in os.listdir(SESSIONS_DIR):
+                if not fname.endswith(".session"):
+                    continue
+                t = fname[:-len(".session")]
+                if t in (ADMIN_BOT_SESSION_NAME, "helper_bot"):
+                    continue
+                if _remove_session_files(t):
+                    orphans += 1
+        except Exception:
+            pass
+        try:
+            with _bot_db() as _c:
+                for _sql in ("DELETE FROM self_accounts",
+                             "DELETE FROM bot_states"):
+                    try:
+                        _c.execute(_sql)
+                    except Exception:
+                        pass
+                _c.commit()
+        except Exception:
+            pass
+        log_action(actor, "admin_delete_all_accounts",
+                   f"done={len(done)} failed={len(failed)} "
+                   f"orphan_sessions={orphans}")
+        return {"done": done, "failed": failed, "orphans": orphans}
+
+    async def _admin_delete_account_cb(self, event, role, data):
+        """تأیید/اجرای حذف یک اکانت یا همه اکانت‌ها از سرور."""
+        if role not in (ROLE_OWNER, ROLE_ADMIN):
+            await event.answer("⛔ دسترسی نداری", alert=True); return
+        if data == "admin_del_all_acc_ask":
+            n = len(self._admin_account_items())
+            await event.edit(
+                UI.screen(
+                    "🗑 حذف همه اکانت‌ها و سشن‌ها",
+                    body=[f"⚠️ هر {fa_digits(n)} اکانت سلف — حتی اکانت "
+                          "خودت — از سرور حذف می‌شود: فایل سشن از دیسک، "
+                          "رکورد دیتابیس و تنظیمات سلف.",
+                          "اشتراک، کیف‌پول و هویت ادمین می‌ماند و "
+                          "می‌توانی تازه فعال کنی.",
+                          "این کار برگشت ندارد. مطمئنی؟"]),
+                buttons=[[UI.danger("🗑 بله، همه حذف شوند",
+                                     "admin_del_all_acc_yes")],
+                         [UI.go("لغو", "admin_all_accounts")],
+                         UI.nav_row()])
+            return
+        if data == "admin_del_all_acc_yes":
+            await event.edit("⏳ در حال حذف همه اکانت‌ها و سشن‌ها از سرور…")
+            res = await self._admin_delete_all_accounts(event.sender_id)
+            body = [f"✅ {fa_digits(len(res['done']))} اکانت با سشنش "
+                    "از سرور حذف شد.",
+                    f"🧹 {fa_digits(res['orphans'])} فایل سشن یتیم هم "
+                    "از دیسک پاک شد."]
+            if res["failed"]:
+                body.append("⚠️ حذف این‌ها کامل نشد: "
+                            + "، ".join(res["failed"]))
+            body.append("حالا می‌توانی تازه فعال‌سازی کنی؛ سرور سبک شد.")
+            await event.edit(
+                UI.screen("🗑 حذف همه اکانت‌ها", body=body),
+                buttons=[[UI.go("👥 مدیریت کامل اکانت‌ها",
+                                 "admin_all_accounts")],
+                         UI.nav_row()])
+            return
+        if data.startswith("admin_del_acc_ask:"):
+            tag = data.split(":", 1)[1]
+            await event.edit(
+                UI.screen(
+                    "🗑 حذف اکانت از سرور",
+                    body=[f"⚠️ اکانت «{tag}» با همه سشن‌هاش از سرور "
+                          "حذف می‌شود: فایل سشن از دیسک، رکورد "
+                          "دیتابیس و تنظیمات سلف.",
+                          "این کار برگشت ندارد. مطمئنی؟"]),
+                buttons=[[UI.danger("🗑 بله، حذف شود",
+                                     f"admin_del_acc_yes:{tag}")],
+                         [UI.go("لغو", f"admin_all_acc:{tag}")],
+                         UI.nav_row()])
+            return
+        if data.startswith("admin_del_acc_yes:"):
+            tag = data.split(":", 1)[1]
+            await event.edit(f"⏳ در حال حذف «{tag}» و سشن‌هاش از سرور…")
+            ok = await self._admin_purge_self_account(
+                tag, event.sender_id)
+            await event.edit(
+                UI.screen(
+                    "🗑 حذف اکانت",
+                    body=[(f"✅ اکانت «{tag}» با همه سشن‌هاش از سرور "
+                           "حذف شد." if ok else
+                           f"⚠️ حذف «{tag}» کامل نشد؛ در استارتاپ بعدی "
+                           "خودکار ادامه می‌یابد.")]),
+                buttons=[[UI.go("👥 مدیریت کامل اکانت‌ها",
+                                 "admin_all_accounts")],
+                         UI.nav_row()])
+            return
 
     async def _admin_open_all_account_full(self, event, role, tag):
         """هاب کامل مدیریت اکانت (همان _show_account_detail پنل)."""
@@ -11526,6 +11672,11 @@ class SaaSBot:
                     await self._admin_show_premium_legacy(
                         event, role,
                         safe_callback_int(data.split(":", 1)[1], 0) or 0)
+                    return
+                if data.startswith(("admin_del_all_acc_",
+                                    "admin_del_acc_")) \
+                        and role in (ROLE_OWNER, ROLE_ADMIN):
+                    await self._admin_delete_account_cb(event, role, data)
                     return
                 if data == "admin_all_accounts" and role in (ROLE_OWNER, ROLE_ADMIN):
                     await self._admin_show_all_accounts(event, role)
