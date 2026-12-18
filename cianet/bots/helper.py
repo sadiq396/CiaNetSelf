@@ -71,6 +71,10 @@ class HelperBot:
     def __init__(self):
         self.client = None
         self._pending = {}  # user_id -> (kind, value, ts)
+        # کش کارت پنل اینلاین: user_id -> (key, input_photo, ts)
+        # ساخت کارت + دانلود عکس پروفایل + آپلود عکس در هر .پنل روی
+        # سرور ضعیف از تایم‌اوت سلف رد می‌شد و پنل بدون دکمه می‌آمد.
+        self._panel_photo_cache = {}
 
     @classmethod
     def live_client(cls):
@@ -529,27 +533,50 @@ class HelperBot:
         نتیجه‌ی عکس برمی‌گرداند تا سلف با یک کلیک، همان یک پیامِ
         چسبیده (عکس + کپشن کوتاه + دکمه‌های زیر عکس) را بفرستد.
         """
+        import time as _time
+        sender_id = getattr(event, "sender_id", None)
+        cached = self._panel_photo_cache.get(sender_id)
+        if cached and _time.time() - cached[2] < 3600:
+            # مسیر سریع: عکس آپلودشده‌ی قبلی، بدون دانلود/ساخت/آپلود.
+            # کپشن و دکمه‌ها تازه ساخته می‌شوند تا قفل مالک و وضعیت
+            # فعال‌سازی همیشه به‌روز باشند.
+            sender = None
+            try:
+                sender = await event.get_sender()
+            except Exception:
+                sender = getattr(event, "sender", None)
+            name, user_id = self._sender_identity(sender, sender_id)
+            if self._panel_unlocked(user_id):
+                caption = self.home_text_html(lang, name, user_id)
+                buttons = self.home_buttons(lang)
+            else:
+                caption = self.locked_text(lang, name, user_id)
+                buttons = self.locked_buttons(lang)
+            buttons = self._own_buttons(buttons, user_id)
+            return await event.builder.photo(
+                cached[1],
+                text=self._caption_html(caption),
+                parse_mode="html",
+                buttons=buttons,
+            )
         card_path, caption, buttons = await self._build_panel_card(
             event, lang)
-        # فایل کارت نباید اینجا پاک شود: builder.photo آپلود را تا
-        # answer/click عقب می‌اندازد و پاک‌کردن فوری یعنی نتیجه
-        # اینلاین خراب و پنل بدون دکمه (باگ زنده). فایل‌های موقت
-        # قدیمی‌تر از یک ساعت همین‌جا جمع می‌شوند.
-        try:
-            import glob as _glob
-            import time as _time
-            for _old in _glob.glob("/tmp/cianet_panel_*.png"):
-                if _old != card_path and _time.time() - \
-                        os.path.getmtime(_old) > 3600:
-                    os.remove(_old)
-        except Exception:
-            pass
-        return await event.builder.photo(
+        result = await event.builder.photo(
             card_path,
             text=self._caption_html(caption),
             parse_mode="html",
             buttons=buttons,
         )
+        # عکس آپلودشده را برای .پنل بعدی نگه دار (builder.photo آپلود
+        # را همان‌جا انجام می‌دهد؛ InputPhoto قابل استفاده‌ی دوباره است)
+        try:
+            _photo = getattr(result, "photo", None)
+            if _photo is not None and sender_id:
+                self._panel_photo_cache[sender_id] = (
+                    card_path, _photo, _time.time())
+        except Exception:
+            pass
+        return result
 
     async def _send_panel_message(self, event, lang: str):
         """پنل مستقیم ربات راهنما: دقیقاً یک پیام مرتب — عکس کارت +
@@ -3211,8 +3238,13 @@ class HelperBot:
                     )
                 else:
                     # پنل یک پیام واحد است: کارت پروفایل چسبیده به
-                    # کپشن نام/آیدی و دکمه‌های زیر همان عکس.
-                    result = await self._panel_photo_result(event, lang)
+                    # کپشن نام/آیدی و دکمه‌های زیر همان عکس. سقف ۱۰
+                    # ثانیه: اگر ساخت/آپلود کارت کند شد، به‌جای ردشدن
+                    # از تایم‌اوت سلف و پنل بدون دکمه، نتیجه‌ی متنی
+                    # دکمه‌دار پایین فرستاده می‌شود.
+                    result = await asyncio.wait_for(
+                        self._panel_photo_result(event, lang),
+                        timeout=10)
                 await event.answer(
                     [result], cache_time=0, private=True)
             except Exception as e:

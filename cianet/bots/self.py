@@ -4257,20 +4257,38 @@ class SelfBot:
             # .پنل = فقط پنل (کارت + دکمه‌ها)، بدون هیچ متن راهنما؛
             # .راهنما = فهرست بخش‌های راهنما. راهنما فقط با دکمه‌ی
             # «راهنما» یا دستور .راهنما می‌آید، هرگز همراه پنل.
-            results = await asyncio.wait_for(
-                self.client.inline_query(
-                    self.HELPER_USERNAME,
-                    "راهنما" if help_only else "پنل"), timeout=20
-            )
-            if results:
-                # hide_via: نوارِ «via @bot» بالای پیام نیاید — تمیزتر است
+            # تا ۳ تلاش: یک تایم‌اوت/نتیجه‌ی بدون دکمه نباید پنل
+            # بدون دکمه بسازد (باگ زنده‌ی تکرارشونده). نتیجه فقط
+            # وقتی کلیک می‌شود که دکمه‌هایش واقعاً داخلش باشند.
+            reason = "رباتِ راهنما نتیجه‌ای برنگرداند"
+            for _attempt in range(3):
+                try:
+                    results = await asyncio.wait_for(
+                        self.client.inline_query(
+                            self.HELPER_USERNAME,
+                            "راهنما" if help_only else "پنل"),
+                        timeout=25)
+                except asyncio.TimeoutError:
+                    reason = "رباتِ راهنما جواب نداد (تایم‌اوت)"
+                    continue
+                except Exception as e:
+                    reason = f"{type(e).__name__}: {e}"
+                    continue
+                if not results:
+                    continue
+                _markup = getattr(
+                    getattr(results[0], "result", None),
+                    "send_message", None)
+                _markup = getattr(_markup, "reply_markup", None)
+                if _markup is None or not getattr(
+                        _markup, "rows", None):
+                    reason = "نتیجه‌ی اینلاین بدون دکمه بود"
+                    continue
+                # hide_via: نوارِ «via @bot» بالای پیام نیاید
                 await results[0].click(target, hide_via=True)
                 return
-            reason = "رباتِ راهنما نتیجه‌ای برنگرداند"
-        except asyncio.TimeoutError:
-            reason = "رباتِ راهنما جواب نداد (تایم‌اوت)"
         except Exception as e:
-            reason = f"{type(e).__name__}"
+            reason = f"{type(e).__name__}: {e}"
 
         print(f"⚠️ [{self.tag}] پنل راهنما نیامد: {reason}")
         if help_only:
