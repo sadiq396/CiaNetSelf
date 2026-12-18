@@ -868,7 +868,7 @@ class HelperBot:
                  "با دکمه‌های زیر حساب کن.",
                  ".ماشین حساب", None),
         "wallet": ("👛 **کیف پول، خرید و کد هدیه**",
-                   "خرید اشتراک فقط با تتر (USDT) روی TRC20/BEP20/TON است؛ کارت‌به‌کارت و درگاه ریالی وجود ندارد. "
+                   "خرید اشتراک و نمایندگی با تتر (USDT) یا با موجودی کیف پول است؛ کارت‌به‌کارت و درگاه ریالی وجود ندارد. "
                    "خرید از مینی‌اپ ← کیف پول یا ربات اصلی؛ کد هدیه با `.ردیم کد` فعال می‌شود و کدهای تازه در زنگوله‌ی مینی‌اپ می‌آیند.",
                    ".ردیم GIFT-XXXX-XXXX", None),
         "selfProfile": ("👤 **پروفایل سلف**",
@@ -910,17 +910,17 @@ class HelperBot:
             titles = {"reseller": "🤝 **نمایندگی**", "weekly": "📈 **گزارش هفتگی**",
                       "twoFa": "🔐 **ورود دومرحله‌ای**",
                       "sessions": "📱 **سشن‌های فعال**",
-                      "wheel": "🎡 **چرخ شانس و امتیاز**"}
+                      "wheel": "🎡 **چرخ شانس**"}
             body = _p2.dispatch_phase2_command(
                 DB_PATH, user_id, HelperBot._FEATURE_LIST_CMD[key]) or ""
             text = titles[key] + "\n\n" + body
             rows = []
             if key == "wheel":
+                # ᵛ¹ˑ⁴: جایزه چرخ ۱ تا ۳۰ روز اشتراک است (۳۰ روز خیلی نادر).
+                text = (titles[key] + "\n\n"
+                        "روزی یک بار بچرخان و ۱ تا ۳۰ روز اشتراک ببر؛ "
+                        "اشتراکت همان لحظه تمدید می‌شود.\n\n" + body)
                 rows.append([UI.go("🎡 چرخاندن چرخ شانس", "hpact:wheel")])
-                board = _p2.dispatch_phase2_command(
-                    DB_PATH, user_id, ".جدول امتیاز")
-                if board:
-                    text += "\n\n" + board
             rows.append(HelperBot._feature_back_row(key))
             return text, rows
         title, desc, cmd, prompt = HelperBot._FEATURE_PAGES.get(
@@ -3030,10 +3030,10 @@ class HelperBot:
                         _prompt or "مقدار را بفرست:",
                         buttons=self.back_buttons("fa"))
                 elif data == "hpact:wheel":
-                    from cianet import phase2 as _p2
-                    _p2.ensure_phase2_tables(DB_PATH)
-                    _out = _p2.dispatch_phase2_command(
-                        DB_PATH, event.sender_id, ".چرخ شانس")
+                    # ᵛ¹ˑ⁴: جایزه چرخ روز اشتراک است (منطق مشترک core).
+                    from cianet.core import spin_wheel_subscription as _spin
+                    _res = _spin(event.sender_id, db_path=DB_PATH)
+                    _out = (_res.get("message") or _res.get("prize") or "")
                     _txt, _btns = self.feature_page(event.sender_id, "wheel")
                     await event.edit((_out or "") + "\n\n" + _txt,
                                      buttons=_btns)
