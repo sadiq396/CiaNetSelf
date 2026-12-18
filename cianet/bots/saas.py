@@ -3567,15 +3567,15 @@ class SaaSBot:
             f"{UI.GRAY} برای تغییرِ برنامهٔ روزانه، در فایل env: CIANET_BACKUP_HOURS=\"0,12\"",
         ]
         buttons = [
-            [UI.confirm("گرفتن Backup", "owner_backup")],
-            [UI.danger("بازیابی از Backup", "owner_db_restore")],
+            [UI.confirm("گرفتن بکاپ", "owner_backup")],
+            [UI.danger("بازیابی از بکاپ", "owner_db_restore")],
             [UI.item("🗂 بکاپِ ساعتیِ سلف‌ها به گروه", sb_state,
                      "owner_self_backup")],
             UI.nav_row(),
         ]
         await event.edit(
             UI.screen(
-                "💾 Backup و Restore",
+                "💾 بکاپ و بازیابی",
                 body=body,
                 subtitle="پشتیبان‌گیری و بازیابیِ کلِ سیستم.",
                 hint="بکاپِ ساعتیِ سلف‌ها از «🗂» جداگانه تنظیم می‌شود.",
@@ -6537,15 +6537,17 @@ class SaaSBot:
             # v1.9.3: timeout ۶۰ ثانیه. اگه session قفل باشه، sqlite.backup()
             # بی‌نهایت hang می‌کرد. callback تلگرام بعد از ۳۰ ثانیه بسته
             # می‌شد و کاربر فکر می‌کرد بکاپ نرفت.
-            ok = await asyncio.wait_for(
-                asyncio.to_thread(build_backup_zip, backup_path, backup_password),
-                timeout=60.0,
+            from cianet.bots.admin import build_backup_zip_safe
+            ok, _bk_reason, _bk_skipped = await asyncio.wait_for(
+                asyncio.to_thread(build_backup_zip_safe, backup_path,
+                                  backup_password),
+                timeout=180.0,
             )
         except asyncio.TimeoutError:
-            print(f"⚠️ [backup] build_backup_zip بیش از ۶۰ ثانیه طول کشید — احتمالاً Session قفل است")
+            print("⚠️ [backup] ساخت بکاپ بیش از ۱۸۰ ثانیه طول کشید")
             ok = False
         except Exception as e:
-            print(f"⚠️ [backup] build_backup_zip exception: {type(e).__name__}: {e}")
+            print(f"⚠️ [backup] ساخت بکاپ خطا داد: {type(e).__name__}: {e}")
             import traceback
             traceback.print_exc()
             ok = False
@@ -6565,14 +6567,12 @@ class SaaSBot:
                 msg += (
                     f"⚠️ {len(active)} اکانت الان روشن و Session قفل است: {tags_short}\n\n"
                     "۱. اکانت‌ها را از پنل «مدیریت اکانت‌ها» خاموش کن.\n"
-                    "۲. یا ربات را ری‌استارت کن:\n"
-                    "`sudo systemctl restart selfbot`\n"
+                    "۲. یا پنجره ربات روی سرور را ببند و دوباره نصب‌کننده را بزن.\n"
                     "۳. بعد دوباره بکاپ بزن."
                 )
             else:
                 msg += (
-                    "یک‌بار ربات را ری‌استارت کنید:\n"
-                    "`sudo systemctl restart selfbot`"
+                    "پنجره ربات روی سرور را ببند و دوباره نصب‌کننده را بزن، بعد دوباره بکاپ بگیر."
                 )
             try:
                 await self.client.send_message(event.chat_id, msg)
