@@ -2,7 +2,7 @@
 web_panel.py — CiaNet Self Mini App Backend (FastAPI)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-بک‌اند مینی‌اپ CiaNet Self ᵛ¹ˑ³: فقط APIهای /api/miniapp/* (ورود با
+بک‌اند مینی‌اپ CiaNet Self ᵛ¹ˑ⁴: فقط APIهای /api/miniapp/* (ورود با
 هویت تلگرام، بدون رمز) و /api/health. مدیریت کامل داخل مینی‌اپ
 (بخش ادمین) و ربات ادمین است. ریشه‌ی دامنه و مسیرهای قدیمی به
 /miniapp/ ریدایرکت می‌شوند.
@@ -101,7 +101,7 @@ SAAS_DB = _main().DB_PATH if hasattr(_main(), 'DB_PATH') else (DATA_DIR / "saas.
 app = FastAPI(
     title="CiaNet Self Mini App API",
     description="Backend API for the CiaNet Self Mini App",
-    version="1.3.0",
+    version="1.4.0",
     # v2.14.2 (T4 deviation / §13.8): کنترلِ مستندِ PANEL_DOCS_ENABLED که
     # در v2.14.0 ادعا شده بود ولی پیاده نشده بود — حالا با 0 شدنِ env،
     # docs/redoc/openapi همه غیرفعال می‌شوند.
@@ -2915,12 +2915,7 @@ async def miniapp_group_admins_enqueue(req: MiniappGroupAdminsRequest,
                        "می‌آید."}
 
 
-@app.get("/chat-export/{token}")
-async def chat_export_link_page(token: str):
-    """صفحه‌ی خروجی چت با لینک امن (توکن بلند تصادفی، ۳۰ روزه).
-
-    بدون لاگین است چون خود توکن راز است؛ فقط هش توکن در DB است.
-    هرکس لینک را داشته باشد صفحه را می‌بیند."""
+def _chat_export_page(token: str):
     from cianet.chat_export import resolve_export_link
     path = resolve_export_link(_miniapp_db_path(), token)
     if not path:
@@ -2932,6 +2927,54 @@ async def chat_export_link_page(token: str):
         headers={"Cache-Control": "private, no-store",
                  "X-Robots-Tag": "noindex, nofollow",
                  "Referrer-Policy": "no-referrer"})
+
+
+def _chat_export_media(token: str, msg_id: int, dl: int = 0):
+    """رسانه‌ی ذخیره‌شده‌ی یک پیامِ همان لینک خروجی.
+
+    FileResponse خودش Range را پشتیبانی می‌کند (جلو/عقب ویدیو و
+    ویس). dl=1 یعنی دانلود با اسم فایل، وگرنه نمایش/پخش در صفحه.
+    """
+    from cianet.chat_export import resolve_export_media
+    media_root = str(Path(DATA_DIR) / "tracker_media" / "archive")
+    info = resolve_export_media(
+        _miniapp_db_path(), token, msg_id, media_root=media_root)
+    if not info:
+        raise HTTPException(404, "رسانه پیدا نشد یا منقضی شده است")
+    from fastapi.responses import FileResponse
+    return FileResponse(
+        info["path"], media_type=info["mime"],
+        filename=info["file_name"] if dl else None,
+        content_disposition_type="attachment" if dl else "inline",
+        headers={"Cache-Control": "private, no-store",
+                 "X-Robots-Tag": "noindex, nofollow",
+                 "Referrer-Policy": "no-referrer",
+                 "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/chat-export/{token}")
+async def chat_export_link_page(token: str):
+    """صفحه‌ی خروجی چت با لینک بلند قدیمی (۳۰ روزه، سازگاری عقب).
+
+    بدون لاگین است چون خود توکن راز است؛ فقط هش توکن در DB است.
+    هرکس لینک را داشته باشد صفحه را می‌بیند."""
+    return _chat_export_page(token)
+
+
+@app.get("/chat-export/{token}/media/{msg_id}")
+async def chat_export_link_media(token: str, msg_id: int, dl: int = 0):
+    return _chat_export_media(token, msg_id, dl)
+
+
+@app.get("/e/{code}")
+async def chat_export_short_page(code: str):
+    """صفحه‌ی خروجی چت با لینک کوتاه ‎/e/<code>‎ (۸ نویسه، ۳۰ روزه)."""
+    return _chat_export_page(code)
+
+
+@app.get("/e/{code}/media/{msg_id}")
+async def chat_export_short_media(code: str, msg_id: int, dl: int = 0):
+    return _chat_export_media(code, msg_id, dl)
 
 
 class MiniappChatIdRequest(BaseModel):
@@ -3814,7 +3857,7 @@ async def miniapp_admin_update(request: Request):
         _install, _vdir, versions = _miniapp_rollback_candidates()
     except Exception:
         versions = []
-    return {"ok": True, "version": "CiaNet Self ᵛ¹ˑ³", "info": info,
+    return {"ok": True, "version": "CiaNet Self ᵛ¹ˑ⁴", "info": info,
             "repo": info.get("repo"), "branch": info.get("branch"),
             "update_available": info.get("update_available"),
             "error": info.get("error"),
@@ -4640,7 +4683,7 @@ async def miniapp_ticket_close(ticket_id: int, request: Request):
     return {"ok": True}
 
 
-# ─── عکس تیکت/همگانی + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ³) ─────────────
+# ─── عکس تیکت/همگانی + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ⁴) ─────────────
 _TICKET_PHOTO_MAX = 8 * 1024 * 1024
 
 
