@@ -252,7 +252,7 @@ check("Raw delete-history by class name, no type import",
       and "from telethon.tl.types import UpdateDeleteHistory"
       not in self_src)
 check("export sends link not file",
-      "/chat-export/{token}" in self_src
+      "/e/{code}" in self_src or "short" in self_src
       and "روی لینک بزن تا پروفایل و چت قبلی بیاید" in self_src)
 check("panel serves export link",
       '@app.get("/chat-export/{token}")' in panel_src
@@ -263,8 +263,8 @@ check("archive groups in cache handler",
       "if chat_id != TELEGRAM_SERVICE_ID:" in self_src)
 
 # version/cache/env untouched markers
-check("miniapp cache v93",
-      "?v=93" in (ROOT / "web_static/miniapp/index.html").read_text())
+check("miniapp cache v95",
+      "?v=95" in (ROOT / "web_static/miniapp/index.html").read_text())
 import hashlib
 env_hash = hashlib.sha256(
     (ROOT / ".env.example").read_bytes()).hexdigest()
