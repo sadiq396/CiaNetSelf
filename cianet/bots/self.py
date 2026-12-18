@@ -47,6 +47,51 @@ from cianet.progress_bar import (
     progress_text,
 )
 
+
+def find_ffmpeg():
+    """مسیر ffmpeg یا None (تبدیل فیلم/عکس به دایره به آن نیاز دارد).
+
+    ترتیب: متغیر محیطی CIANET_FFMPEG/FFMPEG_PATH (اینستالر ویندوز آن را
+    ست می‌کند)، PATH سیستم، و مسیرهای شناخته‌شده‌ی اینستالر روی ویندوز
+    (C:\\cianet\\ffmpeg\\... شامل زیرپوشه‌ی زیپ استاتیک). روی لینوکس
+    همان shutil.which کافی است.
+    """
+    for _env in ("CIANET_FFMPEG", "FFMPEG_PATH"):
+        _path = os.environ.get(_env)
+        if _path and os.path.isfile(_path):
+            return _path
+    _found = shutil.which("ffmpeg")
+    if _found:
+        return _found
+    _candidates = [
+        r"C:\cianet\ffmpeg\bin\ffmpeg.exe",
+        r"C:\cianet\ffmpeg\ffmpeg.exe",
+        r"C:\cianet\ffmpeg.exe",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     "..", "..", "ffmpeg", "bin", "ffmpeg.exe"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     "..", "..", "ffmpeg", "ffmpeg.exe"),
+    ]
+    for _path in _candidates:
+        if os.path.isfile(_path):
+            return _path
+    # زیپ استاتیک (gyan/BtbN) داخل C:\cianet\ffmpeg زیرپوشه دارد:
+    # ffmpeg-...-essentials_build\bin\ffmpeg.exe
+    for _root in (r"C:\cianet\ffmpeg",):
+        if os.path.isdir(_root):
+            for _dirpath, _dirnames, _filenames in os.walk(_root):
+                if "ffmpeg.exe" in _filenames:
+                    return os.path.join(_dirpath, "ffmpeg.exe")
+                if _dirpath.count(os.sep) - _root.count(os.sep) >= 3:
+                    _dirnames[:] = []
+    return None
+
+
+_FFMPEG_MISSING_FA = (
+    "❌ ffmpeg روی سرور پیدا نشد؛ تبدیل فیلم به دایره بدون آن نمی‌شود. "
+    "اینستالر ویندوز (install-windows.ps1) را دوباره اجرا کن تا خودش "
+    "ffmpeg را نصب کند، بعد دوباره امتحان کن.")
+
 # پیشوند دستورهای سلف‌بات (UPGRADE_PLAN §3): همه‌ی دستورها با «.» هم کار
 # می‌کنند (مثل `.پنل`)؛ شکل بدون نقطه دستور نیست و کار نمی‌کند. پیشوند از
 # همین‌جا قابل تغییر است؛ فقط یک کاراکترِ اولِ پیام برداشته می‌شود.
@@ -5353,11 +5398,15 @@ class SelfBot:
             await event.edit("❌ برای ساخت استیکر Pillow لازم است و نصب نیست")
             return
         if src.endswith(".mp4"):
+            _ffmpeg = find_ffmpeg()
+            if _ffmpeg is None:
+                await event.edit(_FFMPEG_MISSING_FA)
+                return
             _frame = base + "_frame.jpg"
             tmp_files.append(_frame)
             _proc = await asyncio.to_thread(
                 subprocess.run,
-                ["ffmpeg", "-y", "-i", src, "-frames:v", "1", _frame],
+                [_ffmpeg, "-y", "-i", src, "-frames:v", "1", _frame],
                 capture_output=True, timeout=60)
             if _proc.returncode != 0 or not os.path.exists(_frame):
                 await event.edit("❌ ساخت استیکر از ویدیو ناموفق بود")
@@ -5383,19 +5432,26 @@ class SelfBot:
         ffmpeg نمی‌شود از یک عکسِ ثابت ویدیو ساخت — در آن صورت پیامِ
         راهنما می‌آید (به‌جای ارسالِ عکسِ معمولی به‌جای video note).
         """
-        if shutil.which("ffmpeg") is None:
-            await event.edit("❌ برای ساخت ویدیوی دایره‌ای ffmpeg لازم است و روی سرور نصب نیست")
+        _ffmpeg = find_ffmpeg()
+        if _ffmpeg is None:
+            await event.edit(_FFMPEG_MISSING_FA)
             return
         if src.endswith(".mp4"):
             out = base + "_note.mp4"
             tmp_files.append(out)
-            _proc = await asyncio.to_thread(
-                subprocess.run,
-                ["ffmpeg", "-y", "-i", src, "-t", "60",
-                 "-vf", "crop=min(iw\,ih):min(iw\,ih),scale=640:640",
-                 "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                 "-c:a", "aac", out],
-                capture_output=True, timeout=180)
+            try:
+                _proc = await asyncio.to_thread(
+                    subprocess.run,
+                    [_ffmpeg, "-y", "-i", src, "-t", "60",
+                     "-vf", "crop=min(iw\\,ih):min(iw\\,ih),scale=640:640,setsar=1",
+                     "-r", "30", "-c:v", "libx264", "-preset", "veryfast",
+                     "-crf", "23", "-pix_fmt", "yuv420p",
+                     "-c:a", "aac", "-b:a", "96k",
+                     "-movflags", "+faststart", out],
+                    capture_output=True, timeout=180)
+            except subprocess.TimeoutExpired:
+                await event.edit("❌ تبدیل فیلم به دایره طول کشید و متوقف شد؛ فیلم کوتاه‌تری امتحان کن")
+                return
             if _proc.returncode != 0 or not os.path.exists(out):
                 await event.edit("❌ ساخت ویدیوی دایره‌ای ناموفق بود")
                 return
@@ -5425,9 +5481,10 @@ class SelfBot:
         # مربع ۶۴۰×۶۴۰؛ بدون صدا؛ yuv420p برای سازگاری با تلگرام.
         _proc = await asyncio.to_thread(
             subprocess.run,
-            ["ffmpeg", "-y", "-loop", "1", "-i", _in,
+            [_ffmpeg, "-y", "-loop", "1", "-i", _in,
              "-vf", "crop=min(iw\\,ih):min(iw\\,ih),scale=640:640",
-             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-t", "3", "-an", out],
+             "-c:v", "libx264", "-preset", "veryfast",
+             "-pix_fmt", "yuv420p", "-t", "3", "-an", out],
             capture_output=True, timeout=120,
         )
         if _proc.returncode != 0 or not os.path.exists(out):
@@ -5446,14 +5503,15 @@ class SelfBot:
         استاتیک هم به Pillow نیاز دارد، پس fallbackِ بدونِ Pillow ندارد.
         """
         if src.endswith(".mp4"):
-            if shutil.which("ffmpeg") is None:
-                await event.edit("❌ برای ساخت گیف از ویدیو ffmpeg لازم است")
+            _ffmpeg = find_ffmpeg()
+            if _ffmpeg is None:
+                await event.edit(_FFMPEG_MISSING_FA)
                 return
             out = base + ".gif"
             tmp_files.append(out)
             _proc = await asyncio.to_thread(
                 subprocess.run,
-                ["ffmpeg", "-y", "-i", src, "-t", "10",
+                [_ffmpeg, "-y", "-i", src, "-t", "10",
                  "-vf", "fps=12,scale=480:-1:flags=lanczos", out],
                 capture_output=True, timeout=120)
             if _proc.returncode != 0 or not os.path.exists(out):
@@ -6553,8 +6611,11 @@ class SelfBot:
             media_bytes=media_bytes, media_size=media_size,
             file_name=file_name,
             reply_to_msg_id=getattr(message, "reply_to_msg_id", None),
+            media_duration=getattr(
+                getattr(message, "file", None), "duration", None),
             peer_name=peer_name,
-            peer_username=getattr(peer, "username", None) or "")
+            peer_username=getattr(peer, "username", None) or "",
+            peer_bio=getattr(peer, "about", None) or "")
 
     async def _archive_mark_deleted(self, chat_id, msg_ids):
         owner = self._owner_uid()
@@ -6596,17 +6657,171 @@ class SelfBot:
         last[chat_id] = time.time()
         await asyncio.to_thread(store.mark_chat_deleted, owner, chat_id)
         ok, _n, _dest = await self._send_chat_export(
-            chat_id, reason="🗑 این چت حذف شد — خروجی چت قبلی:")
+            chat_id, reason="🗑 این چت حذف شد — خروجی چت قبلی:",
+            merge_live=False)
         if not ok:
             last.pop(chat_id, None)  # تلاش دستی/بعدی ممکن بماند
 
-    async def _send_chat_export(self, chat_id, reason=""):
-        """لینک امن خروجی چت را به پیوی ربات کمکی می‌فرستد.
+    async def _resolve_export_entity(self, chat_id, peer_entity=None):
+        """Entity چت برای پروفایل/تاریخچه‌ی زنده، با چند راه برگشت.
+
+        علت اصلی «خروجی در پیوی ساخته نمی‌شود»: get_entity و
+        iter_messages با آیدی عددیِ تنها وقتی کار می‌کنند که
+        access_hash آن کاربر در کش سشن باشد؛ برای پیوی‌ای که از
+        این سشن تازه دیده شده (نصب/سشن تازه، پیام خروجیِ تنها)
+        تلتون ValueError می‌دهد و تاریخچه‌ی زنده هیچ‌وقت خوانده
+        نمی‌شد. راه‌ها به ترتیب: entity خود رویداد، get_entity،
+        و اسکن دیالوگ‌ها (که access_hash را هم در کش می‌نشاند).
+        """
+        if peer_entity is not None:
+            return peer_entity
+        try:
+            return await asyncio.wait_for(
+                self.client.get_entity(chat_id), timeout=15)
+        except Exception:
+            pass
+        try:
+            async for dialog in self.client.iter_dialogs(limit=300):
+                if getattr(dialog, "id", None) == chat_id:
+                    return dialog.entity
+                ent = getattr(dialog, "entity", None)
+                if ent is not None and getattr(ent, "id", None) \
+                        == abs(int(chat_id)):
+                    return ent
+        except Exception:
+            pass
+        return None
+
+    async def _merge_live_history(self, store, owner, chat_id, entity,
+                                  profile):
+        """تاریخچه‌ی زنده‌ی چت را با آرشیو ادغام می‌کند.
+
+        همیشه (نه فقط آرشیو خالی): پیام/رسانه‌ای که ردیاب ندیده
+        (ردیاب خاموش/تازه، قبل از نصب) هم داخل خروجی بیاید و
+        ردیف ناقص آرشیو کامل شود. رسانه‌ی تازه‌ترین پیام‌ها با
+        سقف تعداد/حجم دانلود و ذخیره می‌شود تا در صفحه باز شود؛
+        رسانه‌ی تایم‌دار (ttl) دانلود نمی‌شود. خطای هر بخش بقیه
+        را نمی‌شکند و خروجی از آرشیو موجود ساخته می‌شود.
+        """
+        target = entity if entity is not None else chat_id
+        msgs = []
+        async for _m in self.client.iter_messages(target, limit=500):
+            msgs.append(_m)
+        if not msgs:
+            return 0
+        try:
+            existing = await asyncio.to_thread(
+                store.list_messages, owner, chat_id)
+        except Exception:
+            existing = []
+        have_media = {r["msg_id"] for r in existing
+                      if r.get("media_path")}
+        # دانلود رسانه: تازه‌ترین‌ها اول، سقف‌دار تا سرور ضعیف
+        # زیر بار نرود؛ هر دانلود timeout جدا دارد.
+        media_bytes_by_id = {}
+        budget = 64 * 1024 * 1024
+        downloads = 0
+        for _m in msgs:  # iter_messages از تازه به قدیمی است
+            if downloads >= 60 or budget <= 0:
+                break
+            if getattr(_m, "action", None) is not None \
+                    or _m.id in have_media:
+                continue
+            if not (getattr(_m, "photo", None)
+                    or getattr(_m, "document", None)):
+                continue
+            if getattr(getattr(_m, "media", None),
+                       "ttl_seconds", None):
+                continue
+            size = getattr(getattr(_m, "file", None), "size", None)
+            if size and size > 8 * 1024 * 1024:
+                continue
+            try:
+                data = await asyncio.wait_for(
+                    _m.download_media(file=bytes), timeout=25)
+            except Exception:
+                data = None
+            downloads += 1
+            if data and len(data) <= 8 * 1024 * 1024:
+                media_bytes_by_id[_m.id] = data
+                budget -= len(data)
+        rows = []
+        for _m in reversed(msgs):
+            if getattr(_m, "action", None) is not None:
+                continue
+            _txt = getattr(_m, "raw_text", "") or ""
+            if getattr(_m, "out", False) \
+                    and _txt.strip()[:1] in _DOT_PREFIX_CHARS:
+                continue  # دستور نقطه‌ای سلف، پیام واقعی چت نیست
+            if getattr(_m, "photo", None):
+                _mt = "photo"
+            elif getattr(_m, "voice", None):
+                _mt = "voice"
+            elif getattr(_m, "video_note", None):
+                _mt = "video_note"
+            elif getattr(_m, "video", None):
+                _mt = "video"
+            elif getattr(_m, "gif", None):
+                _mt = "gif"
+            elif getattr(_m, "sticker", None):
+                _mt = "sticker"
+            elif getattr(_m, "audio", None):
+                _mt = "audio"
+            elif getattr(_m, "document", None):
+                _mt = "document"
+            elif getattr(_m, "contact", None):
+                _mt = "contact"
+            elif getattr(_m, "geo", None) \
+                    or getattr(_m, "venue", None):
+                _mt = "location"
+            elif getattr(_m, "poll", None):
+                _mt = "poll"
+            else:
+                _mt = None
+            if not _txt.strip() and not _mt:
+                continue
+            _snd = getattr(_m, "sender", None)
+            _sname = (getattr(_snd, "first_name", None)
+                      or getattr(_snd, "title", None) or "")
+            _slast = getattr(_snd, "last_name", None)
+            if _slast and _slast not in str(_sname):
+                _sname = f"{_sname} {_slast}".strip()
+            _file = getattr(_m, "file", None)
+            rows.append({
+                "msg_id": _m.id, "text": _txt,
+                "sender_id": getattr(_m, "sender_id", None),
+                "sender_name": _sname,
+                "sender_username":
+                    getattr(_snd, "username", None) or "",
+                "out": bool(getattr(_m, "out", False)),
+                "date_ts": (_m.date.timestamp()
+                            if getattr(_m, "date", None) else None),
+                "media_type": _mt,
+                "media_mime": getattr(_file, "mime_type", None),
+                "media_bytes": media_bytes_by_id.get(_m.id),
+                "media_size": getattr(_file, "size", None),
+                "media_duration": getattr(_file, "duration", None),
+                "file_name": getattr(_file, "name", None),
+                "reply_to_msg_id":
+                    getattr(_m, "reply_to_msg_id", None),
+                "peer_name": profile.get("peer_name", ""),
+                "peer_username": profile.get("peer_username", ""),
+                "peer_bio": profile.get("peer_bio", ""),
+            })
+        if not rows:
+            return 0
+        return await asyncio.to_thread(
+            store.add_messages_bulk, owner, chat_id, rows)
+
+    async def _send_chat_export(self, chat_id, reason="",
+                                peer_entity=None, merge_live=True):
+        """لینک کوتاه خروجی چت را به پیوی ربات کمکی می‌فرستد.
 
         روی لینک بزنی پروفایل/یوزرنیم/آیدی عددی/عکس و چت قبلی
-        می‌آید (همان صفحه‌ی HTML، از پنل سرو می‌شود). اگر لینک
-        ساخته نشد، فایل HTML مثل قبل فرستاده می‌شود تا خروجی گم
-        نشود. برمی‌گرداند: (موفق؟, تعداد پیام, مقصد)
+        شبیه تلگرام می‌آید و رسانه‌ها باز می‌شوند. خروجی دستی
+        همیشه ساخته می‌شود: تاریخچه‌ی زنده با آرشیو ادغام
+        می‌شود و حتی چت بدون پیام ذخیره‌شده صفحه‌ی پروفایل
+        می‌گیرد. برمی‌گرداند: (موفق؟, تعداد پیام, مقصد)
         """
         from cianet.chat_export import create_export_link
         owner = self._owner_uid()
@@ -6619,12 +6834,11 @@ class SelfBot:
             _pedit, "📄 در حال ساخت لینک خروجی چت…",
             cap=90, interval=0.9, tau=2.5).start()
             if _pedit else None)
-        # پروفایل تازه (اسم/یوزرنیم/عکس کوچک) اگر هنوز در دسترس
-        # باشد؛ وگرنه همان پروفایل آرشیوشده‌ی قبل از حذف.
+        # پروفایل تازه (اسم/یوزرنیم/بیو/عکس کوچک) اگر هنوز در
+        # دسترس باشد؛ وگرنه همان پروفایل آرشیوشده‌ی قبل از حذف.
         profile = {}
-        try:
-            ent = await asyncio.wait_for(
-                self.client.get_entity(chat_id), timeout=15)
+        ent = await self._resolve_export_entity(chat_id, peer_entity)
+        if ent is not None:
             _name = (getattr(ent, "first_name", None)
                      or getattr(ent, "title", None)
                      or getattr(ent, "username", None) or "")
@@ -6633,6 +6847,19 @@ class SelfBot:
                 _name = f"{_name} {_last}".strip()
             profile["peer_name"] = _name
             profile["peer_username"] = getattr(ent, "username", None) or ""
+            profile["peer_id"] = getattr(ent, "id", None)
+            # بیو فقط از FullUser می‌آید؛ نبودنش خطا نیست.
+            try:
+                from telethon.tl.functions.users import (
+                    GetFullUserRequest)
+                _full = await asyncio.wait_for(
+                    self.client(GetFullUserRequest(ent)), timeout=15)
+                _about = getattr(
+                    getattr(_full, "full_user", None), "about", None)
+                if _about:
+                    profile["peer_bio"] = _about
+            except Exception:
+                pass
             try:
                 avatar = await asyncio.wait_for(
                     self.client.download_profile_photo(
@@ -6641,52 +6868,40 @@ class SelfBot:
                     profile["avatar_bytes"] = avatar
             except Exception:
                 pass
-        except Exception:
-            pass
-        # آرشیو خالی (ردیاب تازه/خاموش بوده): تاریخچه زنده همان چت
-        # خوانده و آرشیو می‌شود تا خروجی در پیوی کاربر هم ساخته شود.
+        # پروفایل مالک برای مشخصات پیام‌های خودی (کش روی خود سلف)
         try:
-            _have = await asyncio.to_thread(
-                store.count_messages, owner, chat_id)
+            _me = getattr(self, "_export_me_cache", None)
+            if _me is None:
+                _me = await asyncio.wait_for(
+                    self.client.get_me(), timeout=15)
+                self._export_me_cache = _me
+            if _me is not None:
+                _mname = (getattr(_me, "first_name", None) or "")
+                _mlast = getattr(_me, "last_name", None)
+                if _mlast and _mlast not in str(_mname):
+                    _mname = f"{_mname} {_mlast}".strip()
+                profile["owner_name"] = _mname
+                profile["owner_username"] = \
+                    getattr(_me, "username", None) or ""
+                profile["owner_id"] = getattr(_me, "id", None) or owner
         except Exception:
-            _have = 0
-        if not _have:
+            profile.setdefault("owner_id", owner)
+        if merge_live:
             try:
-                _msgs = []
-                async for _m in self.client.iter_messages(
-                        chat_id, limit=500):
-                    _msgs.append(_m)
-                for _m in reversed(_msgs):
-                    if getattr(_m, "action", None) is not None:
-                        continue
-                    _txt = getattr(_m, "raw_text", "") or ""
-                    _mt = ("photo" if getattr(_m, "photo", None) else
-                           "video" if getattr(_m, "video", None) else
-                           "voice" if getattr(_m, "voice", None) else
-                           "audio" if getattr(_m, "audio", None) else
-                           "document" if getattr(_m, "document", None)
-                           else "")
-                    if not _txt.strip() and not _mt:
-                        continue
-                    _snd = getattr(_m, "sender", None)
-                    _sname = (getattr(_snd, "first_name", None)
-                              or getattr(_snd, "title", None) or "")
-                    await asyncio.to_thread(
-                        store.add_message, owner, chat_id, _m.id,
-                        text=_txt, sender_id=getattr(_m, "sender_id", None),
-                        sender_name=_sname,
-                        sender_username=getattr(_snd, "username", None) or "",
-                        out=bool(getattr(_m, "out", False)),
-                        date_ts=(_m.date.timestamp()
-                                 if getattr(_m, "date", None) else None),
-                        media_type=_mt,
-                        peer_name=profile.get("peer_name", ""),
-                        peer_username=profile.get("peer_username", ""))
+                await self._merge_live_history(
+                    store, owner, chat_id, ent, profile)
             except Exception as _e:
+                # تاریخچه‌ی زنده نشد (چت حذف‌شده/دسترسی نیست):
+                # خروجی از آرشیو موجود ساخته می‌شود.
                 print(f"⚠️ [{self.tag}] خواندن تاریخچه خروجی چت: {_e}")
-        token, count = await asyncio.to_thread(
-            create_export_link, store, owner, chat_id,
-            profile=profile, reason=reason, tz=_IRAN_TZ)
+        try:
+            token, count = await asyncio.to_thread(
+                create_export_link, store, owner, chat_id,
+                profile=profile, reason=reason, tz=_IRAN_TZ,
+                allow_empty=True)
+        except Exception as _e:
+            print(f"⚠️ [{self.tag}] ساخت لینک خروجی چت: {_e}")
+            token, count = None, 0
         if _prog is not None:
             try:
                 await _prog.stop()
@@ -6708,7 +6923,7 @@ class SelfBot:
             or chat.get("peer_username") or ""
         base = (os.environ.get("PANEL_URL", "").strip().rstrip("/")
                 or "https://cianet-self.duckdns.org")
-        link = f"{base}/chat-export/{token}"
+        link = f"{base}/e/{token}"
         lines = [f"📄 **خروجی چت با «{peer_name}»**"]
         if reason:
             lines.append(reason)
@@ -6758,19 +6973,24 @@ class SelfBot:
         _title = ("🎵 در حال پیدا کردن آهنگ…" if _suggest
                   else f"🎵 در حال جستجوی «{_query}»…")
         _last = [0]; _last_t = [0.0]
-        async def _progress(pct):
+        async def _progress(pct, detail=""):
+            # detail = "2.5 MB / 5.0 MB" from the real yt-dlp hook.
             try:
                 pct = max(0, min(100, int(pct)))
             except Exception:
                 return
             import time as _t
-            if pct < 100 and pct - _last[0] < 5:
+            _now = _t.monotonic()
+            # Throttled edits (~1.6s) so Telegram does not FloodWait;
+            # first update and the final 100% always go through.
+            if 0 < pct < 100 and _last_t[0] and _now - _last_t[0] < 1.6:
                 return
-            if pct < 100 and _t.monotonic() - _last_t[0] < 2.0 and _last[0]:
+            if pct < 100 and pct == _last[0] and _last_t[0]:
                 return
-            _last[0] = pct; _last_t[0] = _t.monotonic()
+            _last[0] = pct; _last_t[0] = _now
             try:
-                await event.edit(progress_text(_title, pct))
+                await event.edit(progress_text(
+                    _title, pct, detail=detail or None))
             except Exception:
                 pass
         await _progress(0)
@@ -6826,6 +7046,7 @@ class SelfBot:
         in_group = bool(getattr(event, "is_group", False)
                         or getattr(event, "is_channel", False))
         target = None
+        peer_entity = None
         if getattr(event, "is_reply", False):
             try:
                 reply = await event.get_reply_message()
@@ -6834,10 +7055,30 @@ class SelfBot:
             if reply is not None and reply.sender_id \
                     and reply.sender_id != self.my_id:
                 target = int(reply.sender_id)
-        if target is None and event.chat_id:
+                # entity فرستنده از خود پیام ریپلای: access_hash
+                # دارد و تاریخچه‌ی پیوی‌اش بدون کش سشن خوانده
+                # می‌شود (علت اصلی ساخته‌نشدن خروجی پیوی همین بود).
+                try:
+                    peer_entity = await reply.get_sender()
+                except Exception:
+                    peer_entity = getattr(reply, "sender", None)
+        if target is None:
             # بدون ریپلای: در پیوی همان کاربر، در گروه/کانال خود
-            # همان گروه/کانال خروجی می‌شود
-            target = int(event.chat_id)
+            # همان گروه/کانال خروجی می‌شود. chat_id اگر نبود از
+            # peer_id رویداد درمی‌آید.
+            if event.chat_id:
+                target = int(event.chat_id)
+            else:
+                from cianet.chat_export import (
+                    marked_chat_id_from_peer)
+                target = marked_chat_id_from_peer(
+                    getattr(event, "peer_id", None)
+                    or getattr(getattr(event, "message", None),
+                               "peer_id", None))
+            try:
+                peer_entity = await event.get_chat()
+            except Exception:
+                peer_entity = getattr(event, "chat", None)
         if target is None or not target \
                 or target == TELEGRAM_SERVICE_ID \
                 or target == self.my_id \
@@ -6881,7 +7122,8 @@ class SelfBot:
             _prog = self._wait_progress(
                 event, "📄 در حال ساخت لینک خروجی چت…")
         ok, count, dest = await self._send_chat_export(
-            target, reason="📄 خروجی چت (دستی):")
+            target, reason="📄 خروجی چت (دستی):",
+            peer_entity=peer_entity)
         if _prog is not None:
             try:
                 await _prog.stop()
@@ -6899,11 +7141,8 @@ class SelfBot:
             msg = ("⚠️ لینک خروجی ساخته شد ولی ارسالش ناموفق بود؛ "
                    "دوباره `.خروجی چت` بزن.")
         else:
-            msg = ("ℹ️ از این چت هیچ پیامی ذخیره نشده است.\n"
-                   "آرشیو فقط وقتی پر می‌شود که ردیاب روشن باشد "
-                   "(`.ردیاب روشن`) و پیام‌ها بعد از آن رد و بدل شوند؛ "
-                   "پیام‌های قبل از آن یا بعد از حذف دوطرفه قابل "
-                   "برگرداندن نیستند.")
+            msg = ("❌ خروجی چت ساخته نشد؛ یک بار دیگر `.خروجی چت` "
+                   "بزن. اگر باز نشد، سرور/پنل را چک کن.")
         if in_group:
             await self._deliver_to_bot_pv(text=msg)
         else:
@@ -7963,8 +8202,45 @@ class SelfBot:
                 return
         except Exception:
             pass
+        # ᵛ¹ˑ⁴: .چرخ شانس — در گروه مثل گیف می‌چرخد (ادیت فریم‌به‌فریم
+        # روی همان پیام) و جایزه روز اشتراک است؛ همان منطق مشترک
+        # مینی‌اپ (core.spin_wheel_subscription، روزی یک بار).
+        if _dot_prefixed and text == "چرخ شانس" and self.enabled:
+            try:
+                from cianet.core import spin_wheel_subscription as _spin
+                _res = _spin(event.sender_id)
+                if _res.get("already"):
+                    await event.edit(
+                        "🎡 امروز قبلاً چرخاندی! جایزه امروزت: "
+                        + str(_res.get("prize") or "")
+                        + "\nفردا دوباره بیا 🍀")
+                    return
+                _days = [1, 2, 3, 5, 7, 10, 15, 30]
+                _spin_emoji = ["🎡", "🌀", "🎡", "✨"]
+                for _i in range(10):
+                    _hot = _days[_i % len(_days)]
+                    _row = " · ".join(
+                        ("【" + str(_d) + " روز】" if _d == _hot
+                         else str(_d) + " روز") for _d in _days)
+                    try:
+                        await event.edit(
+                            _spin_emoji[_i % len(_spin_emoji)]
+                            + " **چرخ شانس می‌چرخد…**\n" + _row)
+                    except Exception:
+                        break
+                    await asyncio.sleep(0.35)
+                try:
+                    await event.edit(
+                        "🎡🎉 **چرخ ایستاد!**\n\n"
+                        f"🏆 جایزه‌ات: **{_res.get('days')} روز اشتراک**\n"
+                        f"📅 اشتراکت تا {_res.get('expire_date')} فعال است.")
+                except Exception:
+                    pass
+                return
+            except Exception:
+                pass
         # UPGRADE_PLAN §9/§12 — دستورهای نقطه‌دار فاز ۲ (.ترجمه، .فونت،
-        # .چرخ شانس، .امتیاز، .یادآور، .افک …): اگر دستور فاز ۲ بود،
+        # .امتیاز، .یادآور، .افک …): اگر دستور فاز ۲ بود،
         # پاسخش روی همان پیام ادیت می‌شود و برمی‌گردیم؛ بقیه‌ی دستورها
         # مثل قبل ادامه می‌دهند. فقط وقتی دستور با نقطه بود. (ترجمه
         # ممکن است چند ثانیه شبکه بگیرد — تابع همگام است و خطایش فارسی
@@ -8348,7 +8624,7 @@ class SelfBot:
                     "پاسخ پشتیبانی را در مینی‌اپ (بخش تیکت‌ها) یا در ربات می‌بینی.")
                 return
 
-            # ─── کد ردیم / هدیه (ᵛ¹ˑ³) ────────────────────────
+            # ─── کد ردیم / هدیه (ᵛ¹ˑ⁴) ────────────────────────
             if text in ("ردیم", "کد هدیه") or text.startswith(("ردیم ", "کد هدیه ")):
                 from cianet import redeem as _rd
                 from cianet.core import DB_PATH as _rd_db
