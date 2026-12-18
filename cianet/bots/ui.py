@@ -124,9 +124,73 @@ class UI:
         except Exception:
             return None
 
+    # ── آیکون ایموجی پرمیوم هر دکمه (مشترک ربات + مینی‌اپ) ─────────
+    # ادمین برای هر دکمه یک آیدی عددی ایموجی سفارشی در جدول مشترک
+    # p2_premium_emoji ثبت می‌کند (از ربات یا مینی‌اپ)؛ اینجا همان
+    # نگاشت با کش کوتاه خوانده و روی دکمه واقعی اعمال می‌شود تا همه
+    # سطح‌ها (ربات اصلی، پنل ادمین و پنل کمکی .پنل که از همین UI
+    # دکمه می‌سازد) آیکن پرمیوم بگیرند. کش یعنی ساخت یک منوی کامل
+    # حداکثر یک خواندن DB دارد، نه یکی به‌ازای هر دکمه؛ خطا هم
+    # fail-soft است (دکمه بدون آیکن ساخته می‌شود، هیچ‌چیز نمی‌شکند).
+    _PREMIUM_TTL = 5.0
+    _premium_cache = {"at": 0.0, "icons": {}}
+
+    @staticmethod
+    def _premium_icons():
+        now = time.time()
+        if now - UI._premium_cache["at"] < UI._PREMIUM_TTL:
+            return UI._premium_cache["icons"]
+        icons = {}
+        try:
+            from cianet.core import DB_PATH as _db
+            from cianet.premium_emoji import button_premium_icons
+            icons = button_premium_icons(_db) or {}
+        except Exception:
+            icons = {}
+        UI._premium_cache = {"at": now, "icons": icons}
+        return icons
+
+    @staticmethod
+    def invalidate_premium_cache():
+        """بعد از ذخیره/حذف آیکن پرمیوم، کش را خالی کن تا همان لحظه دیده شود."""
+        UI._premium_cache = {"at": 0.0, "icons": {}}
+
+    @staticmethod
+    def _with_premium(btn):
+        """آیکن پرمیوم ثبت‌شده این دکمه (اگر هست) را رویش می‌گذارد."""
+        try:
+            icons = UI._premium_icons()
+            if not icons:
+                return btn
+            from cianet.premium_emoji import apply_premium_icons
+            return apply_premium_icons([[btn]], icons)[0][0]
+        except Exception:
+            return btn
+
+    @staticmethod
+    def apply_premium_rows(rows):
+        """آیکن پرمیوم را روی ردیف‌های آماده اعمال می‌کند.
+
+        برای markupهایی که بیرون از UI.btn ساخته شده‌اند (دکمه مستقیم
+        telethon)؛ دکمه‌های خود UI از قبل آیکن گرفته‌اند و اعمال دوباره
+        بی‌اثر است (ایموجی تکراری برداشته شده، نقطه وضعیت می‌ماند).
+        """
+        try:
+            icons = UI._premium_icons()
+            if not icons or not rows:
+                return rows
+            from cianet.premium_emoji import apply_premium_icons
+            return apply_premium_icons(rows, icons)
+        except Exception:
+            return rows
+
     @staticmethod
     def visible_rows(rows):
-        """دکمه‌های پنهان‌شده توسط ادمین را از ردیف‌ها حذف می‌کند."""
+        """دکمه‌های پنهان‌شده توسط ادمین را از ردیف‌ها حذف می‌کند.
+
+        نقطه مونتاژ markup است، پس آیکن پرمیوم هم همین‌جا روی هر
+        دکمه‌ای که از UI.btn نیامده باشد اعمال می‌شود.
+        """
         out = []
         for row in rows or []:
             kept = [b for b in (row or [])
@@ -134,7 +198,7 @@ class UI:
                     and not getattr(b, "_cianet_hidden", False)]
             if kept:
                 out.append(kept)
-        return out
+        return UI.apply_premium_rows(out)
 
     @staticmethod
     def button_data(b):
@@ -226,7 +290,8 @@ class UI:
             btn = Button.inline(label, data)
         if hidden:
             btn._cianet_hidden = True
-        return btn
+        # آیکن ایموجی پرمیوم ثبت‌شده برای همین route (اگر ادمین گذاشته)
+        return UI._with_premium(btn)
 
     # بازه‌های یونیکدی که «ایموجیِ ابتدای برچسب» حساب می‌شوند. دکمه‌هایی
     # که نشانگرِ وضعیت می‌گیرند نباید ایموجیِ تزئینیِ خودشان را هم نگه
@@ -308,6 +373,11 @@ class UI:
         btn = Button.url(label, url)
         if ov and ov.get("visible") is False:
             btn._cianet_hidden = True
+        if key:
+            # دکمه لینک callback ندارد؛ شناسه‌اش را مهر می‌زنیم تا
+            # آیکن پرمیوم ثبت‌شده برایش (url:...) رویش بنشیند.
+            btn._cianet_button_id = key
+            btn = UI._with_premium(btn)
         return btn
 
     @staticmethod
@@ -407,6 +477,8 @@ class UI:
         را از قبل دارند و اینجا دست‌نخورده رد می‌شوند — پس معنای سبز/قرمز
         هیچ‌جا مخدوش نمی‌شود.
         """
+        # آیکن پرمیوم مستقل از رنگ است و در هر حال اعمال می‌شود.
+        rows = UI.apply_premium_rows(rows)
         if not BUTTON_STYLE_SUPPORTED:
             return rows
         i = 0

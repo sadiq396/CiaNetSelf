@@ -14,12 +14,16 @@ import asyncio
 from datetime import datetime
 from telethon import errors
 from telethon import events
+import hashlib
 import json
 import os
 import re
 import secrets
+import shutil
+import sqlite3
 import tempfile
 import time
+import zipfile
 from datetime import timedelta
 from datetime import timezone
 
@@ -29,6 +33,8 @@ from cianet.progress_bar import AnimatedProgress, progress_text
 from cianet.core import (
     ACCOUNTS,
     ADMIN_BOT_SESSION_NAME,
+    CONFIG_FILE,
+    DB_NAME,
     DB_PATH,
     config_state,
     set_state,
@@ -118,6 +124,299 @@ _PROXY_WIZARD_STATES = (
 
 # کلاس‌های هم‌خانواده / توابعِ جابه‌جا‌شده
 from cianet.bots.ui import NavStack, UI
+
+
+# ─────────────────────────────────────────────────────────────────
+# ساخت بکاپ امن روی ویندوز و لینوکس (باگ زنده 2026-12-18)
+#
+# ریشه‌ی خرابی روی ویندوز: سازنده‌ی قدیمی نام داخل بکاپ سشن‌ها را با
+# os.path.join می‌ساخت؛ روی ویندوز می‌شد «sessions\name.session» و
+# manifest همان نام بک‌اسلش‌دار را نگه می‌داشت، ولی نام واقعی داخل
+# ZIP اسلش‌دار بود و اعتبارسنجی بک‌اسلش را رد می‌کرد — یعنی بکاپ
+# روزانه/دستی روی ویندوز همیشه «ناموفق» می‌شد و هیچ فایلی نمی‌رسید.
+# اینجا نام داخل بکاپ همیشه با اسلش ساخته می‌شود، دیتابیس و سشن
+# SQLite با API آنلاین خود SQLite snapshot می‌شوند (نه کپی خام فایل
+# قفل‌شده/WAL)، سشن قفل‌شده بعد از چند تلاش رد و در گزارش اعلام
+# می‌شود (نه اینکه کل بکاپ بمیرد)، ZIP اول در فایل موقت همان پوشه
+# ساخته و بعد اتمیک جایگزین می‌شود و قالب manifest/رمز CNB1 دقیقاً
+# همان قالب قبلی است تا بازیابی قدیمی کار کند.
+# ─────────────────────────────────────────────────────────────────
+
+_BKP_MANIFEST = "backup_manifest.json"
+_BKP_PROJECT = "CiaNet Self"
+
+
+def _bkp_arcname(*parts) -> str:
+    """نام داخل ZIP — همیشه با اسلش، روی هر سیستم‌عاملی."""
+    return "/".join(str(p).strip("/\\") for p in parts if str(p).strip("/\\"))
+
+
+def _bkp_ro_uri(path) -> str:
+    """URI فقط-خواندنی SQLite با مسیر امن ویندوز (اسلش/فاصله/حروف)."""
+    from pathlib import Path
+    return Path(os.path.abspath(path)).as_uri() + "?mode=ro"
+
+
+def _bkp_is_sqlite(path) -> bool:
+    try:
+        with open(path, "rb") as f:
+            head = f.read(16)
+    except OSError:
+        return False
+    if not head:
+        return True  # فایل صفر بایتی = دیتابیس خالی معتبر
+    return head == b"SQLite format 3\x00"
+
+
+def _bkp_snapshot_sqlite(src_path, dst_path, retries=6,
+                         deadline_sec=45.0) -> None:
+    """snapshot سازگار با Connection.backup حتی وقتی فایل باز/قفل است.
+
+    قفل لحظه‌ای (نوشتن سشن زنده) با busy_timeout و تلاش دوباره رد
+    می‌شود؛ بعد از سقف زمانی خطا می‌دهد تا فراخوان آن فایل را رد کند
+    یا کل بکاپ را با دلیل روشن متوقف کند."""
+    deadline = time.monotonic() + deadline_sec
+    last_err = None
+    for attempt in range(retries):
+        src = dst = None
+        try:
+            # مقصد نصفه‌ی تلاش قبلی نباید snapshot تازه را خراب کند.
+            for _p in (dst_path, dst_path + "-wal", dst_path + "-shm",
+                       dst_path + "-journal"):
+                try:
+                    os.remove(_p)
+                except OSError:
+                    pass
+            src = sqlite3.connect(
+                _bkp_ro_uri(src_path), uri=True, timeout=10.0)
+            src.execute("PRAGMA busy_timeout=10000")
+            dst = sqlite3.connect(dst_path, timeout=10.0)
+            dst.execute("PRAGMA busy_timeout=10000")
+
+            def _progress(_status, _remaining, _total):
+                # backup داخلی روی قفل انحصاری می‌تواند بی‌نهایت
+                # صبر کند؛ سقف زمانی اینجا اعمال می‌شود.
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("snapshot از سقف زمانی رد شد")
+
+            src.backup(dst, pages=128, sleep=0.1, progress=_progress)
+            dst.close()
+            dst = None
+            src.close()
+            src = None
+            return
+        except Exception as e:  # locked/busy یا خطای واقعی
+            last_err = e
+            for con in (dst, src):
+                if con is not None:
+                    try:
+                        con.close()
+                    except Exception:
+                        pass
+            msg = str(e).lower()
+            if ("locked" not in msg and "busy" not in msg) \
+                    or time.monotonic() >= deadline:
+                raise
+            time.sleep(min(0.5 * (attempt + 1), 3.0))
+    raise RuntimeError(f"snapshot قفل ماند: {last_err}")
+
+
+def _bkp_copy_retry(src_path, dst_path, retries=6) -> None:
+    """کپی فایل معمولی با تلاش دوباره — روی ویندوز فایل باز گاهی
+    PermissionError می‌دهد و یک تلاش کافی نیست."""
+    last_err = None
+    for attempt in range(retries):
+        try:
+            shutil.copyfile(src_path, dst_path)
+            return
+        except OSError as e:
+            last_err = e
+            time.sleep(min(0.5 * (attempt + 1), 3.0))
+    raise RuntimeError(f"کپی فایل ناموفق ماند: {last_err}")
+
+
+def _bkp_sha256(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _bkp_encrypt_cnb1(path, password) -> None:
+    """رمزگذاری همان قالب قبلی: CNB1 + salt + Fernet(PBKDF2)."""
+    try:
+        import base64
+        from cryptography.fernet import Fernet
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    except Exception as e:
+        raise RuntimeError(
+            "کتابخانه رمزگذاری (cryptography) روی سرور نصب نیست؛ "
+            "اینستالر را دوباره اجرا کن تا نصب شود") from e
+    salt = os.urandom(16)
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt,
+                      iterations=100_000)
+    key = base64.urlsafe_b64encode(kdf.derive(password.encode("utf-8")))
+    with open(path, "rb") as f:
+        plain = f.read()
+    enc = b"CNB1" + salt + Fernet(key).encrypt(plain)
+    tmp = path + ".enc.tmp"
+    with open(tmp, "wb") as f:
+        f.write(enc)
+    os.replace(tmp, path)
+    try:
+        _chmod_private(path)
+    except Exception:
+        pass
+
+
+def build_backup_zip_safe(zip_path, password=None, *,
+                          db_paths=None, sessions_dir=None,
+                          extra_files=None, sessions_only=False,
+                          exclude_session_names=()):
+    """بکاپ کامل (یا فقط-سشن) می‌سازد؛ خروجی (موفق؟, دلیل, ردشده‌ها).
+
+    password=None یعنی از CIANET_BACKUP_PASS خوانده شود و نبودنش
+    خطای روشن است (فایل سشن بدون رمز فرستاده نمی‌شود)؛
+    password=False فقط برای تست، بدون رمزگذاری.
+    دیتابیس اصلی اگر snapshot نشود کل بکاپ با دلیل متوقف می‌شود؛
+    بقیه فایل‌های قفل‌شده بعد از تلاش دوباره رد و نامشان برگردانده
+    می‌شود تا در کپشن به ادمین اعلام شود."""
+    if password is None:
+        password = os.environ.get("CIANET_BACKUP_PASS", "").strip()
+    if password == "":
+        return False, ("رمز بکاپ تنظیم نشده است؛ CIANET_BACKUP_PASS را "
+                       "در فایل .env بگذار و ربات را دوباره روشن کن"), []
+    if db_paths is None:
+        db_paths = [] if sessions_only else [DB_PATH, DB_NAME]
+    if sessions_dir is None:
+        sessions_dir = SESSIONS_DIR
+    if extra_files is None:
+        extra_files = [] if sessions_only else [
+            (CONFIG_FILE, "config.json"),
+            (ADMIN_LIST_FILE, "admin_bot_admins.json"),
+        ]
+    # (arcname, real_path, kind) kind: main_db/db/session/file
+    plan = []
+    for i, real in enumerate(db_paths or []):
+        if real and os.path.exists(real):
+            plan.append((_bkp_arcname(os.path.basename(real)), real,
+                         "main_db" if i == 0 else "db"))
+    for real, arc in extra_files or []:
+        if real and os.path.exists(real):
+            plan.append((_bkp_arcname(arc), real, "file"))
+    excluded = set(exclude_session_names or ())
+    if sessions_dir and os.path.isdir(sessions_dir):
+        for fname in sorted(os.listdir(sessions_dir)):
+            if fname in excluded:
+                continue
+            if fname.endswith(("-wal", "-shm", "-journal")):
+                continue  # sidecar جدا نمی‌رود؛ snapshot آن را دارد
+            full = os.path.join(sessions_dir, fname)
+            if os.path.isfile(full):
+                plan.append((_bkp_arcname("sessions", fname), full,
+                             "session"))
+    if not plan:
+        return False, "هیچ فایلی برای بکاپ پیدا نشد", []
+    if not sessions_only and not any(k == "main_db" for _, _, k in plan):
+        return False, "دیتابیس اصلی پیدا نشد؛ بکاپ ساخته نشد", []
+
+    work_dir = tempfile.mkdtemp(prefix="cianet_bkp_work_")
+    skipped = []
+    staged = []  # (arcname, staged_path)
+    tmp_zip = None
+    try:
+        for idx, (arc, real, kind) in enumerate(plan):
+            staged_path = os.path.join(work_dir, f"f{idx}")
+            try:
+                if kind in ("main_db", "db") or (
+                        kind == "session" and _bkp_is_sqlite(real)):
+                    _bkp_snapshot_sqlite(real, staged_path)
+                    con = sqlite3.connect(
+                        _bkp_ro_uri(staged_path), uri=True)
+                    try:
+                        row = con.execute(
+                            "PRAGMA integrity_check").fetchone()
+                    finally:
+                        con.close()
+                    if not row or str(row[0]).lower() != "ok":
+                        raise RuntimeError("integrity_check رد شد")
+                else:
+                    _bkp_copy_retry(real, staged_path)
+            except Exception as e:
+                if kind == "main_db":
+                    return False, (f"از دیتابیس اصلی بکاپ گرفته نشد "
+                                   f"({type(e).__name__})؛ چند دقیقه "
+                                   "دیگر دوباره امتحان کن"), skipped
+                skipped.append(arc)
+                print(f"⚠️ [backup] فایل رد شد (قفل/خراب): {arc}: "
+                      f"{type(e).__name__}: {e}")
+                continue
+            staged.append((arc, staged_path))
+        if not staged:
+            return False, "همه فایل‌های بکاپ قفل بودند؛ فایلی ساخته نشد", skipped
+        manifest = {
+            "project": _BKP_PROJECT,
+            "backup_version": 1,
+            "schema_version": 1,
+            "kind": "sessions-only" if sessions_only else "full",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "skipped": skipped,
+            "files": [
+                {"name": arc, "size": os.path.getsize(p),
+                 "sha256": _bkp_sha256(p)}
+                for arc, p in sorted(staged)
+            ],
+        }
+        # ZIP در همان پوشه مقصد ساخته و اتمیک جایگزین می‌شود تا فایل
+        # نصفه هرگز به اسم بکاپ دیده/فرستاده نشود (ویندوز هم امن).
+        dest_dir = os.path.dirname(os.path.abspath(zip_path))
+        os.makedirs(dest_dir, exist_ok=True)
+        fd, tmp_zip = tempfile.mkstemp(
+            prefix=".cianet_bkp_", suffix=".zip.tmp", dir=dest_dir)
+        os.close(fd)
+        with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+            for arc, p in sorted(staged):
+                zf.write(p, arcname=arc)
+            zf.writestr(_BKP_MANIFEST, json.dumps(
+                manifest, ensure_ascii=False, indent=2))
+        with zipfile.ZipFile(tmp_zip) as zf:
+            names = set(zf.namelist())
+            if zf.testzip() is not None or _BKP_MANIFEST not in names:
+                return False, "فایل بکاپ ساخته‌شده سالم نبود؛ ارسال نشد", skipped
+            for arc, _p in staged:
+                if arc not in names:
+                    return False, "فایل بکاپ ناقص بود؛ ارسال نشد", skipped
+        os.replace(tmp_zip, zip_path)
+        tmp_zip = None
+        try:
+            _chmod_private(zip_path)
+        except Exception:
+            pass
+        if password:
+            try:
+                _bkp_encrypt_cnb1(zip_path, password)
+            except Exception as e:
+                try:
+                    os.remove(zip_path)
+                except OSError:
+                    pass
+                return False, str(e), skipped
+        return True, "", skipped
+    except Exception as e:
+        print(f"⚠️ [backup] ساخت بکاپ ناموفق: {type(e).__name__}: {e}")
+        return False, f"ساخت بکاپ ناموفق بود ({type(e).__name__})", skipped
+    finally:
+        if tmp_zip:
+            try:
+                os.remove(tmp_zip)
+            except OSError:
+                pass
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 class AdminBot:
@@ -2578,12 +2877,20 @@ class AdminBot:
             # رمزشدهٔ یتیم در /tmp می‌ماند و آن ساعت بی‌صدا از دست می‌رفت.
             # حالا: بعد از تمامِ کارِ thread (هر وقت تمام شد) فایل پاک می‌شود
             # و مالک با خبر می‌شود.
-            build_fut = asyncio.ensure_future(
-                asyncio.to_thread(build_sessions_backup_zip, path, backup_pass))
-            build_ok = False
+            build_fut = asyncio.ensure_future(asyncio.to_thread(
+                build_backup_zip_safe, path, backup_pass,
+                sessions_only=True,
+                exclude_session_names=(
+                    f"{ADMIN_BOT_SESSION_NAME}.session",
+                    f"{HELPER_SESSION_NAME}.session")))
+            build_ok, build_reason, build_skipped = False, "", []
             try:
-                build_ok = await asyncio.wait_for(asyncio.shield(build_fut),
-                                                  timeout=60.0)
+                # سرور ضعیف ویندوز: ساخت + رمزگذاری ممکن است از ۶۰
+                # ثانیه رد شود؛ سقف ۱۸۰ ثانیه تا بکاپ سالم دور ریخته
+                # نشود.
+                build_ok, build_reason, build_skipped = \
+                    await asyncio.wait_for(asyncio.shield(build_fut),
+                                           timeout=180.0)
             except asyncio.TimeoutError:
                 def _purge_late(_f, _p=path):
                     try:
@@ -2591,28 +2898,26 @@ class AdminBot:
                     except OSError:
                         pass
                 build_fut.add_done_callback(_purge_late)
-                print("⏰ [admin_bot] ساختِ بکاپِ ساعتیِ سلف بیش از ۶۰ ثانیه"
-                      " طول کشید — این نوبت رد شد.")
+                print("⏰ [admin_bot] ساختِ بکاپِ ساعتیِ سلف بیش از ۱۸۰"
+                      " ثانیه طول کشید — این نوبت رد شد.")
                 try:
                     await self.client.send_message(
                         ADMIN_ID,
-                        "⏰ ساختِ بکاپِ ساعتیِ سلف‌ها بیش از ۶۰ ثانیه طول"
-                        " کشید و این نوبت ارسال نشد — اگر تکرار شد، حجمِ"
-                        " سشن‌ها یا فشارِ دیسک را بررسی کن.",
+                        "⏰ ساخت بکاپ ساعتی سلف‌ها خیلی طول کشید و این"
+                        " نوبت ارسال نشد. اگر تکرار شد، اسکرین‌شات همین"
+                        " پیام را بفرست.",
                     )
                 except Exception:
                     pass
                 return
             if not build_ok:
                 print("⚠️ [admin_bot] ساخت بکاپِ ساعتیِ سلف ناموفق بود — ارسال نشد.")
-                # v2.22.1 (AUDIT-39/c#5): خطای ساخت هم به مالک می‌رسد —
-                # قبلاً فقط خطای ارسال اطلاع می‌داد و خرابیِ پایدارِ بکاپ
-                # بی‌صدا می‌ماند.
                 try:
                     await self.client.send_message(
                         ADMIN_ID,
-                        "⚠️ ساختِ بکاپِ ساعتیِ سلف‌ها ناموفق بود — لاگِ سرویس"
-                        " را ببین (journalctl -u selfbot).",
+                        "⚠️ ساخت بکاپ ساعتی سلف‌ها ناموفق بود.\n"
+                        f"دلیل: {build_reason or 'نامشخص'}\n"
+                        "اگر تکرار شد، اسکرین‌شات همین پیام را بفرست.",
                     )
                 except Exception:
                     pass
@@ -2623,6 +2928,9 @@ class AdminBot:
                 f"🗂 بکاپِ ساعتیِ سشن‌های سلف — {now.strftime('%Y-%m-%d %H:%M')}\n"
                 f"🕐 هر ساعت، خودکار · فقط-سشن · رمز: CIANET_BACKUP_PASS"
             )
+            if build_skipped:
+                caption += ("\n⚠️ این فایل‌ها قفل بودند و داخل بکاپ"
+                            " نیستند: " + "، ".join(build_skipped))
             try:
                 await asyncio.wait_for(
                     self.client.send_file(group, path, caption=caption,
@@ -2673,7 +2981,7 @@ class AdminBot:
                 raise
             except Exception as e:
                 print(f"⚠️ [admin_bot] خطا در پشتیبان‌گیری روزانه: {e}")
-                await asyncio.sleep(3600)
+                await asyncio.sleep(600)
 
     @staticmethod
     def _next_backup_time(now) -> object:
@@ -2698,37 +3006,50 @@ class AdminBot:
         حالت لیست محلی اصلاً به‌روز نگه داشته نمی‌شود).
         """
         if self.standalone:
-            return self.admin_ids | {ADMIN_ID}
-        try:
-            ids = {ADMIN_ID}
-            for entry in list_admins_and_resellers():
-                if entry["role"] in (ROLE_OWNER, ROLE_ADMIN):
-                    ids.add(entry["user_id"])
-            return ids
-        except Exception:
-            return {ADMIN_ID}
+            ids = self.admin_ids | {ADMIN_ID}
+        else:
+            try:
+                ids = {ADMIN_ID}
+                for entry in list_admins_and_resellers():
+                    if entry["role"] in (ROLE_OWNER, ROLE_ADMIN):
+                        ids.add(entry["user_id"])
+            except Exception:
+                ids = {ADMIN_ID}
+        # آیدی خالی/صفر گیرنده نیست؛ ارسال به آن فقط خطا می‌ساخت.
+        return {int(i) for i in ids if i}
 
     async def _send_backup(self, scheduled_hour: int = None):
         """بکاپ کامل روزانه (manifest) و ارسال به OWNER/ADMIN ها (رمزگذاری‌شده با CIANET_BACKUP_PASS)."""
         backup_pass = os.environ.get("CIANET_BACKUP_PASS", "").strip()
         if not backup_pass:
-            print("⛔ [admin_bot] متغیر محیطی CIANET_BACKUP_PASS تنظیم نشده است — بکاپ روزانه ارسال نشد (fail-closed).")
+            print("⛔ [admin_bot] CIANET_BACKUP_PASS تنظیم نشده است — بکاپ روزانه ارسال نشد.")
+            # قبلاً این حالت کاملاً بی‌صدا بود و ادمین فکر می‌کرد بکاپ
+            # روزانه کار می‌کند؛ حالا دلیلش ساده و روشن به او می‌رسد.
+            try:
+                if ADMIN_ID and self.client is not None:
+                    await self.client.send_message(
+                        ADMIN_ID,
+                        "⚠️ بکاپ روزانه ارسال نشد.\n"
+                        "دلیل: رمز بکاپ تنظیم نشده است؛ "
+                        "CIANET_BACKUP_PASS را در فایل .env بگذار و "
+                        "ربات را دوباره روشن کن.")
+            except Exception:
+                pass
             return
         _fd_bkp, backup_path = tempfile.mkstemp(prefix="cianet_bkp_", suffix=".zip")
         os.close(_fd_bkp)
         try:
-            # v2.23.9 (AUDIT-47 51-d#2): الگوی shield + پاک‌سازیِ به‌تعویق‌افتاده
-            # (همان سخت‌سازیِ v2.22.1 دوقلوی ساعتی) — to_thread قابلِ cancel
-            # نیست؛ قبلاً بعد از timeoutِ ۶۰s، threadِ رهاشده ادامه می‌یافت و
-            # _encrypt_file_inplace با tmp+os.replace فایل را دوباره می‌ساخت →
-            # بکاپِ کاملِ رمزشدهٔ یتیم در /tmp می‌ماند و نوبتِ روزانه بی‌صدا
-            # از دست می‌رفت (فقط در journalctl دیده می‌شد).
-            build_fut = asyncio.ensure_future(
-                asyncio.to_thread(build_backup_zip, backup_path, backup_pass))
-            ok = False
+            # الگوی shield + پاک‌سازیِ به‌تعویق‌افتاده: to_thread قابلِ
+            # cancel نیست؛ بعد از timeout، threadِ رهاشده فایل را دوباره
+            # می‌ساخت و بکاپِ رمزشدهٔ یتیم می‌ماند. سازنده‌ی امن
+            # ویندوز (build_backup_zip_safe) نام‌های داخل ZIP را همیشه
+            # با اسلش می‌سازد و سشن قفل‌شده را رد می‌کند، نه کل بکاپ را.
+            build_fut = asyncio.ensure_future(asyncio.to_thread(
+                build_backup_zip_safe, backup_path, backup_pass))
+            ok, build_reason, build_skipped = False, "", []
             try:
-                ok = await asyncio.wait_for(asyncio.shield(build_fut),
-                                            timeout=60.0)
+                ok, build_reason, build_skipped = await asyncio.wait_for(
+                    asyncio.shield(build_fut), timeout=180.0)
             except asyncio.TimeoutError:
                 def _purge_late_daily(_f, _p=backup_path):
                     for _v in (_p, _p + ".enc.tmp"):
@@ -2737,13 +3058,13 @@ class AdminBot:
                         except OSError:
                             pass
                 build_fut.add_done_callback(_purge_late_daily)
-                print("⏰ [admin_bot] ساختِ بکاپِ روزانه بیش از ۶۰ ثانیه طول کشید — این نوبت رد شد.")
+                print("⏰ [admin_bot] ساختِ بکاپِ روزانه بیش از ۱۸۰ ثانیه طول کشید — این نوبت رد شد.")
                 try:
                     await self.client.send_message(
                         ADMIN_ID,
-                        "⏰ ساختِ بکاپِ روزانهٔ کامل بیش از ۶۰ ثانیه طول کشید و"
-                        " این نوبت ارسال نشد — اگر تکرار شد، حجمِ سشن‌ها/دیتابیس"
-                        " یا فشارِ دیسک را بررسی کن.",
+                        "⏰ ساخت بکاپ روزانه خیلی طول کشید و این نوبت "
+                        "ارسال نشد. از دکمه «گرفتن بکاپ» دوباره امتحان "
+                        "کن؛ اگر تکرار شد اسکرین‌شات همین پیام را بفرست.",
                     )
                 except Exception:
                     pass
@@ -2753,8 +3074,10 @@ class AdminBot:
                 try:
                     await self.client.send_message(
                         ADMIN_ID,
-                        "⚠️ ساختِ بکاپِ روزانهٔ کامل ناموفق بود — لاگِ سرویس را"
-                        " ببین (journalctl -u selfbot).",
+                        "⚠️ ساخت بکاپ روزانه ناموفق بود.\n"
+                        f"دلیل: {build_reason or 'نامشخص'}\n"
+                        "از دکمه «گرفتن بکاپ» دوباره امتحان کن؛ اگر "
+                        "تکرار شد اسکرین‌شات همین پیام را بفرست.",
                     )
                 except Exception:
                     pass
@@ -2763,9 +3086,12 @@ class AdminBot:
             now = self.sb.iran_now()
             slot = f"{int(scheduled_hour):02d}:00" if scheduled_hour is not None                 else now.strftime("%H:%M")
             caption = (
-                f"📦 پشتیبان خودکار — {now.strftime('%Y-%m-%d %H:%M')}\n"
+                f"📦 بکاپ روزانه — {now.strftime('%Y-%m-%d %H:%M')}\n"
                 f"🕐 نوبت: {slot} (ایران) — برنامه: {', '.join(f'{int(h):02d}:00' for h in BACKUP_HOURS_IRAN)}"
             )
+            if build_skipped:
+                caption += ("\n⚠️ این فایل‌ها قفل بودند و داخل بکاپ "
+                            "نیستند: " + "، ".join(build_skipped))
             recipients = self._backup_recipient_ids()
             print(f"📤 [admin_bot] ارسال بکاپ {file_size:,} bytes به {len(recipients)} نفر: {recipients}")
             for admin_id in recipients:

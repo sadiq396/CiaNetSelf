@@ -2,7 +2,7 @@
 # Python 3.10+
 
 # === Core ===
-telethon>=1.36.0      # Telegram client library
+telethon>=1.45.0      # Telegram client library — >=1.45 لازم است: رنگ واقعی دکمه (style) و آیکن ایموجی پرمیوم دکمه (icon=custom emoji id)
 
 # === Security ===
 argon2-cffi>=23.0.0   # argon2id hashing for 2FA passwords — هش argon2id رمز ۲FA (main.py)

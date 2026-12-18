@@ -356,6 +356,39 @@ def save_bot_theme(db_path, theme):
     return save_theme(db_path, BOT_THEME_USER_ID, theme)
 
 
+# ─── Premium (custom) emoji per bot button ───────────────────────────
+# One shared mapping for bot + Mini App: p2_premium_emoji keyed by the
+# button_registry button id, value = numeric Telegram custom emoji id.
+# The bot's markup builders read get_premium_button_icons() and pass it
+# to cianet.premium_emoji.apply_premium_icons(rows, mapping); the Mini
+# App admin editor writes through set/remove below. Admin-only is
+# enforced by the API routes, not here.
+
+def list_premium_buttons(db_path):
+    """Every bot button (Persian label + section) with its premium id."""
+    from cianet import premium_emoji as _pe
+    return _pe.list_buttons_with_premium(db_path)
+
+
+def get_premium_button_icons(db_path):
+    """{button_id: int(custom_emoji_id)} for markup builders."""
+    from cianet import premium_emoji as _pe
+    return _pe.button_premium_icons(db_path)
+
+
+def set_premium_button_emoji(db_path, button_id, custom_emoji_id):
+    """Set one button's premium emoji id (numeric, validated)."""
+    from cianet import premium_emoji as _pe
+    return _pe.set_button_premium_emoji(db_path, button_id,
+                                        custom_emoji_id)
+
+
+def remove_premium_button_emoji(db_path, button_id):
+    """Remove one button's premium emoji id."""
+    from cianet import premium_emoji as _pe
+    return _pe.remove_button_premium_emoji(db_path, button_id)
+
+
 # ─── Shared UI language (Mini App + bot panel, one source) ───────────
 # The Mini App language and the bot-panel language are the SAME setting,
 # stored once in the shared SaaS DB (saas.db / DB_PATH). Changing it in

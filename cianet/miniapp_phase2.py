@@ -2158,46 +2158,88 @@ def keyword_alerts_delete(db_path, user_id, body):
 
 
 # ─── 24) ایموجی پرمیوم ─────────────────────────────────────────────
+# نگاشت مشترک ربات + مینی‌اپ روی p2_premium_emoji. برای هر دکمه ربات
+# key = شناسه دکمه در button_registry و custom_emoji_id = آیدی عددی
+# ایموجی پرمیوم تلگرام است؛ اسم نمایشی هر دکمه/کلید همیشه فارسی
+# برمی‌گردد تا ویرایشگر کلید انگلیسی (miniapp و ...) نشان ندهد.
+# همه این مسیرها admin=True هستند (web_panel ادمین را چک می‌کند).
 
 @_with_tables
 def premium_emoji_get(db_path, user_id, body):
-    """GET /premium-emoji — نگاشت ایموجی پرمیوم دکمه‌ها/پیام‌ها."""
+    """GET /premium-emoji — نگاشت کامل + همه دکمه‌ها با اسم فارسی."""
     _validate_user(user_id)
-    merged = {}
-    try:
-        from cianet import premium_emoji as _pe
-        for key, emoji in dict(getattr(_pe, "PREMIUM_EMOJI", {}) or {}).items():
-            merged[key] = {"emoji": emoji, "custom_emoji_id": None}
-    except Exception:
-        pass
-    rows = _rows(db_path, "SELECT * FROM p2_premium_emoji ORDER BY key")
-    for r in rows:
-        merged[r["key"]] = {"emoji": r["emoji"],
-                            "custom_emoji_id": r["custom_emoji_id"]}
-    return {"ok": True, "map": merged}
+    from cianet import premium_emoji as _pe
+    listed = _pe.list_buttons_with_premium(db_path)
+    return {"ok": True, "map": _pe.get_premium_mapping(db_path),
+            "sections": listed["sections"], "buttons": listed["buttons"],
+            "button_map": listed["map"]}
 
 
 @_with_tables
 def premium_emoji_set(db_path, user_id, body):
-    """POST /premium-emoji — ثبت/تغییر ایموجی پرمیوم یک کلید (ادمین)."""
+    """POST /premium-emoji — ثبت/حذف ایموجی پرمیوم یک کلید (ادمین)."""
     _validate_user(user_id)
     body = _body(body)
+    from cianet import premium_emoji as _pe
     key = _req_str(body, "key", "کلید ایموجی", max_len=100)
+    if body.get("remove") or body.get("delete"):
+        return _pe.remove_premium_emoji_key(db_path, key)
     emoji = _opt_str(body, "emoji", "", 20)
     custom_id = _opt_str(body, "custom_emoji_id", "", 100)
-    if not emoji and not custom_id:
-        raise ValueError("ایموجی یا شناسه ایموجی سفارشی را وارد کنید")
-    with _connect(db_path) as conn:
-        conn.execute(
-            "INSERT INTO p2_premium_emoji (key, emoji, custom_emoji_id,"
-            " updated_at) VALUES (?, ?, ?, ?)"
-            " ON CONFLICT(key) DO UPDATE SET emoji=excluded.emoji,"
-            " custom_emoji_id=excluded.custom_emoji_id,"
-            " updated_at=excluded.updated_at",
-            (key, emoji or None, custom_id or None, _now()),
-        )
-    return {"ok": True, "key": key, "emoji": emoji,
-            "custom_emoji_id": custom_id}
+    # آیدی غیرعددی اینجا رد می‌شود، نه اینکه ذخیره و بعد بی‌اثر بماند.
+    return _pe.set_premium_emoji_key(db_path, key, emoji=emoji,
+                                     custom_emoji_id=custom_id)
+
+
+@_with_tables
+def premium_emoji_buttons(db_path, user_id, body):
+    """GET /premium-emoji/buttons — همه دکمه‌ها، فارسی، با آیدی فعلی."""
+    _validate_user(user_id)
+    from cianet import premium_emoji as _pe
+    listed = _pe.list_buttons_with_premium(db_path)
+    return {"ok": True, "sections": listed["sections"],
+            "buttons": listed["buttons"], "map": listed["map"]}
+
+
+def _premium_button_id(body):
+    body = _body(body)
+    for field in ("button_id", "id", "key"):
+        value = str(body.get(field) or "").strip()
+        if value:
+            return value[:100]
+    raise ValueError("دکمه را انتخاب کن")
+
+
+@_with_tables
+def premium_emoji_button_set(db_path, user_id, body):
+    """POST /premium-emoji/buttons/set — آیدی پرمیوم یک دکمه (ادمین).
+
+    آیدی خالی یعنی حذف آیدی همان دکمه.
+    """
+    _validate_user(user_id)
+    body = _body(body)
+    from cianet import premium_emoji as _pe
+    button_id = _premium_button_id(body)
+    custom_id = _opt_str(body, "custom_emoji_id", "", 100) or \
+        _opt_str(body, "premium_emoji_id", "", 100)
+    if not custom_id or body.get("remove") or body.get("delete"):
+        result = _pe.remove_button_premium_emoji(db_path, button_id)
+    else:
+        result = _pe.set_button_premium_emoji(db_path, button_id,
+                                              custom_id)
+    result["buttons"] = _pe.list_buttons_with_premium(db_path)["buttons"]
+    return result
+
+
+@_with_tables
+def premium_emoji_button_remove(db_path, user_id, body):
+    """POST /premium-emoji/buttons/remove — حذف آیدی پرمیوم دکمه."""
+    _validate_user(user_id)
+    from cianet import premium_emoji as _pe
+    result = _pe.remove_button_premium_emoji(
+        db_path, _premium_button_id(body))
+    result["buttons"] = _pe.list_buttons_with_premium(db_path)["buttons"]
+    return result
 
 
 # ─── Route table (wired inline by web_panel.py — no decorators here) ─
@@ -2275,4 +2317,10 @@ PHASE2_ROUTES = [
     _route("POST", "/api/miniapp/p2/keyword-alerts/delete", keyword_alerts_delete),
     _route("GET", "/api/miniapp/p2/premium-emoji", premium_emoji_get, admin=True),
     _route("POST", "/api/miniapp/p2/premium-emoji", premium_emoji_set, admin=True),
+    _route("GET", "/api/miniapp/p2/premium-emoji/buttons",
+           premium_emoji_buttons, admin=True),
+    _route("POST", "/api/miniapp/p2/premium-emoji/buttons/set",
+           premium_emoji_button_set, admin=True),
+    _route("POST", "/api/miniapp/p2/premium-emoji/buttons/remove",
+           premium_emoji_button_remove, admin=True),
 ]

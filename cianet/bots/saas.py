@@ -2558,6 +2558,7 @@ class SaaSBot:
             await event.answer("⛔ دسترسی نداری", alert=True)
             return
         items = [UI.go("🤖 ربات‌های اختصاصی", "owner_dedicated_list"),
+                 UI.go("👥 مدیریت کامل اکانت‌ها", "admin_all_accounts"),
                  UI.go("🎨 دکمه‌ها و تم", "owner_button_theme"),
                  UI.go("💎 ایموجی پرمیوم", "admin_premium_emoji"),
                  UI.go("📈 گزارش هفتگی ادمین", "admin_weekly_report")]
@@ -2581,42 +2582,96 @@ class SaaSBot:
 
 
     # ── ایموجی پرمیوم + گزارش هفتگی ادمین (هم‌تراز مینی‌اپ) ──
+    # ویرایشگر ربات دقیقاً همان نگاشت مشترک مینی‌اپ را می‌خواند/می‌نویسد
+    # (جدول p2_premium_emoji، key = شناسه دکمه)؛ اسم همه دکمه‌ها و
+    # کلیدهای قدیمی فقط فارسی نشان داده می‌شود، هرگز کلید انگلیسی.
+    _PREMIUM_PAGE_SIZE = 10
+
     def _premium_emoji_map(self):
         """نگاشت مشترک مینی‌اپ/ربات: پیش‌فرض‌ها + overrideهای p2_premium_emoji."""
-        from cianet.premium_emoji import PREMIUM_EMOJI
-        out = {k: {"emoji": v, "custom_emoji_id": None}
-               for k, v in PREMIUM_EMOJI.items()}
         try:
-            with _conn() as c:
-                c.execute(
-                    "CREATE TABLE IF NOT EXISTS p2_premium_emoji ("
-                    "key TEXT PRIMARY KEY, emoji TEXT, custom_emoji_id TEXT, "
-                    "updated_at TEXT)")
-                for r in c.execute(
-                        "SELECT key, emoji, custom_emoji_id "
-                        "FROM p2_premium_emoji ORDER BY key"):
-                    out[r["key"]] = {"emoji": r["emoji"],
-                                     "custom_emoji_id": r["custom_emoji_id"]}
+            from cianet.premium_emoji import get_premium_mapping
+            return get_premium_mapping(DB_PATH)
         except Exception:
-            pass
-        return out
+            return {}
 
-    async def _admin_show_premium_emoji(self, event, role):
+    @staticmethod
+    def _pager_row(page, pages, route_prefix):
+        """ردیف قبلی/بعدی صفحه‌بندی (فارسی)؛ در لبه‌ها دکمه بی‌اثر."""
+        prev = (UI.go("◀️ قبلی", f"{route_prefix}:{page - 1}")
+                if page > 0 else UI.noop("◀️ قبلی"))
+        nxt = (UI.go("بعدی ▶️", f"{route_prefix}:{page + 1}")
+               if page + 1 < pages else UI.noop("بعدی ▶️"))
+        return [prev,
+                UI.noop(f"صفحه {fa_digits(page + 1)} از {fa_digits(pages)}"),
+                nxt]
+
+    async def _admin_show_premium_emoji(self, event, role, page=0):
+        """همه دکمه‌های پنل (رجیستری) گروه‌بندی‌شده بر اساس بخش، صفحه‌بندی‌شده.
+
+        روی هر دکمه بزن تا آیدی عددی ایموجی پرمیومش را بدهی؛ همان
+        ذخیره مشترک مینی‌اپ است و روی دکمه واقعی ربات دیده می‌شود.
+        """
         if role not in (ROLE_OWNER, ROLE_ADMIN):
             await event.answer("⛔ دسترسی نداری", alert=True); return
-        mp = self._premium_emoji_map()
-        body = ["ایموجی پرمیوم دکمه‌ها و پیام‌های ربات؛ ویرایش در ربات و "
-                "مینی‌اپ روی یک نگاشت مشترک ذخیره می‌شود.", ""]
+        from cianet.premium_emoji import list_buttons_with_premium
+        listed = list_buttons_with_premium(DB_PATH)
+        buttons_all = listed.get("buttons") or []
+        size = self._PREMIUM_PAGE_SIZE
+        pages = max(1, (len(buttons_all) + size - 1) // size)
+        page = min(max(0, int(page or 0)), pages - 1)
+        chunk = buttons_all[page * size:(page + 1) * size]
+        body = ["برای هر دکمه ربات یک ایموجی پرمیوم (متحرک) بگذار؛ "
+                "ویرایش در ربات و مینی‌اپ روی یک نگاشت مشترک ذخیره می‌شود.",
+                f"💎 {fa_digits(len(listed.get('map') or {}))} دکمه از "
+                f"{fa_digits(len(buttons_all))} دکمه آیکن پرمیوم دارد.", ""]
         buttons = []
-        for key in list(mp)[:20]:
-            v = mp[key] or {}
-            body.append(f"{v.get('emoji') or '💎'} `{key}`"
+        section = None
+        for item in chunk:
+            if item.get("section_title") != section:
+                section = item.get("section_title")
+                body.append(f"**{section}**")
+            has = bool(item.get("custom_emoji_id"))
+            body.append(f"{'💎' if has else '⚪'} {item.get('label')}"
+                        + (f" · `{item['custom_emoji_id']}`" if has else ""))
+            buttons.append([UI.go(
+                f"{'💎' if has else '✏️'} {item.get('label')}",
+                f"premium_emoji_edit:{item.get('id')}")])
+        buttons.append(self._pager_row(page, pages, "premium_emoji_page"))
+        buttons.append([UI.go("✨ ایموجی‌های قدیمی پیام‌ها",
+                              "premium_emoji_legacy"),
+                        UI.go("➕ کلید تازه", "premium_emoji_new")])
+        buttons.append(UI.nav_row())
+        await event.edit(UI.screen("💎 ایموجی پرمیوم دکمه‌ها", body=body),
+                         buttons=buttons)
+
+    async def _admin_show_premium_legacy(self, event, role, page=0):
+        """کلیدهای قدیمی قابلیت‌ها (پیام‌ها) — جدا از دکمه‌ها، اسم فارسی."""
+        if role not in (ROLE_OWNER, ROLE_ADMIN):
+            await event.answer("⛔ دسترسی نداری", alert=True); return
+        from cianet.premium_emoji import PREMIUM_EMOJI, premium_label_fa
+        mp = self._premium_emoji_map()
+        keys = list(PREMIUM_EMOJI)
+        size = self._PREMIUM_PAGE_SIZE
+        pages = max(1, (len(keys) + size - 1) // size)
+        page = min(max(0, int(page or 0)), pages - 1)
+        body = ["ایموجی پرمیوم بخش‌های قدیمی پیام‌ها؛ روی هرکدام بزن و "
+                "آیدی عددی ایموجی پرمیوم را بفرست، یا «حذف» برای برگشت "
+                "به پیش‌فرض.", ""]
+        buttons = []
+        for key in keys[page * size:(page + 1) * size]:
+            v = mp.get(key) or {}
+            label = premium_label_fa(key)
+            body.append(f"{v.get('emoji') or '💎'} {label}"
                         + (f" · `{v['custom_emoji_id']}`"
                            if v.get("custom_emoji_id") else ""))
-            buttons.append([UI.go(f"✏️ {key}", f"premium_emoji_edit:{key}")])
-        buttons.append([UI.go("➕ کلید تازه", "premium_emoji_new")])
+            buttons.append([UI.go(f"✏️ {label}",
+                                  f"premium_emoji_edit:{key}")])
+        buttons.append(self._pager_row(page, pages, "premium_emoji_legacy"))
+        buttons.append([UI.go("💎 ایموجی پرمیوم دکمه‌ها",
+                              "admin_premium_emoji")])
         buttons.append(UI.nav_row())
-        await event.edit(UI.screen("💎 ایموجی پرمیوم", body=body),
+        await event.edit(UI.screen("✨ ایموجی‌های قدیمی پیام‌ها", body=body),
                          buttons=buttons)
 
     async def _admin_start_premium_emoji_edit(self, event, role, key=""):
@@ -2626,16 +2681,320 @@ class SaaSBot:
         self._start_own_wizard(event.sender_id, "premium_emoji_edit",
                                {"key": key})
         if key:
+            from cianet.premium_emoji import premium_label_fa
+            cur = (self._premium_emoji_map().get(key) or {}).get(
+                "custom_emoji_id")
             await event.edit(
-                f"💎 **ایموجی پرمیوم `{key}`**\n\n"
-                "ایموجی تازه را بفرست، یا `آیدی:123456` برای شناسه "
-                "ایموجی سفارشی پرمیوم، یا «حذف» برای برگشت به پیش‌فرض:",
+                f"💎 **ایموجی پرمیوم «{premium_label_fa(key)}»**\n\n"
+                + (f"آیدی فعلی: `{cur}`\n\n" if cur else "")
+                + "آیدی عددی ایموجی پرمیوم (متحرک) را بفرست، "
+                "یا «حذف» برای برداشتن آیکن پرمیوم:",
                 buttons=[[UI.neutral(UI.L_CANCEL, NAV_BACK)]])
         else:
             await event.edit(
                 "💎 **کلید تازه ایموجی پرمیوم**\n\n"
-                "به شکل `key ایموجی` یا `key آیدی:123456` بفرست:",
+                "به شکل «نام‌کلید آیدی‌عددی» بفرست؛ برای دکمه‌های ربات "
+                "از فهرست دکمه‌ها انتخاب کن تا اسم فارسی‌شان دیده شود:",
                 buttons=[[UI.neutral(UI.L_CANCEL, NAV_BACK)]])
+
+    async def _handle_premium_emoji_wizard(self, event, data, text):
+        """جواب ویزارد ایموجی پرمیوم: آیدی عددی یا «حذف» (ذخیره مشترک).
+
+        دکمه رجیستری -> set/remove_button_premium_emoji؛ کلید قدیمی ->
+        set/remove_premium_emoji_key؛ هر دو همان جدول p2_premium_emoji
+        مینی‌اپ. ورودی نامعتبر ویزارد را زنده نگه می‌دارد.
+        """
+        if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
+            self.wizards.pop(event.sender_id, None)
+            await event.respond("⛔ دسترسی نداری")
+            return True
+        from cianet.button_registry import is_known_button
+        from cianet.premium_emoji import (
+            premium_label_fa, remove_button_premium_emoji,
+            remove_premium_emoji_key, set_button_premium_emoji,
+            set_premium_emoji_key, validate_custom_emoji_id)
+        key = (data.get("key") or "").strip()
+        value = (text or "").strip()
+        if not key:
+            parts = value.split(None, 1)
+            if len(parts) != 2:
+                await event.respond(
+                    "❌ به شکل «نام‌کلید آیدی‌عددی» بفرست:")
+                return True
+            key, value = parts[0][:100], parts[1].strip()
+        label = premium_label_fa(key)
+        raw = value
+        for prefix in ("آیدی:", "آیدی：", "id:", "ID:"):
+            if raw.startswith(prefix):
+                raw = raw[len(prefix):].strip()
+                break
+        try:
+            if value in ("حذف", "delete", "reset"):
+                if is_known_button(key):
+                    remove_button_premium_emoji(DB_PATH, key)
+                else:
+                    remove_premium_emoji_key(DB_PATH, key)
+                done = f"✅ آیکن پرمیوم «{label}» حذف شد."
+            elif is_known_button(key):
+                cid = validate_custom_emoji_id(raw)
+                set_button_premium_emoji(DB_PATH, key, cid)
+                done = (f"✅ ایموجی پرمیوم «{label}» ذخیره شد — "
+                        "روی دکمه ربات و در مینی‌اپ دیده می‌شود.")
+            else:
+                try:
+                    cid = validate_custom_emoji_id(raw)
+                except ValueError:
+                    cid = None
+                if cid is not None:
+                    set_premium_emoji_key(DB_PATH, key,
+                                          custom_emoji_id=cid)
+                elif value and len(value) <= 20 and not any(
+                        ch.isalnum() for ch in value):
+                    # ایموجی معمولی کلید قدیمی (رفتار قبلی حفظ می‌شود)
+                    set_premium_emoji_key(DB_PATH, key, emoji=value)
+                else:
+                    raise ValueError(
+                        "آیدی ایموجی پرمیوم باید فقط عدد باشد "
+                        "(۵ تا ۲۰ رقم)، یا «حذف» بفرست")
+                done = (f"✅ ایموجی پرمیوم «{label}» ذخیره شد — "
+                        "در مینی‌اپ هم دیده می‌شود.")
+        except ValueError as e:
+            await event.respond(f"❌ {e}؛ دوباره بفرست:")
+            return True
+        except Exception as e:
+            await event.respond(f"❌ ذخیره نشد: {type(e).__name__}")
+            return True
+        self.wizards.pop(event.sender_id, None)
+        UI.invalidate_premium_cache()
+        log_action(event.sender_id, "premium_emoji_edit", key)
+        await event.respond(
+            done,
+            buttons=[[UI.go("💎 بازگشت به ایموجی پرمیوم",
+                            "admin_premium_emoji")]])
+        return True
+
+    # ── مدیریت کامل اکانت‌ها (هم‌تراز مینی‌اپ adminAccounts) ──────
+    # همان backend مینی‌اپ: load_config/save_config + get_all_state/
+    # set_state روی bot_states + آینه presence/tracker در جدول‌های
+    # مشترک + setattr روی سلف زنده؛ وضعیت مشترک در همه سطح‌ها.
+    _ALL_ACC_PAGE_SIZE = 8
+    _ACC_STATUS_FA = {"ready": "آماده", "disabled": "غیرفعال",
+                      "stopped": "متوقف", "pending": "در انتظار"}
+
+    def _admin_account_items(self):
+        """همه اکانت‌های سلف، هم‌شکل خروجی مینی‌اپ admin/accounts."""
+        cfg = self.sb.load_config() or {}
+        accounts = getattr(self.sb, "ACCOUNTS", {}) or {}
+        items = []
+        for tag in sorted(cfg):
+            acc = cfg.get(tag)
+            if not isinstance(acc, dict):
+                continue
+            entry = accounts.get(tag)
+            bot = getattr(entry, "bot", None) if entry is not None else None
+            status = ("ready" if bot is not None
+                      and getattr(bot, "my_id", None)
+                      else ("disabled" if acc.get("disabled")
+                            else "pending"))
+            try:
+                st = self.sb.get_all_state(tag) or {}
+            except Exception:
+                st = {}
+            phone = str(acc.get("phone") or "")
+            items.append({
+                "tag": tag,
+                "user_id": acc.get("tg_user_id"),
+                "owner_user_id": acc.get("owner_user_id"),
+                "orphan": bool(account_is_orphan(acc, tag)),
+                # مثل مینی‌اپ شماره کامل نشان داده نمی‌شود
+                "phone": (phone[:6] + "…") if phone else "",
+                "status": status,
+                "disabled": bool(acc.get("disabled")),
+                "features": {k: bool(st.get(k, False))
+                             for k, _l in FEATURE_LABELS},
+                "feature_labels": [{"key": k, "label": label}
+                                   for k, label in FEATURE_LABELS],
+            })
+        return items
+
+    def _admin_account_action(self, tag, action, actor, feature=None,
+                              value=None):
+        """toggle_feature/enable/disable یک اکانت — دقیقاً مسیر مینی‌اپ."""
+        cfg = self.sb.load_config() or {}
+        acc = cfg.get(tag)
+        if not isinstance(acc, dict):
+            raise ValueError("اکانت پیدا نشد")
+        action = str(action or "").strip().lower()
+        if action in ("enable", "disable"):
+            acc["disabled"] = action == "disable"
+            self.sb.save_config(cfg)
+            if action == "disable":
+                self.sb.set_state(tag, "enabled", False)
+            log_action(actor, f"admin_account_{action}",
+                       f"tag={tag} bot")
+            return {"ok": True, "tag": tag,
+                    "disabled": bool(acc["disabled"])}
+        if action != "toggle_feature":
+            raise ValueError("اقدام نامعتبر است")
+        feature = str(feature or "").strip()
+        if feature not in {k for k, _l in FEATURE_LABELS}:
+            raise ValueError("قابلیت نامعتبر است")
+        try:
+            st = self.sb.get_all_state(tag) or {}
+        except Exception:
+            st = {}
+        value = (not bool(st.get(feature, False))) if value is None \
+            else bool(value)
+        self.sb.set_state(tag, feature, value)
+        if feature == "online_enabled":
+            self.sb.set_state(tag, "presence_mode",
+                              "online" if value else "normal")
+        ids = {int(x) for x in (acc.get("owner_user_id"),
+                                acc.get("tg_user_id")) if x}
+        if feature in ("online_enabled", "tracker_enabled") and ids:
+            try:
+                from cianet import miniapp_api as _api
+                for _id in ids:
+                    try:
+                        if feature == "online_enabled":
+                            _api.set_presence_mode(
+                                DB_PATH, _id,
+                                "online" if value else "normal")
+                        else:
+                            _api.set_tracker_enabled(DB_PATH, _id, value)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        entry = (getattr(self.sb, "ACCOUNTS", {}) or {}).get(tag)
+        bot = getattr(entry, "bot", None) if entry is not None else None
+        if bot is not None and hasattr(bot, feature):
+            try:
+                setattr(bot, feature, value)
+            except Exception:
+                pass
+        log_action(actor, "admin_account_toggle",
+                   f"tag={tag} {feature}={value} bot")
+        return {"ok": True, "tag": tag, "feature": feature,
+                "value": value}
+
+    async def _admin_show_all_accounts(self, event, role, page=0):
+        """👥 همه اکانت‌های سلف: تگ، مالک، شماره، وضعیت، بدون‌مالک."""
+        if role not in (ROLE_OWNER, ROLE_ADMIN):
+            await event.answer("⛔ دسترسی نداری", alert=True); return
+        items = self._admin_account_items()
+        size = self._ALL_ACC_PAGE_SIZE
+        pages = max(1, (len(items) + size - 1) // size)
+        page = min(max(0, int(page or 0)), pages - 1)
+        body = [f"👥 {fa_digits(len(items))} اکانت سلف — روی هرکدام "
+                "بزن تا کامل مدیریتش کنی.", ""]
+        buttons = []
+        for a in items[page * size:(page + 1) * size]:
+            status_fa = self._ACC_STATUS_FA.get(a["status"], a["status"])
+            owner = a["owner_user_id"] or a["user_id"] or "—"
+            body.append(
+                f"{UI.state_dot(a['status'])} `{a['tag']}` · مالک: "
+                f"`{owner}` · {a['phone'] or 'بدون شماره'} · {status_fa}"
+                + (" · ⚠️ بدون مالک" if a["orphan"] else ""))
+            buttons.append([UI.item(
+                f"{a['tag']} · {status_fa}"
+                + (" · بدون مالک" if a["orphan"] else ""),
+                a["status"], f"admin_all_acc:{a['tag']}")])
+        if not items:
+            body.append("اکانتی نیست.")
+        if pages > 1:
+            buttons.append(self._pager_row(page, pages,
+                                           "admin_all_accounts"))
+        buttons.append(UI.nav_row())
+        await event.edit(
+            UI.screen("👥 مدیریت کامل اکانت‌ها", body=body,
+                      subtitle="همه اکانت‌های سلف و وضعیتشان — "
+                               "هم‌تراز مینی‌اپ."),
+            buttons=buttons)
+
+    async def _admin_show_all_account(self, event, role, tag):
+        """مدیریت یک اکانت: قابلیت‌ها، فعال/توقف، هاب کامل، تعیین مالک."""
+        if role not in (ROLE_OWNER, ROLE_ADMIN):
+            await event.answer("⛔ دسترسی نداری", alert=True); return
+        item = next((a for a in self._admin_account_items()
+                     if a["tag"] == tag), None)
+        if item is None:
+            await self._nav_heal(event, "این اکانت دیگر وجود ندارد.")
+            return
+        status_fa = self._ACC_STATUS_FA.get(item["status"],
+                                            item["status"])
+        body = [
+            f"🏷 تگ: `{item['tag']}`",
+            f"👤 مالک: `{item['owner_user_id'] or '—'}` · "
+            f"کاربر: `{item['user_id'] or '—'}`",
+            f"📱 شماره: `{item['phone'] or 'ثبت نشده'}`",
+            f"{UI.state_dot(item['status'])} وضعیت: {status_fa}"
+            + (" · ⚠️ بدون مالک" if item["orphan"] else ""),
+            UI.SEP,
+            "⚡ قابلیت‌ها (همان وضعیت مشترک مینی‌اپ/پنل/دستور نقطه‌ای):",
+        ]
+        toggles = [UI.toggle(fl["label"],
+                             item["features"].get(fl["key"], False),
+                             f"toggle:allacc:{tag}:{fl['key']}")
+                   for fl in item["feature_labels"]]
+        buttons = self._pair_buttons(toggles)
+        if item["disabled"]:
+            buttons.append([UI.confirm("🟢 فعال‌سازی اکانت",
+                                       f"enable:allacc:{tag}")])
+        else:
+            buttons.append([UI.danger("⏸ توقف کامل اکانت",
+                                      f"disable:allacc:{tag}")])
+        buttons.append([UI.go("⚙️ مدیریت کامل سلف",
+                              f"admin_all_acc_full:{tag}")])
+        if item["orphan"]:
+            buttons.append([UI.confirm("👤 تعیین مالک",
+                                       f"orphan_own:{tag}")])
+        buttons.append(UI.nav_row())
+        await event.edit(
+            UI.screen(f"👤 اکانت «{tag}»", body=body), buttons=buttons)
+
+    async def _admin_all_account_action_cb(self, event, role, data):
+        """کالبک‌های عملیاتی اکانت (toggle/enable/disable:allacc:…)."""
+        if role not in (ROLE_OWNER, ROLE_ADMIN):
+            await event.answer("⛔ دسترسی نداری", alert=True); return
+        try:
+            if data.startswith("toggle:allacc:"):
+                rest = data[len("toggle:allacc:"):]
+                tag, _, feature = rest.rpartition(":")
+                result = self._admin_account_action(
+                    tag, "toggle_feature", event.sender_id,
+                    feature=feature)
+                label = dict(FEATURE_LABELS).get(feature, feature)
+                await event.answer(
+                    f"{'🟢' if result['value'] else '🔴'} {label} "
+                    f"{'روشن' if result['value'] else 'خاموش'} شد")
+            elif data.startswith(("enable:allacc:", "disable:allacc:")):
+                action, _, tag = data.partition(":allacc:")
+                result = self._admin_account_action(
+                    tag, action, event.sender_id)
+                await event.answer(
+                    "⏸ اکانت متوقف شد" if result["disabled"]
+                    else "🟢 اکانت فعال شد")
+            else:
+                await event.answer("❌ داده‌ی دکمه نامعتبر است.",
+                                   alert=True)
+                return
+        except ValueError as e:
+            await event.answer(f"❌ {e}", alert=True)
+            return
+        await self._admin_show_all_account(event, role, tag)
+
+    async def _admin_open_all_account_full(self, event, role, tag):
+        """هاب کامل مدیریت اکانت (همان _show_account_detail پنل)."""
+        if role not in (ROLE_OWNER, ROLE_ADMIN):
+            await event.answer("⛔ دسترسی نداری", alert=True); return
+        cfg = self.sb.load_config() or {}
+        if tag not in cfg:
+            await self._nav_heal(event, "این اکانت دیگر وجود ندارد.")
+            return
+        async with self._panel_lock:
+            self._sync_admin_panel_scope(event.sender_id)
+            await self.admin_panel._show_account_detail(event, tag)
 
     async def _admin_show_weekly_report(self, event, role):
         """گزارش هفتگی سیستم برای ادمین — هم‌تراز صفحه مینی‌اپ."""
@@ -10073,55 +10432,8 @@ class SaaSBot:
             return True
 
         if state == "premium_emoji_edit":
-            if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
-                self.wizards.pop(event.sender_id, None)
-                await event.respond("⛔ دسترسی نداری")
-                return True
-            key = (data.get("key") or "").strip()
-            value = text
-            if not key:
-                parts = text.split(None, 1)
-                if len(parts) != 2:
-                    await event.respond("❌ به شکل `key ایموجی` بفرست:")
-                    return True
-                key, value = parts[0][:100], parts[1].strip()
-            try:
-                with _conn() as c:
-                    c.execute(
-                        "CREATE TABLE IF NOT EXISTS p2_premium_emoji ("
-                        "key TEXT PRIMARY KEY, emoji TEXT, "
-                        "custom_emoji_id TEXT, updated_at TEXT)")
-                    if value in ("حذف", "delete", "reset"):
-                        c.execute("DELETE FROM p2_premium_emoji WHERE key=?",
-                                  (key,))
-                    elif value.startswith("آیدی:") or value.startswith("id:"):
-                        cid = value.split(":", 1)[1].strip()
-                        if not cid.isdigit():
-                            await event.respond("❌ شناسه ایموجی سفارشی باید عدد باشد:")
-                            return True
-                        c.execute(
-                            "INSERT INTO p2_premium_emoji VALUES (?,?,?,?) "
-                            "ON CONFLICT(key) DO UPDATE SET "
-                            "custom_emoji_id=excluded.custom_emoji_id, "
-                            "updated_at=excluded.updated_at",
-                            (key, None, cid, _now()))
-                    else:
-                        if not value or len(value) > 20:
-                            await event.respond("❌ ایموجی معتبر بفرست:")
-                            return True
-                        c.execute(
-                            "INSERT INTO p2_premium_emoji VALUES (?,?,?,?) "
-                            "ON CONFLICT(key) DO UPDATE SET "
-                            "emoji=excluded.emoji, "
-                            "updated_at=excluded.updated_at",
-                            (key, value, None, _now()))
-            except Exception as e:
-                await event.respond(f"❌ ذخیره نشد: {type(e).__name__}")
-                return True
-            self.wizards.pop(event.sender_id, None)
-            log_action(event.sender_id, "premium_emoji_edit", key)
-            await event.respond(f"✅ ایموجی پرمیوم `{key}` ذخیره شد — در مینی‌اپ هم دیده می‌شود.")
-            return True
+            return await self._handle_premium_emoji_wizard(
+                event, data, text)
 
         if state == WIZ_CAP_USER_ID:
             # ورودیِ نامعتبر → روی همین قدم بمان (قاعده‌ی کلیِ ویزارد).
@@ -11201,6 +11513,41 @@ class SaaSBot:
                 if data.startswith("premium_emoji_edit:") and role in (ROLE_OWNER, ROLE_ADMIN):
                     await self._admin_start_premium_emoji_edit(
                         event, role, data.split(":", 1)[1][:100])
+                    return
+                if data.startswith("premium_emoji_page:") and role in (ROLE_OWNER, ROLE_ADMIN):
+                    await self._admin_show_premium_emoji(
+                        event, role,
+                        safe_callback_int(data.split(":", 1)[1], 0) or 0)
+                    return
+                if data == "premium_emoji_legacy" and role in (ROLE_OWNER, ROLE_ADMIN):
+                    await self._admin_show_premium_legacy(event, role)
+                    return
+                if data.startswith("premium_emoji_legacy:") and role in (ROLE_OWNER, ROLE_ADMIN):
+                    await self._admin_show_premium_legacy(
+                        event, role,
+                        safe_callback_int(data.split(":", 1)[1], 0) or 0)
+                    return
+                if data == "admin_all_accounts" and role in (ROLE_OWNER, ROLE_ADMIN):
+                    await self._admin_show_all_accounts(event, role)
+                    return
+                if data.startswith("admin_all_accounts:") and role in (ROLE_OWNER, ROLE_ADMIN):
+                    await self._admin_show_all_accounts(
+                        event, role,
+                        safe_callback_int(data.split(":", 1)[1], 0) or 0)
+                    return
+                if data.startswith("admin_all_acc_full:") and role in (ROLE_OWNER, ROLE_ADMIN):
+                    await self._admin_open_all_account_full(
+                        event, role, data.split(":", 1)[1])
+                    return
+                if data.startswith("admin_all_acc:") and role in (ROLE_OWNER, ROLE_ADMIN):
+                    await self._admin_show_all_account(
+                        event, role, data.split(":", 1)[1])
+                    return
+                if data.startswith(("toggle:allacc:", "enable:allacc:",
+                                    "disable:allacc:")) \
+                        and role in (ROLE_OWNER, ROLE_ADMIN):
+                    await self._admin_all_account_action_cb(
+                        event, role, data)
                     return
                 if data == "admin_weekly_report" and role in (ROLE_OWNER, ROLE_ADMIN):
                     await self._admin_show_weekly_report(event, role)

@@ -386,6 +386,173 @@ class HelperBot:
             pass
         return event
 
+    # ── تضمین دکمه‌دار بودن پنل (باگ زنده‌ی تکراری 2026-12-18) ────
+    # پنل بدون دکمه هرگز نباید ساخته/فرستاده شود: هر مسیر (اینلاین
+    # عکس، اینلاین متنی، ارسال مستقیم) قبل از ارسال دکمه‌ها را
+    # می‌شمارد و اگر ساخت دکمه‌های اصلی شکست خورد، دکمه‌های اضطراری
+    # (راهنما/ابزارها/بستن) جای آن‌ها می‌آیند.
+    @staticmethod
+    def _count_buttons(buttons) -> int:
+        if buttons is None:
+            return 0
+        if isinstance(buttons, (list, tuple)):
+            return sum(HelperBot._count_buttons(b) for b in buttons)
+        return 1
+
+    @staticmethod
+    def _emergency_buttons(lang: str, owner_id=None) -> list:
+        lang = "en" if lang == "en" else "fa"
+        rows = [
+            [UI.go("📖 راهنما" if lang == "fa" else "📖 Help",
+                   f"hhelp:{lang}"),
+             UI.go("🧰 ابزارها" if lang == "fa" else "🧰 Tools",
+                   "hb:fa:tools" if lang == "fa" else "hb:en:tools")],
+            HelperBot._panel_footer(lang),
+        ]
+        return HelperBot._own_buttons(rows, owner_id)
+
+    @staticmethod
+    def _panel_caption_buttons(lang: str, name, user_id):
+        """(کپشن, دکمه‌ها) پنل با تضمین دکمه‌ی غیرخالی و مهر مالک.
+
+        اگر home_buttons/locked_buttons به هر دلیلی خطا بدهند یا خالی
+        برگردند، دکمه‌های اضطراری استفاده می‌شوند تا پنل هیچ‌وقت
+        بدون دکمه نرود (قبلاً همین خطا کل جواب اینلاین را می‌کشت و
+        سلف کارتِ بدون دکمه می‌فرستاد)."""
+        lang = "en" if lang == "en" else "fa"
+        try:
+            if HelperBot._panel_unlocked(user_id):
+                caption = HelperBot.home_text_html(lang, name, user_id)
+                buttons = HelperBot.home_buttons(lang)
+            else:
+                caption = HelperBot.locked_text(lang, name, user_id)
+                buttons = HelperBot.locked_buttons(lang)
+        except Exception as e:
+            print(f"⚠️ [helper] ساخت دکمه‌های پنل ناموفق "
+                  f"({type(e).__name__}: {e}) — دکمه اضطراری")
+            caption = HelperBot.home_text_html(lang, name, user_id)
+            buttons = None
+        buttons = HelperBot._own_buttons(buttons, user_id)
+        if HelperBot._count_buttons(buttons) < 2:
+            buttons = HelperBot._emergency_buttons(lang, user_id)
+        return caption, buttons
+
+    @staticmethod
+    def _result_button_count(result) -> int:
+        """تعداد دکمه‌های واقعی داخل نتیجه‌ی اینلاین ساخته‌شده."""
+        try:
+            markup = getattr(getattr(result, "send_message", None),
+                             "reply_markup", None)
+            rows = getattr(markup, "rows", None) or []
+            return sum(len(getattr(r, "buttons", None) or [])
+                       for r in rows)
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _ensure_result_buttons(result, buttons) -> bool:
+        """نتیجه‌ی اینلاین حتماً reply_markup دکمه‌دار داشته باشد.
+
+        اگر builder (عکس کش‌شده/نوع نتیجه/نسخه‌ی telethon) دکمه‌ها را
+        داخل نتیجه نگذاشته باشد، markup از همان دکمه‌ها ساخته و روی
+        send_message نتیجه نصب می‌شود. False یعنی نتیجه قابل اعتماد
+        نیست و نباید answer شود — فراخوان مسیر متنی/مستقیم می‌رود."""
+        if HelperBot._result_button_count(result) >= 2:
+            return True
+        if HelperBot._count_buttons(buttons) < 2:
+            return False
+        send_message = getattr(result, "send_message", None)
+        if send_message is None:
+            return False
+        try:
+            from telethon.tl import types as _tg
+
+            def _inline_btn(b):
+                btype = getattr(b, "type", None)
+                if btype is not None:
+                    return copy.copy(b)  # KeyboardInlineButton آماده
+                url = getattr(b, "url", None)
+                data = UI.button_data(b) or b"hclose"
+                if isinstance(data, str):
+                    data = data.encode()
+                if hasattr(_tg, "KeyboardInlineButton"):
+                    # telethon جدید: نوع دکمه داخل KeyboardInlineButton
+                    if url:
+                        try:
+                            _t = _tg.KeyboardButtonUrl(url=url)
+                        except TypeError:
+                            _t = _tg.KeyboardButtonUrl(
+                                text=b.text, url=url)
+                    else:
+                        try:
+                            _t = _tg.KeyboardButtonCallback(data=data)
+                        except TypeError:
+                            _t = _tg.KeyboardButtonCallback(
+                                text=b.text, data=data)
+                    return _tg.KeyboardInlineButton(
+                        text=b.text, type=_t)
+                # telethon قدیمی: خود دکمه‌ی callback/url داخل ردیف
+                if url:
+                    return _tg.KeyboardButtonUrl(text=b.text, url=url)
+                return _tg.KeyboardButtonCallback(
+                    text=b.text, data=data)
+
+            _row_cls = getattr(_tg, "KeyboardInlineButtonRow", None) \
+                or _tg.KeyboardButtonRow
+            rows = []
+            for row in buttons or []:
+                cells = row if isinstance(row, (list, tuple)) else [row]
+                cells = [_inline_btn(b) for b in cells if b is not None]
+                if cells:
+                    rows.append(_row_cls(cells))
+            if not rows:
+                return False
+            send_message.reply_markup = _tg.ReplyInlineMarkup(rows)
+        except Exception as e:
+            print(f"⚠️ [helper] نصب markup روی نتیجه اینلاین ناموفق: "
+                  f"{type(e).__name__}: {e}")
+            return False
+        return HelperBot._result_button_count(result) >= 2
+
+    @staticmethod
+    async def send_panel_direct(dest_id, owner_id, name=None,
+                                help_only=False) -> bool:
+        """پنل متنی دکمه‌دار مستقیم از همین ربات کمکی (بدون اینلاین).
+
+        مسیر نجات سلف وقتی نتیجه‌ی اینلاین نیامد/بدون دکمه بود: به‌جای
+        کارتِ بدون دکمه، خودِ ربات کمکی پنل را با دکمه‌های واقعی
+        می‌فرستد. dest_id می‌تواند گروهِ دستور یا پیوی مالک باشد؛
+        دکمه‌ها همیشه به مهر owner_id هستند."""
+        client = HelperBot.live_client()
+        if client is None or not dest_id or not owner_id:
+            return False
+        lang = HelperBot._ui_lang(owner_id)
+        try:
+            if help_only:
+                text = HelperBot.help_index_text(lang)
+                buttons = HelperBot._own_buttons(
+                    HelperBot.help_index_buttons(lang), owner_id)
+                if HelperBot._count_buttons(buttons) < 2:
+                    buttons = HelperBot._emergency_buttons(
+                        lang, owner_id)
+                await asyncio.wait_for(
+                    client.send_message(dest_id, text,
+                                        buttons=buttons),
+                    timeout=15)
+            else:
+                caption, buttons = HelperBot._panel_caption_buttons(
+                    lang, name, owner_id)
+                await asyncio.wait_for(
+                    client.send_message(
+                        dest_id, HelperBot._caption_html(caption),
+                        parse_mode="html", buttons=buttons),
+                    timeout=15)
+            return True
+        except Exception as e:
+            print(f"⚠️ [helper] ارسال مستقیم پنل به {dest_id} ناموفق: "
+                  f"{type(e).__name__}: {e}")
+            return False
+
     @staticmethod
     def locked_text(lang: str, name=None, user_id=None) -> str:
         head = ""
@@ -486,19 +653,18 @@ class HelperBot:
         name, user_id = self._sender_identity(
             sender, getattr(event, "sender_id", None))
         username = getattr(sender, "username", "") or ""
-        if self._panel_unlocked(user_id):
-            caption = self.home_text_html(lang, name, user_id)
-            buttons = self.home_buttons(lang)
-        else:
-            caption = self.locked_text(lang, name, user_id)
-            buttons = self.locked_buttons(lang)
-        # پنل فقط مال بازکننده‌اش است (گروه/اینلاین هم همین‌طور).
-        buttons = self._own_buttons(buttons, user_id)
+        # کپشن + دکمه‌های مهرخورده با تضمین غیرخالی بودن دکمه‌ها.
+        caption, buttons = self._panel_caption_buttons(
+            lang, name, user_id)
 
         photo = None
         if self.client is not None and user_id is not None:
             try:
-                photo = await self.client.download_profile_photo(user_id)
+                # سقف زمانی: دانلود عکس پروفایل روی سرور ضعیف نباید
+                # کل جواب اینلاین را از مهلت تلگرام رد کند.
+                photo = await asyncio.wait_for(
+                    self.client.download_profile_photo(user_id),
+                    timeout=4)
             except Exception:
                 photo = None
 
@@ -546,34 +712,48 @@ class HelperBot:
             except Exception:
                 sender = getattr(event, "sender", None)
             name, user_id = self._sender_identity(sender, sender_id)
-            if self._panel_unlocked(user_id):
-                caption = self.home_text_html(lang, name, user_id)
-                buttons = self.home_buttons(lang)
-            else:
-                caption = self.locked_text(lang, name, user_id)
-                buttons = self.locked_buttons(lang)
-            buttons = self._own_buttons(buttons, user_id)
-            return await event.builder.photo(
-                cached[1],
+            caption, buttons = self._panel_caption_buttons(
+                lang, name, user_id)
+            try:
+                result = await event.builder.photo(
+                    cached[1],
+                    text=self._caption_html(caption),
+                    parse_mode="html",
+                    buttons=buttons,
+                )
+            except Exception:
+                # عکس کش‌شده ممکن است منقضی شده باشد (file reference)؛
+                # کش را دور بینداز تا .پنل بعدی کارت تازه بسازد و این
+                # نوبت مسیر متنی دکمه‌دار برود — نه پنل بدون دکمه.
+                self._panel_photo_cache.pop(sender_id, None)
+                raise
+            if not self._ensure_result_buttons(result, buttons):
+                self._panel_photo_cache.pop(sender_id, None)
+                raise RuntimeError(
+                    "نتیجه اینلاین عکس کش‌شده بدون دکمه بود")
+            return result
+        card_path, caption, buttons = await self._build_panel_card(
+            event, lang)
+        try:
+            result = await event.builder.photo(
+                card_path,
                 text=self._caption_html(caption),
                 parse_mode="html",
                 buttons=buttons,
             )
-        card_path, caption, buttons = await self._build_panel_card(
-            event, lang)
-        result = await event.builder.photo(
-            card_path,
-            text=self._caption_html(caption),
-            parse_mode="html",
-            buttons=buttons,
-        )
-        # عکس آپلودشده را برای .پنل بعدی نگه دار (builder.photo آپلود
-        # را همان‌جا انجام می‌دهد؛ InputPhoto قابل استفاده‌ی دوباره است)
+        finally:
+            # builder.photo آپلود را همان‌جا تمام می‌کند؛ فایل کارت
+            # روی دیسک نمی‌ماند (قبلاً هر cache miss یک PNG نشت می‌کرد).
+            self._remove_panel_card(card_path)
+        if not self._ensure_result_buttons(result, buttons):
+            raise RuntimeError("نتیجه اینلاین عکس بدون دکمه بود")
+        # عکس آپلودشده را برای .پنل بعدی نگه دار (InputPhoto قابل
+        # استفاده‌ی دوباره است تا وقتی file reference منقضی نشده).
         try:
             _photo = getattr(result, "photo", None)
             if _photo is not None and sender_id:
                 self._panel_photo_cache[sender_id] = (
-                    card_path, _photo, _time.time())
+                    None, _photo, _time.time())
         except Exception:
             pass
         return result
@@ -587,13 +767,24 @@ class HelperBot:
         card_path, caption, buttons = await self._build_panel_card(
             event, lang)
         try:
-            return await event.respond(
-                self._caption_html(caption),
-                file=card_path,
-                force_document=False,
-                parse_mode="html",
-                buttons=buttons,
-            )
+            try:
+                return await event.respond(
+                    self._caption_html(caption),
+                    file=card_path,
+                    force_document=False,
+                    parse_mode="html",
+                    buttons=buttons,
+                )
+            except Exception as e:
+                # عکس نیامد؟ پنل متنی با همان دکمه‌ها — هرگز کارت یا
+                # متن بدون دکمه به اسم پنل فرستاده نمی‌شود.
+                print(f"⚠️ [helper] پنل عکس‌دار ناموفق "
+                      f"({type(e).__name__}: {e}) — پنل متنی دکمه‌دار")
+                return await event.respond(
+                    self._caption_html(caption),
+                    parse_mode="html",
+                    buttons=buttons,
+                )
         finally:
             self._remove_panel_card(card_path)
 
@@ -3197,8 +3388,10 @@ class HelperBot:
                     try:
                         await event.respond(
                             "پنل را دوباره باز کردم؛ از دکمه‌های زیر ادامه بده.",
-                            buttons=self.home_buttons(
-                                self._ui_lang(event.sender_id)))
+                            buttons=self._own_buttons(
+                                self.home_buttons(
+                                    self._ui_lang(event.sender_id)),
+                                event.sender_id))
                     except Exception:
                         try:
                             await event.answer(
@@ -3222,46 +3415,87 @@ class HelperBot:
         @self.client.on(events.InlineQuery)
         async def _h_inline(event):
             # نتیجه همیشه خودِ پنلِ آماده است — یک ضربه، بدون مرحله‌ی اضافه.
+            # قانون سخت (2026-12-18): نتیجه‌ی بدون دکمه هرگز answer
+            # نمی‌شود؛ اول دکمه‌های نتیجه شمرده می‌شوند، اگر نبود
+            # نتیجه‌ی متنی دکمه‌دار می‌رود و اگر آن هم نشد، هیچ جوابی
+            # نمی‌رود تا سلف دوباره تلاش کند و در نهایت پنل را مستقیم
+            # از همین ربات با دکمه بفرستد.
+            import time as _time
+            _t0 = _time.monotonic()
             norm = _helper_normalize(event.text or "")
             lang = self._ui_lang(event.sender_id)  # زبان مشترک با مینی‌اپ
             # .راهنما = فهرست بخش‌های راهنما؛ .پنل = خود پنل، بدون راهنما
             _want_help = norm in ("راهنما", "help")
+            _sender = getattr(event, "sender", None)
+            _name, _uid = self._sender_identity(
+                _sender, getattr(event, "sender_id", None))
             try:
                 if _want_help:
+                    _btns = self._own_buttons(
+                        self.help_index_buttons(lang), _uid)
+                    if self._count_buttons(_btns) < 2:
+                        _btns = self._emergency_buttons(lang, _uid)
                     result = await event.builder.article(
                         title="📖 راهنمای CiaNet Self",
                         description="راهنمای بخش‌بندی‌شده",
                         text=self.help_index_text(lang),
-                        buttons=self._own_buttons(
-                            self.help_index_buttons(lang),
-                            getattr(event, "sender_id", None)),
+                        buttons=_btns,
                     )
+                    if not self._ensure_result_buttons(result, _btns):
+                        raise RuntimeError(
+                            "نتیجه اینلاین راهنما بدون دکمه بود")
                 else:
                     # پنل یک پیام واحد است: کارت پروفایل چسبیده به
                     # کپشن نام/آیدی و دکمه‌های زیر همان عکس. سقف ۱۰
                     # ثانیه: اگر ساخت/آپلود کارت کند شد، به‌جای ردشدن
-                    # از تایم‌اوت سلف و پنل بدون دکمه، نتیجه‌ی متنی
+                    # از مهلت جواب اینلاین تلگرام، نتیجه‌ی متنی
                     # دکمه‌دار پایین فرستاده می‌شود.
                     result = await asyncio.wait_for(
                         self._panel_photo_result(event, lang),
                         timeout=10)
+                    if self._result_button_count(result) < 2:
+                        raise RuntimeError(
+                            "نتیجه اینلاین پنل بدون دکمه بود")
                 await event.answer(
                     [result], cache_time=0, private=True)
+                print(f"✅ [helper] inline {'help' if _want_help else 'panel'}"
+                      f" buttons={self._result_button_count(result)}"
+                      f" {(_time.monotonic() - _t0) * 1000:.0f}ms"
+                      f" inst={id(self) % 100000}")
             except Exception as e:
-                print(f"⚠️ [helper] inline: {type(e).__name__}: {e}")
+                print(f"⚠️ [helper] inline: {type(e).__name__}: {e}"
+                      f" {(_time.monotonic() - _t0) * 1000:.0f}ms"
+                      f" inst={id(self) % 100000}")
                 try:
+                    if _want_help:
+                        _text = self.help_index_text(lang)
+                        _btns = self._own_buttons(
+                            self.help_index_buttons(lang), _uid)
+                        _parse = None
+                    else:
+                        _cap, _btns = self._panel_caption_buttons(
+                            lang, _name, _uid)
+                        _text = self._caption_html(_cap)
+                        _parse = "html"
+                    if self._count_buttons(_btns) < 2:
+                        _btns = self._emergency_buttons(lang, _uid)
+                    _kw = {"parse_mode": _parse} if _parse else {}
                     _fb = await event.builder.article(
                         title="CiaNet Self",
                         description="پنل مدیریت",
-                        text=self.home_text_html(
-                            lang, None,
-                            getattr(event, "sender_id", None)),
-                        parse_mode="html",
-                        buttons=self._own_buttons(
-                            self.home_buttons(lang),
-                            getattr(event, "sender_id", None)))
+                        text=_text,
+                        buttons=_btns, **_kw)
+                    if not self._ensure_result_buttons(_fb, _btns):
+                        # بدون دکمه answer نمی‌کنیم؛ سلف retry و بعد
+                        # ارسال مستقیم دکمه‌دار را انجام می‌دهد.
+                        print("⛔ [helper] inline fallback هم بدون دکمه"
+                              " بود — جواب اینلاین فرستاده نشد")
+                        return
                     await event.answer([_fb], cache_time=0, private=True)
+                    print(f"✅ [helper] inline fallback buttons="
+                          f"{self._result_button_count(_fb)}")
                 except Exception as _e2:
-                    print(f"⚠️ [helper] inline fallback: {_e2}")
+                    print(f"⚠️ [helper] inline fallback: "
+                          f"{type(_e2).__name__}: {_e2}")
 
 

@@ -72,7 +72,7 @@ BUTTONS = [
     {'id': 'url:helper_panel', 'section': 'main_menu', 'text': 'پنل سلف — ربات کمکی', 'icon': '🎛', 'tone': 'blue'},
     {'id': 'user_account', 'section': 'main_menu', 'text': 'حساب کاربری', 'icon': '👤', 'tone': 'blue'},
     {'id': 'user_activate_license', 'section': 'main_menu', 'text': 'فعال\u200cسازی با لایسنس', 'icon': '🔑', 'tone': 'blue'},
-    {'id': 'user_add_bot:*', 'section': 'main_menu', 'text': 'افزودن SelfBot', 'icon': '➕', 'tone': 'green'},
+    {'id': 'user_add_bot:*', 'section': 'main_menu', 'text': 'افزودن سلف‌بات', 'icon': '➕', 'tone': 'green'},
     {'id': 'user_block:*', 'section': 'main_menu', 'text': 'بلاک کاربر', 'icon': '⛔', 'tone': 'red'},
     {'id': 'user_block_go:*:*', 'section': 'main_menu', 'text': 'تأیید بلاک', 'icon': '⛔', 'tone': 'red'},
     {'id': 'user_delete_confirm:*', 'section': 'main_menu', 'text': 'حذف کامل کاربر', 'icon': '', 'tone': 'red'},
@@ -138,8 +138,8 @@ BUTTONS = [
     {'id': 'hcleanupscan', 'section': 'helper_tools', 'text': 'اسکن کن', 'icon': '🔍', 'tone': 'blue'},
     {'id': 'hclock:now', 'section': 'helper_tools', 'text': 'ساعت و زمان (ساعت الان)', 'icon': '🕐', 'tone': 'blue'},
     {'id': 'hconn', 'section': 'helper_tools', 'text': 'نوع اتصال رسمی/غیررسمی', 'icon': '🔌', 'tone': 'blue'},
-    {'id': 'hconnset:official', 'section': 'helper_tools', 'text': 'API رسمی — فعال', 'icon': '✅', 'tone': 'blue'},
-    {'id': 'hconnset:unofficial', 'section': 'helper_tools', 'text': 'API غیررسمی — فعال', 'icon': '⚠️', 'tone': 'blue'},
+    {'id': 'hconnset:official', 'section': 'helper_tools', 'text': 'اتصال رسمی — فعال', 'icon': '✅', 'tone': 'blue'},
+    {'id': 'hconnset:unofficial', 'section': 'helper_tools', 'text': 'اتصال غیررسمی — فعال', 'icon': '⚠️', 'tone': 'blue'},
     {'id': 'hcopy', 'section': 'helper_tools', 'text': 'کپی محتوا', 'icon': '📥', 'tone': 'blue'},
     {'id': 'hcopycancel', 'section': 'helper_tools', 'text': 'لغو', 'icon': '❌', 'tone': 'red'},
     {'id': 'hcopyok', 'section': 'helper_tools', 'text': 'تایید کپی', 'icon': '✅', 'tone': 'green'},
@@ -147,8 +147,8 @@ BUTTONS = [
     {'id': 'hdelmy', 'section': 'helper_tools', 'text': 'حذف پیام\u200cهام', 'icon': '🗑', 'tone': 'blue'},
     {'id': 'hdelmycancel', 'section': 'helper_tools', 'text': 'لغو', 'icon': '❌', 'tone': 'red'},
     {'id': 'hdelmyok', 'section': 'helper_tools', 'text': 'تایید حذف', 'icon': '✅', 'tone': 'green'},
-    {'id': 'hf:afk:edit', 'section': 'helper_tools', 'text': 'متن AFK', 'icon': '✏️', 'tone': 'green'},
-    {'id': 'hf:afk:off', 'section': 'helper_tools', 'text': 'خاموش کردن AFK', 'icon': '🌙', 'tone': 'red'},
+    {'id': 'hf:afk:edit', 'section': 'helper_tools', 'text': 'متن حالت غایب', 'icon': '✏️', 'tone': 'green'},
+    {'id': 'hf:afk:off', 'section': 'helper_tools', 'text': 'خاموش کردن حالت غایب', 'icon': '🌙', 'tone': 'red'},
     {'id': 'hf:bk', 'section': 'helper_tools', 'text': 'بکاپ تنظیمات', 'icon': '💾', 'tone': 'blue'},
     {'id': 'hf:bk:now', 'section': 'helper_tools', 'text': 'بکاپ همین حالا', 'icon': '💾', 'tone': 'green'},
     {'id': 'hf:bk:restoreok:*', 'section': 'helper_tools', 'text': 'تایید بازیابی', 'icon': '✅', 'tone': 'green'},
@@ -168,7 +168,7 @@ BUTTONS = [
     {'id': 'hf:kw', 'section': 'helper_tools', 'text': 'پاسخ کلمه\u200cای', 'icon': '💬', 'tone': 'blue'},
     {'id': 'hf:kw:add', 'section': 'helper_tools', 'text': 'افزودن قانون', 'icon': '➕', 'tone': 'green'},
     {'id': 'hf:kw:tgl', 'section': 'helper_tools', 'text': 'پاسخ کلمه\u200cای — روشن', 'icon': '🟢', 'tone': 'blue'},
-    {'id': 'hf:of', 'section': 'helper_tools', 'text': 'پاسخ آفلاین و AFK', 'icon': '🌙', 'tone': 'blue'},
+    {'id': 'hf:of', 'section': 'helper_tools', 'text': 'پاسخ آفلاین و حالت غایب', 'icon': '🌙', 'tone': 'blue'},
     {'id': 'hf:of:add', 'section': 'helper_tools', 'text': 'افزودن متن', 'icon': '➕', 'tone': 'green'},
     {'id': 'hf:of:tgl', 'section': 'helper_tools', 'text': 'پاسخ آفلاین — روشن', 'icon': '🟢', 'tone': 'blue'},
     {'id': 'hf:sc', 'section': 'helper_tools', 'text': 'پیام زمان\u200cبندی', 'icon': '⏰', 'tone': 'blue'},
@@ -186,7 +186,7 @@ BUTTONS = [
     {'id': 'hf:st', 'section': 'helper_tools', 'text': 'کپی استوری/وضعیت', 'icon': '📸', 'tone': 'blue'},
     {'id': 'hf:st:add', 'section': 'helper_tools', 'text': 'کپی استوری/وضعیت', 'icon': '📸', 'tone': 'green'},
     {'id': 'hf:st:addprofile', 'section': 'helper_tools', 'text': 'ذخیره عکس پروفایل', 'icon': '🖼', 'tone': 'blue'},
-    {'id': 'hf_afk', 'section': 'helper_tools', 'text': 'hf_sec_welcome', 'icon': '', 'tone': 'blue'},
+    {'id': 'hf_afk', 'section': 'helper_tools', 'text': 'حالت غایب', 'icon': '', 'tone': 'blue'},
     {'id': 'hfmt:fa', 'section': 'helper_tools', 'text': 'قالب پیام', 'icon': '🎨', 'tone': 'blue'},
     {'id': 'hh:*', 'section': 'helper_tools', 'text': 'بازگشت', 'icon': '⬅️', 'tone': 'blue'},
     {'id': 'hinact:*', 'section': 'helper_tools', 'text': 'بروزرسانی', 'icon': '🔄', 'tone': 'plain'},
@@ -243,7 +243,7 @@ BUTTONS = [
     {'id': 'btntheme_rename:*', 'section': 'admin_main', 'text': 'نام', 'icon': '✏️', 'tone': 'blue'},
     {'id': 'btntheme_up:*', 'section': 'admin_main', 'text': 'بالا', 'icon': '⬆️', 'tone': 'blue'},
     {'id': 'owner_announce', 'section': 'admin_main', 'text': 'ارسال پیام همگانی', 'icon': '📨', 'tone': 'green'},
-    {'id': 'owner_backup', 'section': 'admin_main', 'text': 'گرفتن Backup', 'icon': '', 'tone': 'green'},
+    {'id': 'owner_backup', 'section': 'admin_main', 'text': 'گرفتن بکاپ', 'icon': '', 'tone': 'green'},
     {'id': 'owner_button_theme', 'section': 'admin_main', 'text': 'دکمه\u200cها و تم', 'icon': '🎨', 'tone': 'blue'},
     {'id': 'owner_channel', 'section': 'admin_main', 'text': 'کانال\u200cهای عضویت', 'icon': '📢', 'tone': 'blue'},
     {'id': 'owner_channel_check', 'section': 'admin_main', 'text': 'بررسی همه', 'icon': '🔍', 'tone': 'blue'},
@@ -251,8 +251,8 @@ BUTTONS = [
     {'id': 'owner_channel_set', 'section': 'admin_main', 'text': 'افزودن کانال/گروه', 'icon': '➕', 'tone': 'blue'},
     {'id': 'owner_create_license', 'section': 'admin_main', 'text': 'ساخت لایسنس', 'icon': '➕', 'tone': 'green'},
     {'id': 'owner_create_license_batch', 'section': 'admin_main', 'text': 'ساخت گروهی', 'icon': '📦', 'tone': 'green'},
-    {'id': 'owner_db_restore', 'section': 'admin_main', 'text': 'بازیابی از Backup', 'icon': '', 'tone': 'red'},
-    {'id': 'owner_db_restore_go', 'section': 'admin_main', 'text': 'بله، Restore کن', 'icon': '', 'tone': 'red'},
+    {'id': 'owner_db_restore', 'section': 'admin_main', 'text': 'بازیابی از بکاپ', 'icon': '', 'tone': 'red'},
+    {'id': 'owner_db_restore_go', 'section': 'admin_main', 'text': 'بله، بازیابی کن', 'icon': '', 'tone': 'red'},
     {'id': 'owner_dedicated_list', 'section': 'admin_main', 'text': 'ربات\u200cهای اختصاصی', 'icon': '🤖', 'tone': 'blue'},
     {'id': 'owner_discount_codes', 'section': 'admin_main', 'text': 'کدهای تخفیف', 'icon': '🎟', 'tone': 'blue'},
     {'id': 'owner_discount_create', 'section': 'admin_main', 'text': 'ساخت کد تخفیف', 'icon': '➕', 'tone': 'green'},
@@ -264,7 +264,7 @@ BUTTONS = [
     {'id': 'owner_redeem_codes', 'section': 'admin_main', 'text': 'کدهای ردیم اشتراک', 'icon': '🎁', 'tone': 'blue'},
     {'id': 'owner_redeem_create', 'section': 'admin_main', 'text': 'ساخت کد ردیم', 'icon': '➕', 'tone': 'green'},
     {'id': 'owner_resellers', 'section': 'admin_main', 'text': 'بازگشت به لیست نماینده\u200cها', 'icon': '🔙', 'tone': 'blue'},
-    {'id': 'owner_rollback_list', 'section': 'admin_main', 'text': 'لیست نسخه\u200cهای قابل rollback', 'icon': '↩️', 'tone': 'blue'},
+    {'id': 'owner_rollback_list', 'section': 'admin_main', 'text': 'لیست نسخه\u200cهای قابل بازگشت', 'icon': '↩️', 'tone': 'blue'},
     {'id': 'owner_self_backup', 'section': 'admin_main', 'text': 'بکاپِ ساعتیِ سلف\u200cها به گروه', 'icon': '🗂', 'tone': 'blue'},
     {'id': 'owner_self_backup_clear', 'section': 'admin_main', 'text': 'حذف گروه', 'icon': '⛔', 'tone': 'red'},
     {'id': 'owner_self_backup_set', 'section': 'admin_main', 'text': 'تنظیم گروه', 'icon': '✏️', 'tone': 'blue'},
@@ -273,7 +273,7 @@ BUTTONS = [
     {'id': 'owner_toggle_group_sub', 'section': 'admin_main', 'text': 'اشتراک دسته\u200cجمعی', 'icon': '👥', 'tone': 'blue'},
     {'id': 'owner_toggle_trial', 'section': 'admin_main', 'text': 'اعطایِ خودکار', 'icon': '', 'tone': 'blue'},
     {'id': 'owner_update', 'section': 'admin_main', 'text': 'آپدیت و ورژن', 'icon': '🔄', 'tone': 'green'},
-    {'id': 'owner_update_apply', 'section': 'admin_main', 'text': 'اعمال آپدیت از git', 'icon': '📥', 'tone': 'green'},
+    {'id': 'owner_update_apply', 'section': 'admin_main', 'text': 'اعمال آپدیت از گیت', 'icon': '📥', 'tone': 'green'},
     {'id': 'owner_update_check', 'section': 'admin_main', 'text': 'چک آپدیت', 'icon': '🔄', 'tone': 'blue'},
     {'id': 'owner_users', 'section': 'admin_main', 'text': 'لیست همه کاربران', 'icon': '📋', 'tone': 'blue'},
     {'id': 'premium_emoji_new', 'section': 'admin_main', 'text': 'کلید تازه', 'icon': '➕', 'tone': 'blue'},
@@ -287,7 +287,7 @@ BUTTONS = [
     {'id': 'confirm_replace:*', 'section': 'admin_accounts', 'text': 'تایید — حذف سلف قبلی و لاگین مجدد', 'icon': '✅', 'tone': 'blue'},
     {'id': 'conn:*', 'section': 'admin_accounts', 'text': 'اتصال و پروکسی', 'icon': '🌐', 'tone': 'blue'},
     {'id': 'del_confirm:*', 'section': 'admin_accounts', 'text': 'حذف کامل اکانت', 'icon': '', 'tone': 'red'},
-    {'id': 'disable:*', 'section': 'admin_accounts', 'text': 'توقف موقت SelfBot', 'icon': '', 'tone': 'plain'},
+    {'id': 'disable:*', 'section': 'admin_accounts', 'text': 'توقف موقت سلف‌بات', 'icon': '', 'tone': 'plain'},
     {'id': 'edit_name:*', 'section': 'admin_accounts', 'text': 'تغییر اسم', 'icon': '✏️', 'tone': 'blue'},
     {'id': 'enable:*', 'section': 'admin_accounts', 'text': 'فعال\u200cسازی اکانت', 'icon': '', 'tone': 'green'},
     {'id': 'font_menu:*', 'section': 'admin_accounts', 'text': 'تغییر فونت', 'icon': '🔤', 'tone': 'blue'},
@@ -295,18 +295,18 @@ BUTTONS = [
     {'id': 'proxy_off:*', 'section': 'admin_accounts', 'text': 'حذف پروکسی', 'icon': '🚫', 'tone': 'red'},
     {'id': 'proxy_skip_auth', 'section': 'admin_accounts', 'text': 'رد کن (بدون یوزرنیم/پسورد)', 'icon': '⏭', 'tone': 'blue'},
     {'id': 'proxy_start:*', 'section': 'admin_accounts', 'text': 'تنظیم پروکسی', 'icon': '🌐', 'tone': 'blue'},
-    {'id': 'proxy_type:http', 'section': 'admin_accounts', 'text': 'HTTP', 'icon': '', 'tone': 'blue'},
-    {'id': 'proxy_type:socks4', 'section': 'admin_accounts', 'text': 'SOCKS4', 'icon': '', 'tone': 'blue'},
-    {'id': 'proxy_type:socks5', 'section': 'admin_accounts', 'text': 'SOCKS5', 'icon': '', 'tone': 'blue'},
+    {'id': 'proxy_type:http', 'section': 'admin_accounts', 'text': 'پروکسی HTTP', 'icon': '', 'tone': 'blue'},
+    {'id': 'proxy_type:socks4', 'section': 'admin_accounts', 'text': 'پروکسی SOCKS4', 'icon': '', 'tone': 'blue'},
+    {'id': 'proxy_type:socks5', 'section': 'admin_accounts', 'text': 'پروکسی SOCKS5', 'icon': '', 'tone': 'blue'},
     {'id': 'send_msg:*', 'section': 'admin_accounts', 'text': 'ارسال پیام', 'icon': '📨', 'tone': 'blue'},
-    {'id': 'send_target_me', 'section': 'admin_accounts', 'text': 'Saved Messages خودش', 'icon': '📥', 'tone': 'blue'},
+    {'id': 'send_target_me', 'section': 'admin_accounts', 'text': 'پیام‌های ذخیره‌شده خودش', 'icon': '📥', 'tone': 'blue'},
     {'id': 'sessions:*', 'section': 'admin_accounts', 'text': 'انصراف', 'icon': '', 'tone': 'plain'},
     {'id': 'sesspage:*:*', 'section': 'admin_accounts', 'text': 'صفحه\u200cی قبل', 'icon': '◀️', 'tone': 'plain'},
     {'id': 'status:*', 'section': 'admin_accounts', 'text': 'دیدن وضعیت کامل', 'icon': '📊', 'tone': 'blue'},
     {'id': 'tfa:*', 'section': 'admin_accounts', 'text': 'رمز دو مرحله\u200cای', 'icon': '🔐', 'tone': 'blue'},
     {'id': 'tfacancel:*', 'section': 'admin_accounts', 'text': 'لغو بازنشانی', 'icon': '', 'tone': 'plain'},
     {'id': 'tfachange:*', 'section': 'admin_accounts', 'text': 'تغییر رمز', 'icon': '🔑', 'tone': 'blue'},
-    {'id': 'tfaemail:', 'section': 'admin_accounts', 'text': 'tfachange:', 'icon': '', 'tone': 'blue'},
+    {'id': 'tfaemail:', 'section': 'admin_accounts', 'text': 'تغییر ایمیل', 'icon': '', 'tone': 'blue'},
     {'id': 'tfaemail:*', 'section': 'admin_accounts', 'text': 'تغییر ایمیل', 'icon': '📧', 'tone': 'blue'},
     {'id': 'tfaremove:*', 'section': 'admin_accounts', 'text': 'حذف رمز', 'icon': '🗑', 'tone': 'red'},
     {'id': 'wiz_resend_code', 'section': 'admin_accounts', 'text': 'ارسال مجدد کد', 'icon': '📤', 'tone': 'blue'},
@@ -318,8 +318,8 @@ BUTTONS = [
     {'id': 'reseller_reject:*', 'section': 'reseller', 'text': 'رد', 'icon': '❌', 'tone': 'red'},
     {'id': 'reseller_subs', 'section': 'reseller', 'text': 'وضعیت اشتراک\u200cها', 'icon': '⏳', 'tone': 'blue'},
     {'id': 'reseller_user_search_start', 'section': 'reseller', 'text': 'جستجو در مشتریانم', 'icon': '🔍', 'tone': 'blue'},
-    {'id': 'reporter:cat:fake', 'section': 'reporter', 'text': 'جعلی (Fake)', 'icon': '🃏', 'tone': 'blue'},
-    {'id': 'reporter:cat:scam', 'section': 'reporter', 'text': 'کلاهبرداری (Scam)', 'icon': '🎭', 'tone': 'blue'},
+    {'id': 'reporter:cat:fake', 'section': 'reporter', 'text': 'جعلی', 'icon': '🃏', 'tone': 'blue'},
+    {'id': 'reporter:cat:scam', 'section': 'reporter', 'text': 'کلاهبرداری', 'icon': '🎭', 'tone': 'blue'},
     {'id': 'reporter:history', 'section': 'reporter', 'text': 'تاریخچه گزارش\u200cها', 'icon': '📜', 'tone': 'blue'},
     {'id': 'reporter:new', 'section': 'reporter', 'text': 'گزارش جدید', 'icon': '🎯', 'tone': 'green'},
     {'id': 'reporter:owner', 'section': 'reporter', 'text': 'تنظیمات ریپورتر (مالک)', 'icon': '⚙️', 'tone': 'blue'},
@@ -369,7 +369,7 @@ BUTTONS = [
     {'id': 'dedicated_health:*', 'section': 'main_pages', 'text': 'بررسی سلامت', 'icon': '🔍', 'tone': 'blue'},
     {'id': 'dedicated_manage:*', 'section': 'main_pages', 'text': 'برگشت به ربات', 'icon': '↩️', 'tone': 'plain'},
     {'id': 'dedicated_pay:crypto', 'section': 'main_pages', 'text': 'پرداخت با تتر', 'icon': '💵', 'tone': 'green'},
-    {'id': 'dedicated_revoke:*', 'section': 'main_pages', 'text': 'لغو دسترسی (revoke)', 'icon': '', 'tone': 'red'},
+    {'id': 'dedicated_revoke:*', 'section': 'main_pages', 'text': 'لغو دسترسی', 'icon': '', 'tone': 'red'},
     {'id': 'dedicated_toggle:*', 'section': 'main_pages', 'text': 'راه\u200cاندازی مجدد (پروسه خاموش است)', 'icon': '🔄', 'tone': 'green'},
     {'id': 'group_discount_set', 'section': 'main_pages', 'text': 'درصد تخفیف دسته\u200cجمعی', 'icon': '👥', 'tone': 'blue'},
     {'id': 'lic_filter:account', 'section': 'main_pages', 'text': 'اشتراک', 'icon': '👤', 'tone': 'green'},
@@ -391,7 +391,7 @@ BUTTONS = [
     {'id': 'users_section_direct', 'section': 'main_pages', 'text': 'اشتراک\u200cهای مستقیم (ربات اصلی)', 'icon': '👤', 'tone': 'blue'},
     {'id': 'users_section_resellers', 'section': 'main_pages', 'text': 'نمایندگان و زیرمجموعه', 'icon': '🤝', 'tone': 'blue'},
     {'id': 'hclose', 'section': 'nav', 'text': 'بستن پنل', 'icon': '', 'tone': 'red'},
-    {'id': 'hl:*', 'section': 'nav', 'text': 'English / فارسی', 'icon': '🌐', 'tone': 'blue'},
+    {'id': 'hl:*', 'section': 'nav', 'text': 'تغییر زبان (فارسی / انگلیسی)', 'icon': '🌐', 'tone': 'blue'},
     {'id': 'hpage:*', 'section': 'nav', 'text': 'قبلی', 'icon': '⬅️', 'tone': 'blue'},
     {'id': 'hpage_next:*', 'section': 'nav', 'text': 'بعدی ➡️', 'icon': '', 'tone': 'blue'},
     {'id': 'nav:back', 'section': 'nav', 'text': 'بازگشت', 'icon': '⬅️', 'tone': 'blue'},
@@ -461,15 +461,76 @@ BUTTONS = [
     {'id': 'users_list:expired:0', 'section': 'admin_main', 'text': 'کاربران منقضی', 'icon': '🔴', 'tone': 'red', 'dynamic': True},
     {'id': 'hb:*:*', 'section': 'helper_home', 'text': 'بخش پنل', 'icon': '🎛', 'tone': 'blue', 'dynamic': True},
     {'id': 'htoolspage:*', 'section': 'nav', 'text': 'صفحه ابزارها', 'icon': '📄', 'tone': 'blue', 'dynamic': True},
+    {'id': 'wallet_buy:*', 'section': 'main_menu', 'text': 'خرید با کیف پول', 'icon': '👛', 'tone': 'green', 'dynamic': True},
+    {'id': 'wallet_buy_agency', 'section': 'main_menu', 'text': 'خرید نمایندگی با کیف پول', 'icon': '🤝', 'tone': 'green', 'dynamic': True},
+    {'id': 'hf:ci', 'section': 'helper_tools', 'text': 'آیدی عددی گروه/کانال', 'icon': '🪪', 'tone': 'blue'},
+    {'id': 'hf:ci:add', 'section': 'helper_tools', 'text': 'گرفتن آیدی عددی', 'icon': '🪪', 'tone': 'green'},
 ]
 
 BY_ID = {b["id"]: b for b in BUTTONS}
 TONES = ("plain", "blue", "green", "red")
 
 
+SECTION_TITLES = {s["id"]: s["title"] for s in SECTIONS}
+
+
+def section_title(section_id):
+    """عنوان فارسی بخش دکمه (برای ویرایشگرها)."""
+    return SECTION_TITLES.get(str(section_id or ""), "بقیه دکمه‌ها")
+
+
+def is_known_button(button_id):
+    """آیا این شناسه دکمه ثبت‌شده رجیستری است؟ (الگوهای * هم معتبرند)"""
+    return str(button_id or "") in BY_ID
+
+
+def persian_label(button_id, default="دکمه"):
+    """برچسب فارسی یک دکمه؛ شناسه انگلیسی هرگز به‌جای اسم نشان داده نمی‌شود."""
+    btn = BY_ID.get(str(button_id or ""))
+    if btn and str(btn.get("text") or "").strip():
+        return str(btn["text"]).strip()
+    return default
+
+
+def list_buttons_for_editor(premium_icons=None):
+    """همه دکمه‌ها برای ویرایشگر ادمین: اسم فارسی + بخش فارسی + شناسه.
+
+    premium_icons: نگاشت اختیاری {button_id: custom_emoji_id} تا هر
+    ردیف شناسه ایموجی پرمیوم فعلی خودش را هم داشته باشد. خروجی کپی
+    است و BUTTONS اصلی را دست نمی‌زند؛ ترتیب همان ترتیب رجیستری است.
+    """
+    icons = premium_icons if isinstance(premium_icons, dict) else {}
+    out = []
+    for btn in BUTTONS:
+        cid = icons.get(btn["id"])
+        out.append({
+            "id": btn["id"],
+            "label": persian_label(btn["id"]),
+            "text": persian_label(btn["id"]),
+            "section": btn.get("section") or "",
+            "section_title": section_title(btn.get("section")),
+            "icon": btn.get("icon") or "",
+            "tone": btn.get("tone") or "blue",
+            "dynamic": bool(btn.get("dynamic")),
+            "custom_emoji_id": str(cid) if cid not in (None, "") else None,
+            "premium_emoji_id": str(cid) if cid not in (None, "") else None,
+        })
+    return out
+
+
 def registry_payload():
-    """خروجی آماده ویرایشگر مینی‌اپ (فقط ادمین از API می‌گیرد)."""
-    return {"sections": SECTIONS, "buttons": BUTTONS, "icons": ICONS}
+    """خروجی آماده ویرایشگر مینی‌اپ (فقط ادمین از API می‌گیرد).
+
+    هر دکمه علاوه بر فیلدهای قبلی، label و section_title فارسی دارد
+    تا هیچ ویرایشگری مجبور نشود شناسه انگلیسی را به ادمین نشان دهد.
+    """
+    buttons = []
+    for btn in BUTTONS:
+        item = dict(btn)
+        item["label"] = persian_label(btn["id"])
+        item["section_title"] = section_title(btn.get("section"))
+        buttons.append(item)
+    return {"sections": SECTIONS, "buttons": buttons, "icons": ICONS}
 
 
 def _route_candidates(route):
