@@ -698,13 +698,6 @@ class SelfBot:
 
         api_id = self.cfg.get("api_id", 0)
         api_hash = self.cfg.get("api_hash", "")
-        if self.cfg.get("type") != "bot":
-            from cianet.api_credentials import mode_credentials
-            _mc = mode_credentials(
-                self.cfg.get("api_mode") or "unofficial",
-                (api_id, api_hash))
-            if _mc:
-                api_id, api_hash = _mc
 
         # پروکسی کاملاً اختیاری است — فقط اگر کاربر در config.json برای این
         # اکانت یک کلید "proxy" گذاشته باشد فعال می‌شود.

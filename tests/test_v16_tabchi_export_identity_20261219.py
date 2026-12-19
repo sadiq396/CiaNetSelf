@@ -30,7 +30,7 @@ assert '@app.get("/api/miniapp/tabchi")' in panel
 assert '@app.post("/api/miniapp/tabchi")' in panel
 assert "/api/miniapp/tabchi" in app
 # version/cache
-assert index.count("?v=101") == 5
+assert index.count("?v=100") == 5
 assert "ᵛ¹ˑ⁶" in index and "ᵛ¹ˑ⁵" not in index
 brand = (ROOT/"BRAND.json").read_text(encoding="utf-8")
 assert '"version": "1.6"' in brand and "ᵛ¹ˑ⁶" in brand

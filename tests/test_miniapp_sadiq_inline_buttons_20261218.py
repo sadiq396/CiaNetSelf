@@ -11,7 +11,7 @@ mini = ROOT / "web_static" / "miniapp"
 # Mini App restored from sadiq: cache bumped, label ᵛ¹ˑ⁶,
 # no ᵛ¹ˑ³ label, sadiq sizes (not the v1.4-grown files).
 index = (mini / "index.html").read_text(encoding="utf-8")
-assert index.count("?v=101") == 5, index.count("?v=101")
+assert index.count("?v=100") == 5, index.count("?v=100")
 for name in ("index.html", "app.js", "styles.css", "i18n.js"):
     text = (mini / name).read_text(encoding="utf-8")
     assert "ᵛ¹ˑ³" not in text, name

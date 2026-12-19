@@ -142,7 +142,6 @@ def activation_entry(api_id, api_hash, phone, tg_user_id, owner_user_id,
         "user_id": tg_user_id,
         "tg_user_id": tg_user_id,
         "provision_source": provision_source,
-        "api_mode": "unofficial",
         "activated_at": int(time.time()),
     }
     if owner_user_id is not None:

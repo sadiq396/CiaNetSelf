@@ -3413,7 +3413,7 @@ class AdminBot:
 
         cfg = self.sb.load_config()
         try:
-            api_id, api_hash = _first_account_creds(cfg, mode="unofficial")
+            api_id, api_hash = _first_account_creds(cfg)
         except RuntimeError as e:
             # config خالی/خراب یا بدون اکانتِ معتبر — ویزارد با پیام واضح
             # بسته می‌شود (نه کرشِ StopIteration/KeyError).
@@ -4409,12 +4409,8 @@ class AdminBot:
         if not cfg:
             # v2.15.1: config خالیه — ولی اگه env vars داریم (API_ID/API_HASH)
             # می‌تونیم اکانت جدید رو با اونا بسازیم. این deadlock رو شکسته.
-            env_api_id = (os.environ.get("API_ID_UNOFFICIAL", "").strip()
-                          or os.environ.get("CIANET_API_ID", "").strip()
-                          or os.environ.get("API_ID", "").strip())
-            env_api_hash = (os.environ.get("API_HASH_UNOFFICIAL", "").strip()
-                            or os.environ.get("CIANET_API_HASH", "").strip()
-                            or os.environ.get("API_HASH", "").strip())
+            env_api_id = os.environ.get("CIANET_API_ID", "").strip() or os.environ.get("API_ID", "").strip()
+            env_api_hash = os.environ.get("CIANET_API_HASH", "").strip() or os.environ.get("API_HASH", "").strip()
             if env_api_id and env_api_hash:
                 # اکانت جدید رو با env creds بساز
                 try:
@@ -4437,7 +4433,7 @@ class AdminBot:
                 return
         else:
             try:
-                api_id, api_hash = _first_account_creds(cfg, mode="unofficial")
+                api_id, api_hash = _first_account_creds(cfg)
             except RuntimeError as e:
                 await event.respond(
                     f"❌ {e}",

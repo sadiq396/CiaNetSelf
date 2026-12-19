@@ -5432,7 +5432,7 @@ async def _miniapp_finish_login(uid: int, pend: dict) -> dict:
         raise HTTPException(
             503, "فایل تنظیمات سرور خراب است — با پشتیبانی تماس بگیر")
     try:
-        api_id, api_hash = m._first_account_creds(cfg, mode="unofficial")
+        api_id, api_hash = m._first_account_creds(cfg)
     except Exception:
         _miniapp_remove_session_files(tag)
         raise HTTPException(
@@ -5583,7 +5583,7 @@ async def _miniapp_self_login_phone_locked(req, ctx, uid):
                 break
             await asyncio.sleep(0.5)
     try:
-        api_id, api_hash = m._first_account_creds(m.load_config(), mode="unofficial")
+        api_id, api_hash = m._first_account_creds(m.load_config())
     except Exception:
         raise HTTPException(
             503, "api_id/api_hash پایه در دسترس نیست — با پشتیبانی تماس بگیر")
