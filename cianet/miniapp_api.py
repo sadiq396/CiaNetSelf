@@ -1411,6 +1411,13 @@ def enqueue_cleanup_request(db_path, user_id, action, scan_id=None):
             if scan is None or not _cleanup_preview(scan):
                 raise ValueError(
                     "اسکن معتبری پیدا نشد؛ دوباره اسکن کن و تایید کن")
+        dup = conn.execute(
+            "SELECT * FROM deleted_cleanup_requests WHERE user_id = ?"
+            " AND action = ? AND status IN ('pending','running')"
+            " ORDER BY id DESC LIMIT 1",
+            (int(user_id), action)).fetchone()
+        if dup is not None:
+            return _cleanup_row(dup)
         cur = conn.execute(
             "INSERT INTO deleted_cleanup_requests (user_id, action,"
             " scan_id, status, created_at, updated_at)"
@@ -1655,6 +1662,14 @@ def enqueue_inactive_request(db_path, user_id, kind, action,
                 if not selected_preview:
                     raise ValueError(
                         "موارد انتخاب‌شده در این اسکن نیست؛ دوباره اسکن کن")
+        dup = conn.execute(
+            "SELECT * FROM inactive_cleanup_requests WHERE user_id = ?"
+            " AND kind = ? AND action = ?"
+            " AND status IN ('pending','running')"
+            " ORDER BY id DESC LIMIT 1",
+            (int(user_id), kind, action)).fetchone()
+        if dup is not None:
+            return _inactive_row(dup)
         cur = conn.execute(
             "INSERT INTO inactive_cleanup_requests (user_id, kind,"
             " action, scan_id, days, status, preview, created_at,"

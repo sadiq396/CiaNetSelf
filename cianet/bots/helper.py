@@ -1312,7 +1312,7 @@ class HelperBot:
                 if it['status'] in ('pending', 'running'):
                     from cianet.progress_bar import progress_text as _pt
                     lines.append(_pt(
-                        f"⏳ در حال {what} {noun}‌های بی‌فعالیت…",
+                        f"⏳ در حال {what} حساب‌های حذف‌شده…",
                         it.get('progress_pct') or 0,
                         done=it.get('progress_done') or None,
                         total=it.get('progress_total') or None))
@@ -1374,6 +1374,13 @@ class HelperBot:
                 lines.append(
                     f"• {st.get(it['status'], it['status'])} — "
                     f"{what} · {n}")
+                if it['status'] in ('pending', 'running'):
+                    from cianet.progress_bar import progress_text as _pt
+                    lines.append(_pt(
+                        f"⏳ در حال {what} {noun}‌های بی‌فعالیت…",
+                        it.get('progress_pct') or 0,
+                        done=it.get('progress_done') or None,
+                        total=it.get('progress_total') or None))
                 if it.get("result"):
                     lines.append(f"  {it['result']}")
         # انتخاب بازه ۱ تا ۲۴ ماه (دکمه‌های کوچک، ردیف‌های ۶تایی)

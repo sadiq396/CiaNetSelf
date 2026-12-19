@@ -3424,9 +3424,10 @@ class AdminBot:
             self.wizards.pop(event.sender_id, None)
             return
         session_path = os.path.join(self.sb.SESSIONS_DIR, tag)
+        from cianet.client_identity import self_client_kwargs
         temp_client = TelegramClient(
             session_path, api_id, api_hash,
-            proxy=proxy_cfg,
+            proxy=proxy_cfg, **self_client_kwargs(),
         )
         # نوار پیشرفت زنده «در حال درخواست کد…» (هلپر مشترک ▰▱):
         # متحرک تا سقف 90٪ بالا می‌رود و فقط وقتی کد واقعاً ارسال شد

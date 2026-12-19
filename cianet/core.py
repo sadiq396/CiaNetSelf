@@ -13212,7 +13212,9 @@ async def add_account():
     else:
         phone = safe_input("Phone number (+989...): ")
         tag = safe_input("Tag (Enter=default): ").strip() or phone
-        cl = TelegramClient(f"{SESSIONS_DIR}/{tag}", api_id, api_hash)
+        from cianet.client_identity import self_client_kwargs
+        cl = TelegramClient(f"{SESSIONS_DIR}/{tag}", api_id, api_hash,
+                            **self_client_kwargs())
         try:
             await cl.start(phone=phone, code_callback=_code_callback, max_attempts=5)
         except RuntimeError as e:

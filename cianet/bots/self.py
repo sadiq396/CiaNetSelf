@@ -740,6 +740,9 @@ class SelfBot:
             # هسته‌ی کتابخانه می‌بلعد که کل event loop را بلاک می‌کند.
             flood_sleep_threshold=10,
             proxy=proxy_cfg,
+            **__import__("cianet.client_identity",
+                         fromlist=["self_client_kwargs"])
+            .self_client_kwargs(),
         )
         self._set_status("connecting")
 
@@ -4778,6 +4781,16 @@ class SelfBot:
 
 
     # ─── پاکسازی حساب‌های حذف‌شده (Deleted Account) ──────────────
+    @staticmethod
+    async def _flood_backoff(e, cap=120):
+        """FloodWait کوتاه صبر می‌شود؛ بلندتر از سقف = توقف امن.
+        True یعنی دوباره تلاش کن."""
+        sec = int(getattr(e, "seconds", 0) or 0)
+        if sec > cap:
+            return False
+        await asyncio.sleep(sec + 1)
+        return True
+
     async def _scan_deleted_accounts(self, progress=None):
         """دیالوگ‌ها و مخاطب‌های «حساب حذف‌شده» اکانت خود کاربر.
 
@@ -4806,22 +4819,35 @@ class SelfBot:
                         entity, "access_hash", None)
 
         _scanned = 0
-        async for dialog in self.client.iter_dialogs():
-            _scanned += 1
-            entity = getattr(dialog, "entity", None)
-            if entity is not None and type(entity).__name__ == "User":
-                _add(entity, "dialog")
-            if progress is not None and _scanned % 10 == 0:
-                try:
-                    await progress(_scanned, len(found))
-                except Exception:
-                    pass
+        for _attempt in (1, 2):
+            try:
+                async for dialog in self.client.iter_dialogs():
+                    _scanned += 1
+                    entity = getattr(dialog, "entity", None)
+                    if entity is not None and type(entity).__name__ == "User":
+                        _add(entity, "dialog")
+                    if progress is not None and _scanned % 10 == 0:
+                        try:
+                            await progress(_scanned, len(found))
+                        except Exception:
+                            pass
+                break
+            except errors.FloodWaitError as e:
+                if _attempt == 2 or not await self._flood_backoff(e):
+                    raise
         try:
             from telethon.tl.functions.contacts import (
                 GetContactsRequest)
-            res = await self.client(GetContactsRequest(hash=0))
+            try:
+                res = await self.client(GetContactsRequest(hash=0))
+            except errors.FloodWaitError as e:
+                if not await self._flood_backoff(e):
+                    raise
+                res = await self.client(GetContactsRequest(hash=0))
             for user in getattr(res, "users", []) or []:
                 _add(user, "contact")
+        except errors.FloodWaitError:
+            raise
         except Exception:
             pass
         return sorted(found.values(), key=lambda x: x["id"])
@@ -4842,7 +4868,7 @@ class SelfBot:
                         ok = True
                         break
                     except errors.FloodWaitError as e:
-                        await asyncio.sleep(min(int(e.seconds) + 1, 60))
+                        await self._flood_backoff(e)
                     except Exception:
                         break
             if kind in ("contact", "both") and item.get("access_hash"):
@@ -4976,6 +5002,11 @@ class SelfBot:
             result += "\n⚠️ حذف برگشت ندارد."
             await _finish(failed == 0, len(items), deleted, items,
                           result)
+        except errors.FloodWaitError as e:
+            await _finish(
+                False, 0, 0, [],
+                f"⏳ تلگرام موقت محدود کرد (FloodWait {int(e.seconds)} "
+                "ثانیه)؛ بعد از این مدت دوباره اسکن کن.")
         except Exception as e:
             await _finish(
                 False, 0, 0, [],
@@ -5184,55 +5215,63 @@ class SelfBot:
         now = _dt.now(timezone.utc)
         found = []
         _scanned = 0
-        async for dialog in self.client.iter_dialogs():
-            _scanned += 1
-            if progress is not None and _scanned % 10 == 0:
-                try:
-                    await progress(_scanned, len(found))
-                except Exception:
-                    pass
-            entity = getattr(dialog, "entity", None)
-            if entity is None:
-                continue
-            tname = type(entity).__name__
-            if tname == "Channel" and getattr(entity, "broadcast", False):
-                item_kind = "channel"
-            elif (tname == "Channel"
-                  and getattr(entity, "megagroup", False)) or tname == "Chat":
-                item_kind = "group"  # سوپرگروه یا گروه عادی
-            else:
-                continue
-            if kind in ("channel", "group") and item_kind != kind:
-                continue
-            if getattr(entity, "creator", False):
-                continue
-            last = None
-            msg = getattr(dialog, "message", None)
-            for cand in (getattr(msg, "date", None),
-                         getattr(dialog, "date", None),
-                         getattr(entity, "date", None)):
-                if cand is not None:
-                    last = cand
-                    break
-            if last is None:
-                continue
-            if last.tzinfo is None:
-                last = last.replace(tzinfo=timezone.utc)
-            idle = (now - last).days
-            if idle < int(days):
-                continue
-            _members = getattr(entity, "participants_count", None)
-            found.append({
-                "id": int(entity.id),
-                "name": getattr(entity, "title", None) or "بدون نام",
-                "username": getattr(entity, "username", None),
-                "kind": item_kind,
-                "last_activity": last.isoformat(),
-                "days_inactive": int(idle),
-                "members_count": (int(_members)
-                                  if _members is not None else None),
-                "access_hash": getattr(entity, "access_hash", None)})
-        return sorted(found, key=lambda x: -x["days_inactive"])
+        found_by_id = {}
+        for _attempt in (1, 2):
+            try:
+                async for dialog in self.client.iter_dialogs():
+                    _scanned += 1
+                    if progress is not None and _scanned % 10 == 0:
+                        try:
+                            await progress(_scanned, len(found))
+                        except Exception:
+                            pass
+                    entity = getattr(dialog, "entity", None)
+                    if entity is None:
+                        continue
+                    tname = type(entity).__name__
+                    if tname == "Channel" and getattr(entity, "broadcast", False):
+                        item_kind = "channel"
+                    elif (tname == "Channel"
+                          and getattr(entity, "megagroup", False)) or tname == "Chat":
+                        item_kind = "group"  # سوپرگروه یا گروه عادی
+                    else:
+                        continue
+                    if kind in ("channel", "group") and item_kind != kind:
+                        continue
+                    if getattr(entity, "creator", False):
+                        continue
+                    last = None
+                    msg = getattr(dialog, "message", None)
+                    for cand in (getattr(msg, "date", None),
+                                 getattr(dialog, "date", None),
+                                 getattr(entity, "date", None)):
+                        if cand is not None:
+                            last = cand
+                            break
+                    if last is None:
+                        continue
+                    if last.tzinfo is None:
+                        last = last.replace(tzinfo=timezone.utc)
+                    idle = (now - last).days
+                    if idle < int(days):
+                        continue
+                    _members = getattr(entity, "participants_count", None)
+                    found_by_id[int(entity.id)] = {
+                        "id": int(entity.id),
+                        "name": getattr(entity, "title", None) or "بدون نام",
+                        "username": getattr(entity, "username", None),
+                        "kind": item_kind,
+                        "last_activity": last.isoformat(),
+                        "days_inactive": int(idle),
+                        "members_count": (int(_members)
+                                          if _members is not None else None),
+                        "access_hash": getattr(entity, "access_hash", None)}
+                break
+            except errors.FloodWaitError as e:
+                if _attempt == 2 or not await self._flood_backoff(e):
+                    raise
+        return sorted(found_by_id.values(),
+                      key=lambda x: -x["days_inactive"])
 
     async def _leave_inactive_chats(self, items, progress=None):
         """خروج از کانال/گروه‌های تاییدشده؛ (خارج‌شده, خطا)."""
@@ -5247,7 +5286,7 @@ class SelfBot:
                     ok = True
                     break
                 except errors.FloodWaitError as e:
-                    await asyncio.sleep(min(int(e.seconds) + 1, 60))
+                    await self._flood_backoff(e)
                 except Exception:
                     break
             if ok:
@@ -5385,6 +5424,11 @@ class SelfBot:
                            "دوباره اسکن و تایید کن.")
             result += "\n⚠️ خروج برگشت ندارد."
             await _finish(failed == 0, len(items), left, items, result)
+        except errors.FloodWaitError as e:
+            await _finish(
+                False, 0, 0, [],
+                f"⏳ تلگرام موقت محدود کرد (FloodWait {int(e.seconds)} "
+                "ثانیه)؛ بعد از این مدت دوباره اسکن کن.")
         except Exception as e:
             await _finish(
                 False, 0, 0, [],
