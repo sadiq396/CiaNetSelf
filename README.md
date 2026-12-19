@@ -152,6 +152,8 @@ sudo bash install.sh # روی VPS/EC2 — یا: docker compose up -d --build
 | متغیر | توضیح | نمونه |
 |---|---|---|
 | `API_ID` | شناسهٔ API تلگرام از my.telegram.org | `YOUR_API_ID` |
+| `API_ID_UNOFFICIAL` / `API_HASH_UNOFFICIAL` | api_id برنامه‌ی ادیت‌شده برای حالت غیررسمی (فقط در .env سرور) | — |
+| `API_ID_OFFICIAL` / `API_HASH_OFFICIAL` | api_id اصلی برای حالت رسمی (فقط در .env سرور) | — |
 | `API_HASH` | هش API تلگرام | `YOUR_API_HASH` |
 | `ADMIN_BOT_TOKEN` | توکن ربات اصلی | `YOUR_ADMIN_BOT_TOKEN` |
 | `HELPER_BOT_TOKEN` | توکن ربات پشتیبانی | `YOUR_HELPER_BOT_TOKEN` |

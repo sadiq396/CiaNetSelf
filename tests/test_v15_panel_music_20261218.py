@@ -23,7 +23,7 @@ for rel in ("cianet/welcome.py", "cianet/core.py",
     assert "ᵛ¹ˑ⁶" in text, rel
     assert "ᵛ¹ˑ⁴" not in text, rel
 index = (ROOT / "web_static/miniapp/index.html").read_text(encoding="utf-8")
-assert index.count("?v=100") == 5
+assert index.count("?v=101") == 5
 
 # --- Mini App music page + API wiring ---
 app_js = (ROOT / "web_static/miniapp/app.js").read_text(encoding="utf-8")

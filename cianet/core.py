@@ -11089,7 +11089,7 @@ async def _stop_process_by_pid(pid: int) -> bool:
     return True
 
 
-def _first_account_creds(cfg: dict):
+def _first_account_creds(cfg: dict, mode=None):
     """
     اعتبارنامه‌ی (api_id, api_hash) اولین اکانتِ *معتبر* در config — برای
     ساخت کلاینت‌های مشترک (سلف‌بات، ویزارد لاگین، پنل).
@@ -11107,6 +11107,11 @@ def _first_account_creds(cfg: dict):
     بشه، admin bot بالا نمیاد و کاربر هیچ‌وقت نمی‌تونه اولین اکانت رو
     اضافه کنه.
     """
+    if mode:
+        from cianet.api_credentials import env_credentials
+        _mode_creds = env_credentials(mode)
+        if _mode_creds:
+            return _mode_creds
     for acc in cfg.values():
         if (
             isinstance(acc, dict)
