@@ -1,4 +1,4 @@
-/* CiaNet Self Mini App ᵛ¹ˑ⁵ — دکمه تمام‌عرض «روشن / تاریک · فارسی / English»
+/* CiaNet Self Mini App ᵛ¹ˑ⁶ — دکمه تمام‌عرض «روشن / تاریک · فارسی / English»
    با قرص حالت فعلی؛ با زدن آن نوار باز می‌شود. زبان در دیتابیس مشترک
    ربات/مینی‌اپ ذخیره می‌شود (تغییر در یکی در دیگری دیده می‌شود) و
    localStorage فقط کش قبل از اولین نقاشی است. ترجمه روی متن‌های رابط
@@ -567,7 +567,7 @@
     'دلار، افغانی، تومان و کریپتو': 'USD, AFN, Toman & crypto',
     'کیف پول و خرید اشتراک': 'Wallet & buy subscription',
     'تنظیمات ساعت و زبان': 'Clock & language settings',
-    'CiaNet Self ᵛ¹ˑ⁵ — مینی‌اپ شیشه‌ای': 'CiaNet Self ᵛ¹ˑ⁵ — Glassy Mini App',
+    'CiaNet Self ᵛ¹ˑ⁶ — مینی‌اپ شیشه‌ای': 'CiaNet Self ᵛ¹ˑ⁶ — Glassy Mini App',
     'زبان': 'Language', 'شیشه‌ای': 'Glass', 'ظاهر': 'Appearance', 'تاریک': 'Dark', 'روشن': 'Light', 'فارسی': 'Persian',
     'روشن / تاریک · فارسی / English': 'Light / Dark · Persian / English',
     'تاریک · فارسی': 'Dark · Persian', 'روشن · فارسی': 'Light · Persian',

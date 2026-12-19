@@ -378,7 +378,7 @@ def build_panel_caption(name, user_id) -> str:
     from cianet.miniapp_api import plain_id
     return (
         f"{display_name} • {plain_id(user_id)}\n\n"
-        "پنل مدیریت CiaNet Self ᵛ¹ˑ⁵\n"
+        "پنل مدیریت CiaNet Self ᵛ¹ˑ⁶\n"
         "گزینه‌های زیر را انتخاب بکن"
     )
 
@@ -392,10 +392,10 @@ def build_panel_caption_html(name, user_id, lang="fa") -> str:
     from cianet.miniapp_api import plain_id
     uid = _html.escape(plain_id(user_id))
     if lang == "en":
-        body = ("CiaNet Self ᵛ¹ˑ⁵ management panel\n"
+        body = ("CiaNet Self ᵛ¹ˑ⁶ management panel\n"
                 "Choose an option below")
     else:
-        body = ("پنل مدیریت CiaNet Self ᵛ¹ˑ⁵\n"
+        body = ("پنل مدیریت CiaNet Self ᵛ¹ˑ⁶\n"
                 "گزینه‌های زیر را انتخاب بکن")
     return (f"<i>{display_name}</i> •\n{uid}\n\n"
             f"<blockquote><i>{body}</i></blockquote>")

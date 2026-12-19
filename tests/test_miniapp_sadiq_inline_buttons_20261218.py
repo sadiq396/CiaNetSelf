@@ -8,14 +8,14 @@ import pathlib, re
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 mini = ROOT / "web_static" / "miniapp"
 
-# Mini App restored from sadiq: cache bumped, label ᵛ¹ˑ⁵,
+# Mini App restored from sadiq: cache bumped, label ᵛ¹ˑ⁶,
 # no ᵛ¹ˑ³ label, sadiq sizes (not the v1.4-grown files).
 index = (mini / "index.html").read_text(encoding="utf-8")
-assert index.count("?v=99") == 5, index.count("?v=99")
+assert index.count("?v=100") == 5, index.count("?v=100")
 for name in ("index.html", "app.js", "styles.css", "i18n.js"):
     text = (mini / name).read_text(encoding="utf-8")
     assert "ᵛ¹ˑ³" not in text, name
-assert (mini / "app.js").stat().st_size < 410_000  # sadiq + music page (ᵛ¹ˑ⁵)
+assert (mini / "app.js").stat().st_size < 410_000  # sadiq + music page (ᵛ¹ˑ⁶)
 assert (mini / "styles.css").stat().st_size < 135_000
 
 helper = (ROOT / "cianet/bots/helper.py").read_text(encoding="utf-8")

@@ -376,7 +376,7 @@ class HelperBot:
         ارسالی/ویرایشی خودکار مهر مالک بگیرد؛ یعنی همه‌ی صفحه‌ها و
         ابزارها و بستن پنل، بدون جا افتادن هیچ call siteای.
 
-        ᵛ¹ˑ⁵ (زنده 2026-12-18): ویرایش پیام عکس‌دار پنل عکس را پاک
+        ᵛ¹ˑ⁶ (زنده 2026-12-18): ویرایش پیام عکس‌دار پنل عکس را پاک
         می‌کرد و صفحه‌های بلند ابزارها با «خطا در پردازش این دکمه»
         می‌مردند (سقف کپشن ۱۰۲۴). حالا edit روی پیام عکس‌دار همان
         عکس را دوباره می‌نشاند (file=media) تا عکس بماند؛ متن بلندتر
@@ -1015,13 +1015,15 @@ class HelperBot:
             text = titles[key] + "\n\n" + body
             rows = []
             if key == "wheel":
-                # ᵛ¹ˑ⁵: جایزه چرخ ۱ تا ۳۰ روز اشتراک است (۳۰ روز خیلی نادر).
+                # ᵛ¹ˑ⁶: جایزه چرخ ۱ تا ۳۰ روز اشتراک است (۳۰ روز خیلی نادر).
                 text = (titles[key] + "\n\n"
                         "روزی یک بار بچرخان و ۱ تا ۳۰ روز اشتراک ببر؛ "
                         "اشتراکت همان لحظه تمدید می‌شود.\n\n" + body)
                 rows.append([UI.go("🎡 چرخاندن چرخ شانس", "hpact:wheel")])
             rows.append(HelperBot._feature_back_row(key))
             return text, rows
+        if key == "tabchi":
+            return HelperBot.tabchi_page(user_id)
         title, desc, cmd, prompt = HelperBot._FEATURE_PAGES.get(
             key, ("🧰 **ابزارها**", None, ".راهنما", None))
         lines = [title, ""]
@@ -1067,7 +1069,7 @@ class HelperBot:
         own = HelperBot._own_buttons(
             buttons, getattr(event, "sender_id", None))
         text = fal_text_html(fal)
-        # ᵛ¹ˑ⁵: عکس پنل هرگز پاک نمی‌شود (خواسته‌ی زنده‌ی کاربر)؛
+        # ᵛ¹ˑ⁶: عکس پنل هرگز پاک نمی‌شود (خواسته‌ی زنده‌ی کاربر)؛
         # فال روی همان پیام ویرایش می‌شود و اگر متن از سقف کپشن رد
         # شود، _stamp_event کپشن کوتاه + متن کامل در پیام بعدی می‌دهد.
         return await event.edit(text, buttons=own, parse_mode="html")
@@ -1442,6 +1444,54 @@ class HelperBot:
                          + (f" — `{cmd}`" if cmd else ""))
             rows.append([UI.toggle(f"{label}: {'روشن' if on else 'خاموش'}",
                                    on, f"hf:sf:tgl:{key}")])
+        rows.extend(HelperBot.back_buttons("fa"))
+        return "\n".join(lines), rows
+
+    @staticmethod
+    def tabchi_page(user_id):
+        """تبچی پنل: روشن/خاموش + فاصله، همان bot_states دستور/مینی‌اپ."""
+        from cianet import core as _core
+        import time as _t
+        tag = HelperBot._self_feature_tag(user_id)
+        st = {}
+        if tag:
+            try:
+                st = _core.get_all_state(tag) or {}
+            except Exception:
+                st = {}
+        running = bool(st.get("tabchi_running"))
+        interval = st.get("tabchi_interval") or 5
+        has = bool(st.get("tabchi_chat") and (
+            st.get("tabchi_text") or st.get("tabchi_media")))
+        lines = ["🔁 **تبچی**\n",
+                 f"وضعیت: **{'🟢 روشن' if running else '⚪ خاموش'}**",
+                 f"⏱ فاصله: هر **{interval}** دقیقه",
+                 f"📨 ارسال‌شده: {int(st.get('tabchi_sent_count') or 0)} بار"]
+        if has:
+            lines.append(f"📍 چت: `{st.get('tabchi_chat')}`")
+            lines.append("📝 پیام: " + str(
+                st.get("tabchi_text") or "(رسانه)")[:80])
+            if running and st.get("tabchi_next_run_at"):
+                mins = max(0, int((float(st["tabchi_next_run_at"])
+                                   - _t.time()) // 60))
+                lines.append(f"⏭ ارسال بعدی: حدود {mins} دقیقه دیگر")
+        else:
+            lines.append("\nهنوز پیامی انتخاب نشده است:\n"
+                         "۱. روی پیام موردنظر ریپلای بزن\n"
+                         "۲. بنویس: `.انتخاب تبچی 10`\n"
+                         "اولین ارسال همان لحظه انجام می‌شود.")
+        lines.append("\nدستور: `.تبچی روشن` · `.تبچی وضعیت` · "
+                     "`.تبچی خاموش` — در مینی‌اپ هم همین صفحه هست.")
+        rows = [[UI.toggle(
+            f"تبچی: {'روشن' if running else 'خاموش'}", running,
+            "htabchi:tgl")]]
+        rows.append([UI.go(f"{'● ' if interval == m else ''}{m} دقیقه",
+                           f"htabchi:int:{m}")
+                     for m in (5, 10, 15)])
+        rows.append([UI.go(f"{'● ' if interval == m else ''}{m} دقیقه",
+                           f"htabchi:int:{m}")
+                     for m in (30, 60, 120)])
+        rows.append([UI.go("🔄 به‌روزرسانی وضعیت", "hp:tabchi")])
         rows.extend(HelperBot.back_buttons("fa"))
         return "\n".join(lines), rows
 
@@ -3124,6 +3174,40 @@ class HelperBot:
                     _txt, _btns = self.calc_press(
                         event.sender_id, data.split(":", 1)[1])
                     await self._qedit(event, _txt, _btns)
+                elif data.startswith("htabchi:"):
+                    from cianet import core as _core
+                    import time as _t
+                    _tag = self._self_feature_tag(event.sender_id)
+                    _st = (_core.get_all_state(_tag) or {}
+                           if _tag else {})
+                    _has = bool(_st.get("tabchi_chat") and (
+                        _st.get("tabchi_text")
+                        or _st.get("tabchi_media")))
+                    if data == "htabchi:tgl":
+                        if not _has and not _st.get("tabchi_running"):
+                            await event.answer(
+                                "اول روی پیام ریپلای بزن و "
+                                "«‎.انتخاب تبچی 10» را بفرست.",
+                                alert=True)
+                        elif _tag:
+                            _on = not bool(_st.get("tabchi_running"))
+                            _core.set_state(_tag, "tabchi_running", _on)
+                            if _on:
+                                _core.set_state(
+                                    _tag, "tabchi_next_run_at",
+                                    _t.time())
+                    elif data.startswith("htabchi:int:"):
+                        _m = data.rsplit(":", 1)[1]
+                        if _tag and _m.isdigit():
+                            _m = max(5, min(1440, int(_m)))
+                            _core.set_state(
+                                _tag, "tabchi_interval", _m)
+                            if _st.get("tabchi_running"):
+                                _core.set_state(
+                                    _tag, "tabchi_next_run_at",
+                                    _t.time() + _m * 60)
+                    _txt, _btns = self.tabchi_page(event.sender_id)
+                    await self._qedit(event, _txt, _btns)
                 elif data.startswith("hp:"):
                     _txt, _btns = self.feature_page(
                         event.sender_id, data.split(":", 1)[1])
@@ -3139,7 +3223,7 @@ class HelperBot:
                         _prompt or "مقدار را بفرست:",
                         buttons=self.back_buttons("fa"))
                 elif data == "hpact:wheel":
-                    # ᵛ¹ˑ⁵: جایزه چرخ روز اشتراک است (منطق مشترک core).
+                    # ᵛ¹ˑ⁶: جایزه چرخ روز اشتراک است (منطق مشترک core).
                     from cianet.core import spin_wheel_subscription as _spin
                     _res = _spin(event.sender_id, db_path=DB_PATH)
                     _out = (_res.get("message") or _res.get("prize") or "")
@@ -3244,6 +3328,9 @@ class HelperBot:
                         # باز می‌شود و هر بخش جدا دیده می‌شود.
                         await event.edit(self.help_index_text(lang),
                                          buttons=self.help_index_buttons(lang))
+                    elif key == "tabchi":
+                        _txt, _btns = self.tabchi_page(event.sender_id)
+                        await self._qedit(event, _txt, _btns)
                     elif key == "time":
                         # «تایم» → متن راهنما + دکمه‌ی ساعت زنده
                         entry = topics.get(key)

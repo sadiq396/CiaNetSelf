@@ -2,7 +2,7 @@
 web_panel.py — CiaNet Self Mini App Backend (FastAPI)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-بک‌اند مینی‌اپ CiaNet Self ᵛ¹ˑ⁵: فقط APIهای /api/miniapp/* (ورود با
+بک‌اند مینی‌اپ CiaNet Self ᵛ¹ˑ⁶: فقط APIهای /api/miniapp/* (ورود با
 هویت تلگرام، بدون رمز) و /api/health. مدیریت کامل داخل مینی‌اپ
 (بخش ادمین) و ربات ادمین است. ریشه‌ی دامنه و مسیرهای قدیمی به
 /miniapp/ ریدایرکت می‌شوند.
@@ -2370,7 +2370,7 @@ async def miniapp_music_list(request: Request):
 @app.post("/api/miniapp/music")
 async def miniapp_music_enqueue(req: MiniappMusicRequest,
                                 request: Request):
-    """جستجو موزیک / پیشنهاد آهنگ داخل مینی‌اپ (ᵛ¹ˑ⁵): همان بک‌اند
+    """جستجو موزیک / پیشنهاد آهنگ داخل مینی‌اپ (ᵛ¹ˑ⁶): همان بک‌اند
     دستورهای .جستجو آهنگ و .پیشنهاد آهنگ؛ سلف خود کاربر اجرا می‌کند،
     پیشرفت با MB همین‌جا دیده می‌شود و آهنگ به پیوی ربات کمکی می‌رود."""
     ctx = _miniapp_auth(request)
@@ -2597,6 +2597,71 @@ async def miniapp_self_features_set(req: MiniappSelfFeaturesRequest,
     except Exception:
         pass  # سرویس جدا: سلف ظرف چند ثانیه از bot_states همگام می‌شود
     return _self_features_payload(uid)
+
+
+class MiniappTabchiRequest(BaseModel):
+    enabled: Optional[bool] = None
+    interval: Optional[int] = None
+
+
+def _tabchi_payload(uid: int) -> dict:
+    m = _main()
+    tag, _acc = _miniapp_account_tag(uid)
+    st = {}
+    if tag:
+        try:
+            st = m.get_all_state(tag) or {}
+        except Exception:
+            st = {}
+    has = bool(st.get("tabchi_chat") and (
+        st.get("tabchi_text") or st.get("tabchi_media")))
+    return {"ok": True, "self_logged_in": bool(tag),
+            "enabled": bool(st.get("tabchi_running")),
+            "interval": int(st.get("tabchi_interval") or 5),
+            "has_message": has,
+            "chat_id": st.get("tabchi_chat"),
+            "preview": str(st.get("tabchi_text") or "")[:80],
+            "sent_count": int(st.get("tabchi_sent_count") or 0),
+            "next_run_at": st.get("tabchi_next_run_at")}
+
+
+@app.get("/api/miniapp/tabchi")
+async def miniapp_tabchi_get(request: Request):
+    ctx = _miniapp_auth(request)
+    return _tabchi_payload(int(ctx["user_id"]))
+
+
+@app.post("/api/miniapp/tabchi")
+async def miniapp_tabchi_set(req: MiniappTabchiRequest,
+                             request: Request):
+    import time as _time
+    ctx = _miniapp_auth(request)
+    uid = int(ctx["user_id"])
+    m = _main()
+    tag, _acc = _miniapp_account_tag(uid)
+    if not tag:
+        raise HTTPException(
+            503, "سلفی برای شما فعال نشده است")
+    st = m.get_all_state(tag) or {}
+    if req.interval is not None:
+        interval = int(req.interval)
+        if interval < 5 or interval > 1440:
+            raise HTTPException(
+                400, "فاصله تبچی باید بین 5 تا 1440 دقیقه باشد")
+        m.set_state(tag, "tabchi_interval", interval)
+        if st.get("tabchi_running"):
+            m.set_state(tag, "tabchi_next_run_at",
+                        _time.time() + interval * 60)
+    if req.enabled is not None:
+        if req.enabled and not (st.get("tabchi_chat") and (
+                st.get("tabchi_text") or st.get("tabchi_media"))):
+            raise HTTPException(
+                400, "اول روی پیام ریپلای بزن و «.انتخاب تبچی 10» "
+                     "را بفرست")
+        m.set_state(tag, "tabchi_running", bool(req.enabled))
+        if req.enabled:
+            m.set_state(tag, "tabchi_next_run_at", _time.time())
+    return _tabchi_payload(uid)
 
 
 class MiniappPresenceRequest(BaseModel):
@@ -3887,7 +3952,7 @@ async def miniapp_admin_update(request: Request):
         _install, _vdir, versions = _miniapp_rollback_candidates()
     except Exception:
         versions = []
-    return {"ok": True, "version": "CiaNet Self ᵛ¹ˑ⁵", "info": info,
+    return {"ok": True, "version": "CiaNet Self ᵛ¹ˑ⁶", "info": info,
             "repo": info.get("repo"), "branch": info.get("branch"),
             "update_available": info.get("update_available"),
             "error": info.get("error"),
@@ -4713,7 +4778,7 @@ async def miniapp_ticket_close(ticket_id: int, request: Request):
     return {"ok": True}
 
 
-# ─── عکس تیکت/همگانی + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ⁵) ─────────────
+# ─── عکس تیکت/همگانی + کد ردیم + زنگوله‌ی اعلان (ᵛ¹ˑ⁶) ─────────────
 _TICKET_PHOTO_MAX = 8 * 1024 * 1024
 
 

@@ -998,7 +998,7 @@ def finish_copy_request(db_path, request_id, ok, result=""):
              int(request_id)))
 
 
-# ─── Music queue (Mini App جستجو موزیک / پیشنهاد آهنگ, ᵛ¹ˑ⁵) ───
+# ─── Music queue (Mini App جستجو موزیک / پیشنهاد آهنگ, ᵛ¹ˑ⁶) ───
 # Same pattern as copy/delete queues: Mini App enqueues, the user's
 # own selfbot executes with the SAME backend as .جستجو آهنگ /
 # .پیشنهاد آهنگ (cianet.music: fast YouTube audio with real MB
@@ -3713,7 +3713,7 @@ def fetch_ip_info(ip=None):
                 "https://nominatim.openstreetmap.org/reverse?format=jsonv2"
                 f"&lat={info['lat']}&lon={info['lon']}&zoom=14"
                 "&accept-language=fa",
-                headers={"User-Agent": "CiaNetSelf/1.5 (miniapp ip-info)"})
+                headers={"User-Agent": "CiaNetSelf/1.6 (miniapp ip-info)"})
             with urllib.request.urlopen(_req, timeout=5) as _resp:
                 d = json.loads(_resp.read().decode("utf-8"))
             a = (d or {}).get("address") or {}

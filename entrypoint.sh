@@ -1,5 +1,5 @@
 #!/bin/sh
-# CiaNet Self ᵛ¹ˑ⁵ — single process: bots + embedded Mini App panel.
+# CiaNet Self ᵛ¹ˑ⁶ — single process: bots + embedded Mini App panel.
 # Render/Docker: panel binds 0.0.0.0:$PORT inside this same process
 # (core.py _headless_saas_mode). Do NOT also start a separate uvicorn:
 # two copies of the app OOM/restart-loop on a 512MB free instance, and

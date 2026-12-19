@@ -4,14 +4,14 @@
 
 # CiaNet Self
 
-### ᵛ¹ˑ⁵
+### ᵛ¹ˑ⁶
 
 **سلف‌بات تلگرام با مینی‌اپ شیشه‌ای، پنل ادمین کامل و ۷۳ قابلیت — همه‌چیز از مینی‌اپ، دکمه پنل و دستور نقطه‌دار**
 
 رابط فارسی و راست‌چین • طراحی مشکی شیشه‌ای • مدیریت متمرکز • آمار زنده
 
 <p>
-  <img src="https://img.shields.io/badge/VERSION-1.5-e91e63?style=for-the-badge" alt="Version 1.5" />
+  <img src="https://img.shields.io/badge/VERSION-1.6-e91e63?style=for-the-badge" alt="Version 1.6" />
   <img src="https://img.shields.io/badge/PYTHON-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/FASTAPI-PANEL-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/TELETHON-SELFBOT-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telethon" />
@@ -32,7 +32,7 @@
 
 ## معرفی پروژه
 
-**CiaNet Self ᵛ¹ˑ⁵** یک سلف‌بات تلگرام (SaaS) با **مینی‌اپ شیشه‌ای** است: کاربر عادی کنترل سلف خودش را می‌بیند و ادمین — فقط وقتی با آیدی خودش وارد شود — کنترل سلف + **پنل ادمین کامل** را دارد. ورود به مینی‌اپ و پنل ادمین **بدون رمز** و با هویت تلگرام (`initData`) است.
+**CiaNet Self ᵛ¹ˑ⁶** یک سلف‌بات تلگرام (SaaS) با **مینی‌اپ شیشه‌ای** است: کاربر عادی کنترل سلف خودش را می‌بیند و ادمین — فقط وقتی با آیدی خودش وارد شود — کنترل سلف + **پنل ادمین کامل** را دارد. ورود به مینی‌اپ و پنل ادمین **بدون رمز** و با هویت تلگرام (`initData`) است.
 
 هر قابلیت از **سه راه** کار می‌کند و هر سه روی یک وضعیت مشترک‌اند: **مینی‌اپ، دکمه پنل ربات و دستور نقطه‌دار** (مثل `.پنل`، `.تایم`، `.راهنما`). راهنمای داخل ربات و مینی‌اپ فقط دستورها (۵۷ دستور) را با مثال و جستجو دارد و با اضافه‌شدن قابلیت، خودکار به‌روز می‌شود.
 
@@ -184,6 +184,6 @@ sudo bash install.sh # روی VPS/EC2 — یا: docker compose up -d --build
 
 <div align="center">
 
-**CiaNet Self ᵛ¹ˑ⁵** — ساخته‌شده با Python · Telethon · FastAPI
+**CiaNet Self ᵛ¹ˑ⁶** — ساخته‌شده با Python · Telethon · FastAPI
 
 </div>

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Broadcast formats/photo + notifications read/delete + ticket photo.
 
-Contract (ᵛ¹ˑ⁵): admin broadcast {text, formats[], photo_base64} queued
+Contract (ᵛ¹ˑ⁶): admin broadcast {text, formats[], photo_base64} queued
 for the bot and visible immediately in Mini App notifications; per-item
 read state persisted; user can delete broadcast notifications; admin
 history delete (selected/all) removes it for everyone + photo file;
@@ -212,7 +212,7 @@ def test_entity_specs_utf16_emoji():
 def test_queue_list_delete_and_migration():
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="cianet-bc-db-"))
     db = str(tmp / "old.db")
-    with sqlite3.connect(db) as conn:  # pre-ᵛ¹ˑ⁵ schema, no new columns
+    with sqlite3.connect(db) as conn:  # pre-ᵛ¹ˑ⁶ schema, no new columns
         conn.execute(
             "CREATE TABLE crypto_notifications (id INTEGER PRIMARY KEY "
             "AUTOINCREMENT, invoice_id INTEGER, recipient_role TEXT, "

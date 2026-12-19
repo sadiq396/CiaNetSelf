@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ᵛ¹ˑ⁵ (2026-12-18 live): tool buttons errored + panel photo vanished
+"""ᵛ¹ˑ⁶ (2026-12-18 live): tool buttons errored + panel photo vanished
 on button press; version 1.5; music search/suggestion in Mini App.
 Inline (live-confirmed) and sadiq Mini App base must not break."""
 import asyncio
@@ -16,14 +16,14 @@ os.environ.setdefault("SELFBOT_DATA_DIR", tempfile.mkdtemp())
 
 # --- version label everywhere user-visible ---
 brand = (ROOT / "BRAND.json").read_text(encoding="utf-8")
-assert '"version": "1.5"' in brand and "ᵛ¹ˑ⁵" in brand
+assert '"version": "1.6"' in brand and "ᵛ¹ˑ⁶" in brand
 for rel in ("cianet/welcome.py", "cianet/core.py",
             "web_static/miniapp/index.html", "web_static/miniapp/app.js"):
     text = (ROOT / rel).read_text(encoding="utf-8")
-    assert "ᵛ¹ˑ⁵" in text, rel
+    assert "ᵛ¹ˑ⁶" in text, rel
     assert "ᵛ¹ˑ⁴" not in text, rel
 index = (ROOT / "web_static/miniapp/index.html").read_text(encoding="utf-8")
-assert index.count("?v=99") == 5
+assert index.count("?v=100") == 5
 
 # --- Mini App music page + API wiring ---
 app_js = (ROOT / "web_static/miniapp/app.js").read_text(encoding="utf-8")

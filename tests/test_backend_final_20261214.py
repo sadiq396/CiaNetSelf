@@ -202,8 +202,8 @@ def test_weather_reverse_geocode_and_clear_errors():
 def test_version_label_kept():
     import json
     brand = json.loads(_src("BRAND.json"))
-    assert brand["version"] == "1.5"
-    assert brand["display_version"] == "ᵛ¹ˑ⁵"
+    assert brand["version"] == "1.6"
+    assert brand["display_version"] == "ᵛ¹ˑ⁶"
 
 
 if __name__ == "__main__":

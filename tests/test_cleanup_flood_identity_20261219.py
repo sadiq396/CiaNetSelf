@@ -23,8 +23,7 @@ d = ma.enqueue_inactive_request(db, 111, "group", "scan", months=2)
 assert c["id"] == d["id"], "duplicate inactive scans stacked"
 
 kw = self_client_kwargs()
-assert kw["device_model"] and kw["system_version"]
-assert kw["app_version"] and kw["lang_code"] == "fa"
+assert kw == {}, "plain Telethon identity (owner wants warning)"
 for rel in ("cianet/bots/self.py", "cianet/bots/admin.py",
             "cianet/core.py"):
     assert "self_client_kwargs" in (ROOT / rel).read_text(

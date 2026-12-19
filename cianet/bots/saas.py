@@ -393,7 +393,7 @@ class SaaSBot:
         self._announce_pending: set = set()
         self._announce_text: dict = {}
         self._announce_ts: dict = {}
-        # پیام همگانی قالب‌دار/عکس‌دار (ᵛ¹ˑ⁵): عکس ذخیره‌شده زیر
+        # پیام همگانی قالب‌دار/عکس‌دار (ᵛ¹ˑ⁶): عکس ذخیره‌شده زیر
         # DATA_DIR/broadcast_photos + قالب‌های روشن پیش‌نمایش
         self._announce_photo: dict = {}
         self._announce_formats: dict = {}
@@ -1721,7 +1721,7 @@ class SaaSBot:
                  "کد لایسنس همان لحظه ساخته و در پیوی فرستاده می‌شود. "
                  "برای شارژ با پشتیبانی تماس بگیر.")
         buttons = []
-        # ᵛ¹ˑ⁵: خرید اشتراک/کد لایسنس/نمایندگی با موجودی کیف پول از پنل ربات.
+        # ᵛ¹ˑ⁶: خرید اشتراک/کد لایسنس/نمایندگی با موجودی کیف پول از پنل ربات.
         for _i, _it in enumerate(wallet_purchasable_items(uid)):
             if _it["kind"] == "agency":
                 buttons.append([UI.go(
@@ -5087,7 +5087,7 @@ class SaaSBot:
 
         if not update_source_configured:
             body = [
-                "🏷 نسخه نصب‌شده: `CiaNet Self ᵛ¹ˑ⁵`",
+                "🏷 نسخه نصب‌شده: `CiaNet Self ᵛ¹ˑ⁶`",
                 f"{UI.GREEN} انتشار فعلی از بسته ZIP انجام شده است.",
                 f"{UI.GRAY} منبع Git برای به‌روزرسانی خودکار تنظیم نشده؛ نسخه‌های بعدی باید با ZIP جدید نصب شوند.",
                 "",
@@ -6518,7 +6518,7 @@ class SaaSBot:
         if trow["status"] != "open":
             await event.respond("⏳ این تیکت بسته شده است.")
             return True
-        # پاسخ عکس‌دار ادمین با ریپلای هم ذخیره/ارسال می‌شود (ᵛ¹ˑ⁵)
+        # پاسخ عکس‌دار ادمین با ریپلای هم ذخیره/ارسال می‌شود (ᵛ¹ˑ⁶)
         photo = {}
         abs_path = None
         if has_photo:
@@ -6931,7 +6931,7 @@ class SaaSBot:
         )
 
 
-    # ─── کدهای ردیم اشتراک (ᵛ¹ˑ⁵) ────────────────────────────────
+    # ─── کدهای ردیم اشتراک (ᵛ¹ˑ⁶) ────────────────────────────────
     async def _owner_show_redeem_codes(self, event):
         """🎁 کدهای ردیم — لیست + ساخت + فعال/غیرفعال + ارسال از ربات."""
         if self._role(event.sender_id) not in (ROLE_OWNER, ROLE_ADMIN):
@@ -9041,7 +9041,7 @@ class SaaSBot:
         )
 
     async def _wallet_buy(self, event, item_key: str):
-        """ᵛ¹ˑ⁵: خرید مستقیم اشتراک/کد لایسنس/نمایندگی با موجودی کیف پول.
+        """ᵛ¹ˑ⁶: خرید مستقیم اشتراک/کد لایسنس/نمایندگی با موجودی کیف پول.
 
         کد لایسنس در متن نتیجه (message) با کد و موجودی جدید می‌آید و
         گزارش مبلغ/موجودی/دلیل هم زیرش اضافه می‌شود؛ نسخه‌ی پیوی هم
@@ -9058,7 +9058,7 @@ class SaaSBot:
                                            UI.nav_row()])
 
     async def _pay_order_from_wallet(self, event, oid: int):
-        """ᵛ¹ˑ⁵: پرداخت فاکتور از موجودی کیف پول (اتمیک).
+        """ᵛ¹ˑ⁶: پرداخت فاکتور از موجودی کیف پول (اتمیک).
 
         فاکتور نمایندگی/ربات اختصاصی از مسیر ساخت نمایندگی می‌رود تا
         نقش و کد نمایندگی همان لحظه ساخته و برای کاربر فرستاده شود."""
@@ -10634,7 +10634,7 @@ class SaaSBot:
         return await self._save_photo_event(event, "broadcast_photos")
 
     async def _handle_photo_wizard(self, event, wiz: dict) -> bool:
-        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵛ¹ˑ⁵)
+        # عکس تیکت کاربر / پاسخ عکس‌دار ادمین (ᵛ¹ˑ⁶)
         if wiz["state"] in (WIZ_TICKET_MSG, WIZ_OWNER_TICKET_REPLY):
             wiz["_ts"] = time.time()
             data = wiz["data"]

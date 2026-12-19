@@ -363,6 +363,8 @@ class SelfBot:
         self.tabchi_media = None
         self.tabchi_interval = 5
         self.tabchi_next_run_at = None
+        self.tabchi_sent_count = 0
+        self.tabchi_last_sent_at = None
 
         self.base_name = ""
         self.current_font = "bold"
@@ -1217,6 +1219,8 @@ class SelfBot:
         self.tabchi_media = state.get("tabchi_media", self.tabchi_media)
         self.tabchi_interval = state.get("tabchi_interval", self.tabchi_interval)
         tabchi_running = state.get("tabchi_running", False)
+        self.tabchi_sent_count = int(state.get("tabchi_sent_count") or 0)
+        self.tabchi_last_sent_at = state.get("tabchi_last_sent_at")
         raw_next_run = state.get("tabchi_next_run_at")
         try:
             self.tabchi_next_run_at = float(raw_next_run) if raw_next_run is not None else None
@@ -6545,8 +6549,8 @@ class SelfBot:
             entry["deleted"] = True
             entry["msg_id"] = mid
             deleted_entries.append(entry)
-            # entry از self._msg_cache عمداً حذف نمی‌شود تا _build_chat_html
-            # بتواند آن را با برچسب «حذف شده» نمایش دهد. مدیای آن بعداً
+            # entry از self._msg_cache عمداً حذف نمی‌شود تا لینک خروجی
+            # آن را با برچسب «حذف شده» نمایش دهد. مدیای آن بعداً
             # توسط trim کردن کش یا پاکسازی کامل از حافظه آزاد خواهد شد.
 
         if not deleted_entries:
@@ -6624,185 +6628,58 @@ class SelfBot:
         except Exception:
             pass
 
+        # ᵛ¹ˑ⁶: ضدحذف هرگز فایل HTML نمی‌فرستد؛ همان لینک کوتاه
+        # خروجی چت به پیوی ربات کمکی می‌رود (حذف‌شده‌ها با برچسب).
         try:
-            html_path = await self._build_chat_html(chat_id, sender_name, deleted_ids=set(deleted_ids))
-            if html_path:
-                sent_res = None
-                for _attempt in range(2):
-                    await self._wait_outbound_cooldown()
-                    try:
-                        sent_res = await self.client.send_file(
-                            "me", html_path,
-                            caption=f"🗑 صفحه‌ی چت با «{sender_name}» — پیام‌های حذف‌شده با رنگ مشخص شده‌اند"
-                        )
-                        break
-                    except errors.FloodWaitError as _fwe:
-                        _wait = (_fwe.seconds or 30) + 2
-                        self._flood_until = time.time() + _wait
-                        print(f"⏳ [tracker:{self.tag}] FloodWait {_wait}s در ارسال HTML ردیاب")
-                        await asyncio.sleep(_wait)
-                if sent_res is not None:
-                    try:
-                        os.remove(html_path)
-                    except OSError:
-                        pass
-                    for e in deleted_entries:
-                        cache_entry = self._msg_cache.get((chat_id, e["msg_id"]))
-                        if cache_entry is not None:
-                            # v2.19.4 (AUDIT-36 M10 — MEDIUM): قبلاً خودِ dict
-                            # به _forget_msg_bytes داده می‌شد → dict غیرقابلِ
-                            # hash → TypeError پنهان در except بیرونی → نه
-                            # شمارنده‌ی RAM کم می‌شد و نه media_bytes خالی می‌شد
-                            # (نشتِ تدریجیِ RAM تا ۸MB برای هر پیامِ حذف‌شده).
-                            # کلیدِ درست tuple (chat_id, msg_id) است.
-                            self._forget_msg_bytes((chat_id, e["msg_id"]))
-                            cache_entry["media_bytes"] = None
-                else:
-                    print(f"⚠️ [{self.tag}] ارسال فایل HTML ردیاب ناموفق بود — فایل حفظ شد: {html_path}")
+            owner = self._owner_uid()
+            if owner:
+                store = self._chat_archive_store()
+                rows = []
+                for _mid in self._chat_order.get(chat_id, []):
+                    _e = self._msg_cache.get((chat_id, _mid)) or {}
+                    if not ((_e.get("text") or "").strip()
+                            or _e.get("media_type")):
+                        continue
+                    _d = _e.get("date")
+                    rows.append({
+                        "msg_id": _mid,
+                        "text": _e.get("text") or "",
+                        "sender_id": _e.get("sender_id"),
+                        "sender_name": _e.get("sender_name") or "",
+                        "sender_username":
+                            _e.get("sender_username") or "",
+                        "out": bool(_e.get("out")),
+                        "date_ts": (_d.timestamp()
+                                    if hasattr(_d, "timestamp")
+                                    else None),
+                        "media_type": _e.get("media_type"),
+                        "media_mime": _e.get("media_mime"),
+                        "media_bytes": _e.get("media_bytes"),
+                        "peer_name": sender_name,
+                    })
+                if rows:
+                    await asyncio.wait_for(
+                        asyncio.to_thread(
+                            store.add_messages_bulk, owner, chat_id,
+                            rows), timeout=30)
+                    await self._archive_mark_deleted(
+                        chat_id, deleted_ids)
+                async with asyncio.timeout(180):
+                    await self._send_chat_export(
+                        chat_id,
+                        reason=("🗑 پیام حذف شد — خروجی چت با "
+                                "حذف‌شده‌های مشخص:"),
+                        merge_live=False)
+                for e in deleted_entries:
+                    cache_entry = self._msg_cache.get(
+                        (chat_id, e["msg_id"]))
+                    if cache_entry is not None:
+                        self._forget_msg_bytes((chat_id, e["msg_id"]))
+                        cache_entry["media_bytes"] = None
         except Exception as e:
-            print(f"⚠️ [{self.tag}] خطا در ساخت HTML ردیاب: {e}")
+            print(f"⚠️ [{self.tag}] لینک خروجی ضدحذف: {e}")
 
-    async def _build_chat_html(self, chat_id: int, peer_name: str, deleted_ids: set) -> Optional[str]:
-        """
-        از روی کش پیام‌های یک چت پیوی، یک صفحه‌ی HTML شبیه به ظاهر چت تلگرام
-        می‌سازد. پیام‌های داخل deleted_ids با حاشیه و برچسب قرمز «حذف شده»
-        مشخص می‌شوند. مدیای نگه‌داشته‌شده در RAM به‌صورت inline (base64) داخل
-        HTML جای می‌گیرد تا فایل خروجی تک‌فایل و قابل‌اشتراک باشد.
-        """
-        order = self._chat_order.get(chat_id, [])
-        if not order:
-            return None
-
-        import base64
-        import html as html_lib
-
-        bubbles = []
-        for mid in order:
-            entry = self._msg_cache.get((chat_id, mid))
-            if entry is None:
-                continue
-            is_out = entry.get("out", False)
-            text = html_lib.escape(entry.get("text") or "")
-            date_obj = entry.get("date")
-            time_str = ""
-            if date_obj:
-                try:
-                    local_dt = date_obj.astimezone(_IRAN_TZ)
-                    time_str = local_dt.strftime("%H:%M")
-                except Exception:
-                    time_str = ""
-
-            media_html = ""
-            mbytes = entry.get("media_bytes")
-            mtype = entry.get("media_type")
-            mmime = entry.get("media_mime")
-            if mbytes:
-                try:
-                    b64 = base64.b64encode(mbytes).decode()
-                    if mtype == "photo":
-                        media_html = f'<img class="bubble-media" src="data:image/jpeg;base64,{b64}">'
-                    elif mtype in ("video", "gif"):
-                        media_html = f'<video class="bubble-media" controls src="data:video/mp4;base64,{b64}"></video>'
-                    elif mtype == "sticker":
-                        if mmime == "video/webm":
-                            media_html = f'<video class="bubble-media" autoplay loop muted src="data:video/webm;base64,{b64}"></video>'
-                        elif not mmime or mmime.startswith("image/"):
-                            media_html = f'<img class="bubble-media" src="data:image/webp;base64,{b64}">'
-                        else:
-                            media_html = '<div class="media-missing">[استیکر انیمیشنی — قابل پیش‌نمایش نیست]</div>'
-                except Exception:
-                    media_html = '<div class="media-missing">[رسانه قابل بارگذاری نبود]</div>'
-            elif mtype:
-                media_html = '<div class="media-missing">[رسانه در دسترس نیست]</div>'
-
-            is_deleted = mid in deleted_ids
-            classes = "bubble " + ("out" if is_out else "in")
-            if is_deleted:
-                classes += " deleted"
-
-            badge = '<span class="del-badge">حذف شده</span>' if is_deleted else ""
-            text_html = f'<div class="bubble-text">{text}</div>' if text else ""
-
-            bubbles.append(f"""
-            <div class="row {'row-out' if is_out else 'row-in'}">
-              <div class="{classes}">
-                {badge}
-                {media_html}
-                {text_html}
-                <div class="bubble-time">{time_str}</div>
-              </div>
-            </div>""")
-
-        safe_name = html_lib.escape(peer_name or str(chat_id))
-        html_doc = f"""<!DOCTYPE html>
-<html lang="fa" dir="rtl">
-<head>
-<meta charset="UTF-8">
-<title>چت با {safe_name}</title>
-<style>
-  body {{
-    margin: 0; padding: 0;
-    background: #0e1621;
-    font-family: 'Segoe UI', Tahoma, sans-serif;
-  }}
-  .header {{
-    background: #17212b; color: #fff; padding: 14px 18px;
-    font-size: 18px; font-weight: 600; border-bottom: 1px solid #0e1621;
-    position: sticky; top: 0;
-  }}
-  .chat-area {{
-    padding: 16px; display: flex; flex-direction: column; gap: 4px;
-    max-width: 720px; margin: 0 auto;
-  }}
-  .row {{ display: flex; width: 100%; }}
-  .row-in {{ justify-content: flex-start; }}
-  .row-out {{ justify-content: flex-end; }}
-  .bubble {{
-    max-width: 70%; padding: 8px 12px 6px 12px; border-radius: 14px;
-    color: #e8eef2; position: relative; word-wrap: break-word;
-    box-shadow: 0 1px 2px rgba(0,0,0,0.3);
-  }}
-  .bubble.in {{ background: #182533; border-bottom-left-radius: 4px; }}
-  .bubble.out {{ background: #2b5278; border-bottom-right-radius: 4px; }}
-  .bubble.deleted {{
-    outline: 2px solid #e05656; background: #3a1f24 !important;
-  }}
-  .del-badge {{
-    display: inline-block; background: #e05656; color: #fff;
-    font-size: 11px; padding: 2px 8px; border-radius: 8px;
-    margin-bottom: 6px;
-  }}
-  .bubble-text {{ font-size: 14.5px; line-height: 1.4; white-space: pre-wrap; }}
-  .bubble-time {{ font-size: 11px; color: #8a98a5; text-align: left; margin-top: 4px; }}
-  .bubble-media {{ max-width: 100%; border-radius: 10px; margin-bottom: 6px; display: block; }}
-  .media-missing {{ font-size: 12px; color: #8a98a5; padding: 6px 0; }}
-  audio {{ width: 220px; }}
-</style>
-</head>
-<body>
-  <div class="header">💬 چت با {safe_name}</div>
-  <div class="chat-area">
-    {''.join(bubbles)}
-  </div>
-</body>
-</html>"""
-
-        fname = f"chat_export_{chat_id}_{int(time.time())}.html"
-        path = os.path.join(TRACKER_MEDIA_DIR, fname)
-
-        # نوشتن روی ترد جدا: این HTML همه‌ی مدیای چت را به‌صورت base64
-        # درون خودش دارد و می‌تواند ده‌ها مگابایت شود. نوشتنِ همگام آن
-        # روی event loop یعنی در تمامِ آن مدت، همه‌ی سلف‌بات‌های داخل این
-        # پروسه (و خودِ ربات) متوقف‌اند.
-        def _write():
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(html_doc)
-            _chmod_private(path)
-            return path
-
-        return await asyncio.to_thread(_write)
-
-    # ─── خروجی HTML چت / آرشیو ماندگار (آیتم ۷، 2026-12-17) ─────
+    # ─── لینک خروجی چت / آرشیو ماندگار (آیتم ۷، 2026-12-17) ─────
     # منطق آرشیو و ساخت HTML در cianet/chat_export.py است (بدون
     # Telethon، تست‌پذیر)؛ اینجا فقط اتصال به رویداد/دستور/تحویل.
     # آرشیو فقط وقتی پر می‌شود که ردیاب روشن باشد (همان گیت
@@ -6886,7 +6763,7 @@ class SelfBot:
             pass
 
     async def _on_delete_history(self, update):
-        """حذف تاریخچه/چت: خروجی HTML آرشیو به پیوی ربات می‌رود.
+        """حذف تاریخچه/چت: لینک کوتاه خروجی آرشیو به پیوی ربات کمکی می‌رود.
 
         فقط پیوی، فقط اگر آرشیوی از قبل ذخیره شده باشد و ردیاب
         روشن باشد؛ حذف تکراری همان چت تا ۱۰ دقیقه دوباره خروجی
@@ -7879,10 +7756,11 @@ class SelfBot:
             self.tabchi_enabled = False
             await self._pause_tabchi_task()
             changed = True
-        elif st.get("tabchi_running") is True and not self.tabchi_enabled:
-            # Mini App/panel turned tabchi on (shared bot_states):
-            # reload the selected message and start, same as the dot
-            # command — previously only turning OFF synced live.
+        elif st.get("tabchi_running") is True:
+            # Mini App/panel/command shared state: reload config and
+            # (re)start if the task is dead or interval/chat changed.
+            _old_cfg = (self.tabchi_chat, self.tabchi_text,
+                        self.tabchi_media, self.tabchi_interval)
             self.tabchi_chat = st.get("tabchi_chat", self.tabchi_chat)
             self.tabchi_text = st.get("tabchi_text", self.tabchi_text)
             self.tabchi_media = st.get("tabchi_media", self.tabchi_media)
@@ -7892,13 +7770,24 @@ class SelfBot:
                                      or self.tabchi_interval)))
             except (TypeError, ValueError):
                 pass
+            if st.get("tabchi_next_run_at") is not None:
+                try:
+                    self.tabchi_next_run_at = float(
+                        st["tabchi_next_run_at"])
+                except (TypeError, ValueError):
+                    pass
+            _cfg = (self.tabchi_chat, self.tabchi_text,
+                    self.tabchi_media, self.tabchi_interval)
             if self.enabled and self.tabchi_chat and (
                     self.tabchi_text or (self.tabchi_media
                                          and os.path.exists(
                                              self.tabchi_media))):
-                self.tabchi_enabled = True
-                await self._start_tabchi()
-                changed = True
+                if (not self.tabchi_enabled or _cfg != _old_cfg
+                        or not self.tabchi_task
+                        or self.tabchi_task.done()):
+                    self.tabchi_enabled = True
+                    await self._start_tabchi()
+                    changed = True
         want_enabled = st.get("enabled")
         if want_enabled is not None and bool(want_enabled) != bool(self.enabled):
             if want_enabled:
@@ -8181,6 +8070,12 @@ class SelfBot:
                     )
                 else:
                     print(f"⚠️ [{self.tag}] تبچی: نه متن و نه رسانه‌ی معتبر موجود است — این دور رد شد")
+                    await asyncio.sleep(30)
+                    continue
+                self.tabchi_sent_count += 1
+                self.tabchi_last_sent_at = time.time()
+                self._persist(tabchi_sent_count=self.tabchi_sent_count,
+                              tabchi_last_sent_at=self.tabchi_last_sent_at)
 
                 # PATCH (v2.0.9 ANTI-BAN): قبلاً `interval * 60` ثابت بود
                 # — دو reseller با همون interval دقیقاً هم‌زمان fire می‌کردن.
@@ -8691,7 +8586,7 @@ class SelfBot:
                 return
         except Exception:
             pass
-        # ᵛ¹ˑ⁵: .چرخ شانس — در گروه مثل گیف می‌چرخد (ادیت فریم‌به‌فریم
+        # ᵛ¹ˑ⁶: .چرخ شانس — در گروه مثل گیف می‌چرخد (ادیت فریم‌به‌فریم
         # روی همان پیام) و جایزه روز اشتراک است؛ همان منطق مشترک
         # مینی‌اپ (core.spin_wheel_subscription، روزی یک بار).
         if _dot_prefixed and text == "چرخ شانس" and self.enabled:
@@ -8835,6 +8730,7 @@ class SelfBot:
             "پیام‌های حذف‌شده", "پیام های حذف شده", "حذف کرده",
             "پیام حذف کرد", "deleted messages", "deleted",
             "سکوت پیوی روشن", "سکوت پیوی خاموش", "انتخاب تبچی",
+            "تبچی", "تبچی روشن", "تبچی خاموش", "تبچی وضعیت",
             # تبدیل عکس (§16) مثل «ذخیره» یک ابزارِ ریپلایِ بی‌خطر است
             "تبدیل به دایره", "تبدیل به استیکر", "تبدیل به گیف",
             *_DICE_MAP.keys(), *_PRICE_MAP.keys(), "طلا", "دلار", "افغانی",
@@ -8849,7 +8745,7 @@ class SelfBot:
             len(text.split()) == 2
             and text.split()[0] in ("دلار", "افغانی", "تومان", "یورو",
                                     "پوند", "درهم", "لیر", "یوان", "ین"))
-        if (event.is_group or event.is_channel) and text not in _GROUP_SAFE_CMDS and parse_dice_target(text) is None and parse_price_command(text) is None and not _fiat_amount_cmd and not text.startswith(("حذف", "انتخاب تبچی", "ریپورتر") + _tool_prefixes):
+        if (event.is_group or event.is_channel) and text not in _GROUP_SAFE_CMDS and parse_dice_target(text) is None and parse_price_command(text) is None and not _fiat_amount_cmd and not text.startswith(("حذف", "انتخاب تبچی", "تبچی", "ریپورتر") + _tool_prefixes):
             return
 
         parts = text.split()
@@ -9113,7 +9009,7 @@ class SelfBot:
                     "پاسخ پشتیبانی را در مینی‌اپ (بخش تیکت‌ها) یا در ربات می‌بینی.")
                 return
 
-            # ─── کد ردیم / هدیه (ᵛ¹ˑ⁵) ────────────────────────
+            # ─── کد ردیم / هدیه (ᵛ¹ˑ⁶) ────────────────────────
             if text in ("ردیم", "کد هدیه") or text.startswith(("ردیم ", "کد هدیه ")):
                 from cianet import redeem as _rd
                 from cianet.core import DB_PATH as _rd_db
@@ -9574,16 +9470,59 @@ class SelfBot:
                 return
 
             # ─── تبچی ────────────────────────────────────
-            if text == "تبچی روشن":
-                self.tabchi_enabled = True
-                await event.edit(
-                    "✅ حالت **تبچی** آماده\n\n"
-                    "📌 مراحل:\n"
-                    "۱. به گروه مد نظر برو\n"
-                    "۲. روی پیامی که می‌خوای تکرار شه ریپلای کن\n"
-                    "۳. بنویس: `.انتخاب تبچی [دقیقه]`\n"
-                    "   مثال: `.انتخاب تبچی 10`"
-                )
+            _tab_text = text.translate(str.maketrans(
+                "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+            if _tab_text in ("تبچی", "تبچی وضعیت"):
+                _running = bool(self.tabchi_task
+                                and not self.tabchi_task.done())
+                if self.tabchi_chat and (self.tabchi_text
+                                         or self.tabchi_media):
+                    _next = ""
+                    if self.tabchi_next_run_at:
+                        _mins = max(0, int(
+                            (self.tabchi_next_run_at - time.time())
+                            // 60))
+                        _next = f"\n⏭ ارسال بعدی: حدود {_mins} دقیقه دیگر"
+                    _prev = (self.tabchi_text[:60]
+                             or "(رسانه)")
+                    await event.edit(
+                        f"🔁 **تبچی {'🟢 روشن' if _running else '⚪ خاموش'}**\n"
+                        f"📍 چت: `{self.tabchi_chat}`\n"
+                        f"⏱ فاصله: هر **{self.tabchi_interval}** دقیقه\n"
+                        f"📨 ارسال‌شده: {self.tabchi_sent_count} بار"
+                        f"{_next}\n📝 پیام: {_prev}\n\n"
+                        "روشن: `.تبچی روشن` · خاموش: `.تبچی خاموش`")
+                else:
+                    await event.edit(
+                        "⭕ تبچی هنوز پیامی ندارد\n\n"
+                        "۱. روی پیام موردنظر ریپلای بزن\n"
+                        "۲. بنویس: `.انتخاب تبچی 10`\n"
+                        "همان لحظه اولین ارسال انجام می‌شود و بعد "
+                        "هر ۱۰ دقیقه تکرار می‌شود.")
+                return
+            if _tab_text == "تبچی روشن":
+                if self.tabchi_chat and (self.tabchi_text or (
+                        self.tabchi_media
+                        and os.path.exists(self.tabchi_media))):
+                    self.tabchi_enabled = True
+                    self.tabchi_next_run_at = time.time()
+                    await self._start_tabchi()
+                    self._persist(
+                        tabchi_running=True,
+                        tabchi_next_run_at=self.tabchi_next_run_at)
+                    await event.edit(
+                        "✅ **تبچی روشن شد** — اولین ارسال همین حالا، "
+                        f"بعد هر {self.tabchi_interval} دقیقه.\n"
+                        "وضعیت: `.تبچی وضعیت` · خاموش: `.تبچی خاموش`")
+                else:
+                    self.tabchi_enabled = True
+                    await event.edit(
+                        "✅ حالت **تبچی** آماده\n\n"
+                        "📌 مراحل:\n"
+                        "۱. به گروه مد نظر برو\n"
+                        "۲. روی پیامی که می‌خوای تکرار شه ریپلای کن\n"
+                        "۳. بنویس: `.انتخاب تبچی [دقیقه]`\n"
+                        "   مثال: `.انتخاب تبچی 10`")
                 return
 
             if text == "تبچی خاموش":
@@ -9596,29 +9535,14 @@ class SelfBot:
                 await event.edit("✅ تبچی متوقف و پاک‌سازی شد")
                 return
 
-            if text == "تبچی وضعیت":
-                if not self.tabchi_task or self.tabchi_task.done():
-                    await event.edit("⭕ تبچی غیرفعال است\nبرای شروع: `.تبچی روشن`")
-                else:
-                    preview = (self.tabchi_text[:60] + "...") \
-                        if len(self.tabchi_text) > 60 \
-                        else (self.tabchi_text or "(رسانه)")
-                    await event.edit(
-                        f"🔁 **وضعیت تبچی**\n"
-                        f"📍 چت: `{self.tabchi_chat}`\n"
-                        f"⏱ فاصله: هر **{self.tabchi_interval}** دقیقه\n"
-                        f"📝 پیام: {preview}"
-                    )
-                return
-
             # دقیق: فقط «انتخاب تبچی» تنها یا «انتخاب تبچی N» (عدد فاصله)
-            if re.fullmatch(r"انتخاب تبچی(\s+\d+)?", text):
+            if re.fullmatch(r"انتخاب تبچی(\s+\d+)?", _tab_text):
                 if not event.is_reply:
                     await event.edit("❌ روی پیامی که می‌خوای تکرار شه ریپلای کن")
                     return
 
                 interval = 5
-                p = text.split()
+                p = _tab_text.split()
                 if len(p) >= 3:
                     try:
                         interval = max(5, min(int(p[2]), 1440))
@@ -9635,11 +9559,15 @@ class SelfBot:
                 self.tabchi_text = r.text or ""
                 self.tabchi_interval = interval
                 self.tabchi_enabled = True
-                self.tabchi_next_run_at = None
+                self.tabchi_next_run_at = time.time()
+                self.tabchi_media = None
 
-                if r.media and not r.text:
+                if r.media:
                     await event.edit("⏳ آماده‌سازی رسانه...")
-                    ext = "jpg" if r.photo else ("mp4" if r.video else "bin")
+                    ext = ("jpg" if r.photo else "mp4" if (
+                        r.video or r.gif or r.video_note) else
+                        "ogg" if r.voice else "mp3" if r.audio else
+                        "webp" if r.sticker else "bin")
                     path = os.path.join(
                         DOWNLOADS_DIR,
                         f"tabchi_{random.randint(100000, 9999999)}.{ext}"
@@ -9664,7 +9592,7 @@ class SelfBot:
                     tabchi_media=self.tabchi_media,
                     tabchi_interval=self.tabchi_interval,
                     tabchi_running=True,
-                    tabchi_next_run_at=None,
+                    tabchi_next_run_at=self.tabchi_next_run_at,
                 )
 
                 chat_name = getattr(event.chat, 'title', None) or str(event.chat_id)
@@ -9672,7 +9600,7 @@ class SelfBot:
                     if len(self.tabchi_text) > 50 \
                     else (self.tabchi_text or "(رسانه)")
                 await event.edit(
-                    f"🔁 **تبچی فعال شد**\n\n"
+                    f"🔁 **تبچی فعال شد** — اولین ارسال همین حالا\n\n"
                     f"📍 {chat_name}\n"
                     f"⏱ هر **{interval}** دقیقه\n"
                     f"📝 {preview}\n\n"
@@ -9681,8 +9609,8 @@ class SelfBot:
                 return
 
             # دقیق: فقط «تبچی زمان» تنها یا «تبچی زمان X» (یک توکن)
-            if re.fullmatch(r"تبچی زمان(\s+\S+)?", text):
-                parts_local = text.split()
+            if re.fullmatch(r"تبچی زمان(\s+\S+)?", _tab_text):
+                parts_local = _tab_text.split()
                 if len(parts_local) < 3:
                     await event.edit("❌ مثال: `.تبچی زمان 10`")
                     return

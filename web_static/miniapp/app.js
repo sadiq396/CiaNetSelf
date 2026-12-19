@@ -1,4 +1,4 @@
-/* CiaNet Self Mini App ᵛ¹ˑ⁵ — فرانت‌اند بازنویسی‌شده از صفر (2026-12-11)
+/* CiaNet Self Mini App ᵛ¹ˑ⁶ — فرانت‌اند بازنویسی‌شده از صفر (2026-12-11)
    تک‌صفحه‌ای، بدون کتابخانه بیرونی. احراز هویت با initData تلگرام و
    هدر X-Telegram-Init-Data روی همه فراخوانی‌های /api/miniapp/*.
    هیچ داده نمونه‌ای وجود ندارد: خطای احراز هویت یعنی صفحه خطای
@@ -1186,7 +1186,7 @@
     wireBack(); wireRows();
   };
 
-  /* ── آهنگ: جستجو موزیک + پیشنهاد آهنگ (ᵛ¹ˑ⁵) ──
+  /* ── آهنگ: جستجو موزیک + پیشنهاد آهنگ (ᵛ¹ˑ⁶) ──
      همان بک‌اند دستورهای .جستجو آهنگ و .پیشنهاد آهنگ؛ پیشرفت با
      MB واقعی همین‌جا دیده می‌شود و فایل به پیوی ربات کمکی می‌رود. */
   PAGES.music = function () {
@@ -3898,9 +3898,12 @@
     loading();
     apiSoft('/api/miniapp/tabchi', { enabled: false, interval: 5 }).then(function (j) {
       view.innerHTML = head('تبچی') +
-        '<p class="muted">ارسال تکراری کنترل‌شده با فاصله مجاز 5 تا 1440 دقیقه. اول روی پیام موردنظر ریپلای بزن و «.انتخاب تبچی 10» را بفرست؛ بعد همین‌جا روشن/خاموشش کن — وضعیت با پنل و دستور نقطه‌دار یکی است.</p>' +
+        '<p class="muted">ارسال تکراری کنترل‌شده با فاصله مجاز 5 تا 1440 دقیقه. اول روی پیام موردنظر ریپلای بزن و «.انتخاب تبچی 10» را بفرست؛ اولین ارسال همان لحظه است، بعد همین‌جا روشن/خاموشش کن — وضعیت با پنل و دستور نقطه‌دار یکی است.</p>' +
         switchRow('tbOn', 'تبچی روشن باشد',
-          j.has_message ? 'پیام انتخاب شده است' : 'هنوز پیامی انتخاب نشده',
+          j.has_message ? ('پیام انتخاب شده · ارسال‌شده ' +
+            (j.sent_count || 0) + ' بار' +
+            (j.preview ? ' · ' + j.preview : ''))
+            : 'هنوز پیامی انتخاب نشده',
           !!j.enabled) +
         '<div class="field"><label>فاصله ارسال (دقیقه)</label>' +
         '<input class="input" id="tbInt" inputmode="numeric" value="' +
@@ -4589,7 +4592,7 @@
       (!me.self_logged_in
         ? '<button class="btn primary block" type="button" data-activate>فعال‌سازی در ربات اصلی</button>'
         : '') +
-      '<p class="muted center">CiaNet Self ᵛ¹ˑ⁵ — مینی‌اپ شیشه‌ای</p>' + providerFooter();
+      '<p class="muted center">CiaNet Self ᵛ¹ˑ⁶ — مینی‌اپ شیشه‌ای</p>' + providerFooter();
     wireBack(); wireRows(); wireActivate(); wireCopy();
     var pfBio = $('pfBio');
     if (pfBio) pfBio.addEventListener('input', function () {
@@ -6008,8 +6011,8 @@
         statusCls = 'green';
       }
       view.innerHTML = head('آپدیت و ورژن') +
-        '<div class="card"><b>' + esc(enDigits(j.version || 'CiaNet Self ᵛ¹ˑ⁵')) + '</b>' +
-        '<div class="kv"><span>نسخه فعلی</span><b dir="ltr">ᵛ¹ˑ⁵</b></div>' +
+        '<div class="card"><b>' + esc(enDigits(j.version || 'CiaNet Self ᵛ¹ˑ⁶')) + '</b>' +
+        '<div class="kv"><span>نسخه فعلی</span><b dir="ltr">ᵛ¹ˑ⁶</b></div>' +
         '<div class="kv"><span>منبع آپدیت</span><b dir="ltr">GitHub — sadiq396/CiaNetSelf</b></div>' +
         '<div class="kv"><span>شاخه</span><b dir="ltr">main</b></div>' +
         (info.local_commit
